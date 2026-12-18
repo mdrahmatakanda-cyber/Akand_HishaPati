@@ -72,12 +72,12 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
 
           // ধাপ ৩ (M-15): দোকান পরিধি (is_depot নয়), মোছা ডাটা বাদ।
           const [salesRes, purchasesRes, expensesRes, productsRes, custRes, supRes, partnerRes] = await Promise.all([
-            supabase.from('sales').select('*, customers(name), sale_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('purchases').select('*, suppliers(name), purchase_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('expenses').select('*').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds),
-            supabase.from('customers').select('*').eq('business_id', activeBusiness.id),
-            supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id),
+            supabase.from('sales').select('id, total_amount, paid_amount, due_amount, sale_date, receipt_no, customers(name), sale_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
+            supabase.from('purchases').select('id, total_amount, paid_amount, due_amount, purchase_date, challan_no, suppliers(name), purchase_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
+            supabase.from('expenses').select('id, amount, date, expense_type, note').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
+            supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price, categories(name), companies(name)').in('business_id', allBizIds),
+            supabase.from('customers').select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id),
+            supabase.from('suppliers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
             supabase.from('partners').select('id, initial_capital').in('business_id', allBizIds).is('deleted_at', null),
           ]);
           const partnerIds = (partnerRes.data || []).map((x: any) => x.id);
@@ -94,7 +94,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             sales: salesRes.data || [],
             purchases: purchasesRes.data || [],
             expenses: expensesRes.data || [],
-            products: dedupeProducts(productsRes.data || [], activeBusiness.id),
+            products: dedupeProducts((productsRes.data || []) as any, activeBusiness.id),
             customers: (custRes.data || []).filter((c: any) => !c.deleted_at),
             suppliers: (supRes.data || []).filter((c: any) => !c.deleted_at),
             partnerCapital

@@ -1438,7 +1438,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       <div className="grid grid-cols-2 gap-1 mt-1.5 border-t border-da-cardBorder/50 pt-1.5 text-[11px] font-bold">
                         <div className="flex flex-col"><span className="text-da-textMuted">{net.label}</span><span className={net.cls}>৳{formatMoney(net.value)}</span></div>
                         <div className="flex flex-col"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStats.currentStockValue : (companyStockMap[normalizeNameKey(c.name)] || 0))}</span></div>
-                        <p className="col-span-2 text-[10px] font-normal text-da-textMuted">হিসাব: {netBreakdownText(pawnaNet, dueRaw)} = নিট ৳{formatMoney(net.value)}{net.net > 0 ? ' (আমি পাব, বাকি দিতে হবে না)' : net.net < 0 ? ' (আমাকে দিতে হবে)' : ''}</p>
+                        <p className="col-span-2 text-[10px] font-normal text-da-textMuted">হিসাব: {netBreakdownText(pawnaNet, dueRaw)} = নিট ৳{formatMoney(net.value)}{net.net > 0 ? ' (আমি পাব, বাকি দিতে হবে না)' : net.net < 0 ? ' (আমাকে দিতে হবে)' : ''}। ড্যাশবোর্ডের দেনা মালের বাকির মোট, এখানে পাওনা মিলিয়ে নিট।</p>
                       </div>
                       <div className="flex gap-1.5 mt-1.5">
                         <button onClick={(e) => { e.stopPropagation(); openEditCompany(c); }} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>

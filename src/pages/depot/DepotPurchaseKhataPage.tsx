@@ -7,6 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals } from '../../lib/utils';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
+import { ModeBadge } from '../../components/ui';
 import { fetchCompaniesWithDue, queryWithFallbacks } from '../../lib/db';
 import { demoPurchases, demoSuppliers, demoCompaniesList } from '../../lib/demoData';
 
@@ -61,15 +62,15 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
       const [purPart, supPart, compPart] = await Promise.all([
         queryWithFallbacks<any[]>([
           () => supabase.from('purchases')
-            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, company_id, supplier_id, suppliers(name)')
+            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name)')
             .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
             .order('purchase_date', { ascending: false }),
           () => supabase.from('purchases')
-            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, supplier_id, suppliers(name)')
+            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, supplier_id, suppliers(name)')
             .eq('business_id', bizId).eq('is_depot', true)
             .order('purchase_date', { ascending: false }),
           () => supabase.from('purchases')
-            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, supplier_id')
+            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, supplier_id')
             .eq('business_id', bizId)
             .order('purchase_date', { ascending: false }),
         ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
@@ -105,7 +106,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
     const no = p.receipt_no || p.challan_no || p.invoice_no || '';
     const matchSearch = no.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.suppliers?.name?.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchSearch && inPeriod(p.purchase_date || p.created_at, activeFilter);
+    return matchSearch && inPeriod(p.purchase_date, activeFilter);
   });
 
   const { page, setPage, totalPages, pagedItems: pagedPurchases } = usePagination(filteredPurchases, `${searchQuery}|${activeFilter}`);
@@ -132,7 +133,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
       <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
         <div className="px-3 py-2.5 flex items-center gap-3">
           <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-          <h1 className="font-bold text-lg">ক্রয়ের খাতা</h1>
+          <h1 className="font-bold text-lg">ক্রয়ের খাতা</h1><ModeBadge mode="depot" />
         </div>
         <div className="flex px-2 bg-white/5">
           <button onClick={() => setActiveTab('new')} className={`flex-1 py-2.5 text-sm font-bold border-b-2 transition flex justify-center items-center gap-1.5 ${activeTab === 'new' ? 'border-white text-white' : 'border-transparent text-white/60'}`}>
@@ -201,7 +202,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
                         <div className="w-10 h-10 bg-da-depotBg rounded-lg flex items-center justify-center text-da-depotBlue"><ShoppingBag size={20} /></div>
                         <div>
                           <h3 className="font-bold text-sm text-da-textDark">{invNo}</h3>
-                          <p className="text-[11px] text-da-textMuted mt-0.5">{purchase.suppliers?.name || 'সাধারণ সাপ্লায়ার'} | {formatDate(purchase.purchase_date || purchase.created_at)}</p>
+                          <p className="text-[11px] text-da-textMuted mt-0.5">{purchase.suppliers?.name || 'সাধারণ সাপ্লায়ার'} | {formatDate(purchase.purchase_date)}</p>
                         </div>
                       </div>
                       <div className="text-right">

@@ -89,7 +89,7 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
               .order('purchase_date', { ascending: false }),
           ]);
           if (usedFallback) {
-            setLoadWarning('পণ্যের বিবরণসহ পুরো তথ্য আনা যায়নি — সরল তালিকা দেখানো হচ্ছে।');
+            // পণ্যের নাম ছাড়া বাকি সব তথ্য ঠিক আছে — অযথা সতর্কবার্তা নয়।
             // সাপ্লায়ারের নাম আলাদা query-তে (join ছাড়া)।
             const supplierIds = [...new Set((data || []).map((x: any) => x.supplier_id).filter(Boolean))];
             if (supplierIds.length) {

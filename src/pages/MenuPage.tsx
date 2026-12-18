@@ -249,6 +249,7 @@ export default function MenuPage({
     if (navigator.share) {
       try {
         await navigator.share({ title: 'আকন্দ হিসাবপাতি', text, url });
+        showToast('শেয়ার করা হয়েছে!');
         return;
       } catch (error: any) {
         if (error?.name === 'AbortError') return; // ইউজার নিজে বাতিল করেছেন
@@ -256,9 +257,17 @@ export default function MenuPage({
       }
     }
     try {
-      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(url);
-      showToast('শেয়ার লিংক কপি হয়েছে!');
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (!ok) throw new Error('copy failed');
+      }
+      showToast('লিংক কপি হয়েছে!');
     } catch {
       // কপিও ব্যর্থ — লিংক দেখিয়ে ম্যানুয়াল কপির সুযোগ দাও
       setShareFallbackUrl(url);

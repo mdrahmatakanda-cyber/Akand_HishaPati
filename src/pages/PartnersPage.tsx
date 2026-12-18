@@ -371,8 +371,8 @@ export default function PartnersPage({ onBack }: Props) {
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const businessName = activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '');
-  const currentUiMode: 'shop' | 'depot' = (() => {
-    try { return localStorage.getItem('appMode') === 'depot' ? 'depot' : 'shop'; }
+  const currentUiMode: 'shop' | 'depot' | 'general' = (() => {
+    try { const m = localStorage.getItem('appMode'); return m === 'depot' ? 'depot' : m === 'general' ? 'general' : 'shop'; }
     catch { return (activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop'; }
   })();
 

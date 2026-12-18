@@ -9,6 +9,7 @@ import { dedupeProducts, dedupeNamed } from '../../lib/db';
 import { toMoney, toSignedMoney, toBangla, formatMoney } from '../../lib/utils';
 import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
+import { ModeBadge } from '../../components/ui';
 
 interface PageProps { onBack: () => void; onNavigate?: (screen: string, id?: string) => void; }
 
@@ -553,7 +554,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
           <button onClick={onBack} className="p-1.5 bg-white/10 hover:bg-white/20 rounded-lg active:scale-95 transition" aria-label="ফিরে যান">
             <ArrowLeft size={18} />
           </button>
-          <h1 className="font-black text-base flex items-center gap-2"><ArrowRightLeft size={18} /> ট্রান্সফার</h1>
+          <h1 className="font-black text-base flex items-center gap-2"><ArrowRightLeft size={18} /> ট্রান্সফার</h1><ModeBadge mode="depot" />
         </div>
         <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />

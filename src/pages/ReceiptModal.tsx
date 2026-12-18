@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, Download, Share2, CheckCircle2, Loader2 } from 'lucide-react';
-import html2canvas from 'html2canvas';
-import jsPDF from 'jspdf';
 import { numberToWordsBn, formatMoney } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { showAppToast } from '../components/PremiumToast';
@@ -700,6 +698,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
     document.body.appendChild(host);
 
     try {
+      const { default: html2canvas } = await import('html2canvas');
       return await html2canvas(clone, {
         scale: 2.2,
         useCORS: true,
@@ -714,7 +713,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
     }
   };
 
-  const buildPdfFromCanvas = (canvas: HTMLCanvasElement): jsPDF => {
+  const buildPdfFromCanvas = async (canvas: HTMLCanvasElement) => {
+    const { default: jsPDF } = await import('jspdf');
     const imgData = canvas.toDataURL('image/jpeg', 0.86);
     const fmt = activeSettings.format === 'A5' ? 'a5' : activeSettings.format === 'custom' ? [dims.mmW, dims.mmH] : 'a4';
     const pdf = new jsPDF({ orientation: dims.mmW > dims.mmH ? 'l' : 'p', unit: 'mm', format: fmt as any, compress: true });
@@ -734,7 +734,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
     try {
       const canvas = await captureCrispCanvas();
       if (!canvas) return;
-      const pdf = buildPdfFromCanvas(canvas);
+      const pdf = await buildPdfFromCanvas(canvas);
       const pdfBlob = pdf.output('blob');
       const url = URL.createObjectURL(pdfBlob);
 
@@ -759,7 +759,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
     try {
       const canvas = await captureCrispCanvas();
       if (!canvas) return;
-      const pdf = buildPdfFromCanvas(canvas);
+      const pdf = await buildPdfFromCanvas(canvas);
       const pdfBlob = pdf.output('blob');
       const pdfFile = new File([pdfBlob], `Receipt-${data.invoiceNo}.pdf`, { type: 'application/pdf' });
 

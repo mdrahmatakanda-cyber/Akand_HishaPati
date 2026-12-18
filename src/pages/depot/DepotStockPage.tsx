@@ -4,8 +4,6 @@ import {
   X, ScanBarcode, Tag, Building2, Package, Loader2, List, Truck, ReceiptText, Plus, Edit2, Printer, Share2, Download, ShieldCheck, Percent, AlignLeft, AlertCircle
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
-import html2canvas from 'html2canvas';
-import jsPDF from 'jspdf';
 import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
@@ -15,6 +13,7 @@ import { demoProducts, demoDepotStockHistory } from '../../lib/demoData';
 import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
+import { ModeBadge } from '../../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -94,18 +93,18 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       const historyPromise = (async () => {
         const [purPart, salePart, trnPart, supRes, custRes, bizRes] = await Promise.all([
           queryWithFallbacks<any[]>([
-            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, created_at, note')
+            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, purchase_date, note')
               .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
-              .order('created_at', { ascending: false }).limit(50),
-            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, created_at, note')
-              .eq('business_id', bizId).order('created_at', { ascending: false }).limit(50),
+              .order('purchase_date', { ascending: false }).limit(50),
+            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, purchase_date, note')
+              .eq('business_id', bizId).order('purchase_date', { ascending: false }).limit(50),
           ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
           queryWithFallbacks<any[]>([
-            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, created_at, note')
+            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, sale_date, note')
               .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
-              .order('created_at', { ascending: false }).limit(50),
-            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, created_at, note')
-              .eq('business_id', bizId).order('created_at', { ascending: false }).limit(50),
+              .order('sale_date', { ascending: false }).limit(50),
+            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, sale_date, note')
+              .eq('business_id', bizId).order('sale_date', { ascending: false }).limit(50),
           ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
           // to_depot_id কলাম না থাকলে সরল রূপ (আগে এরর নীরবে গিলে ফেলা হতো)।
           queryWithFallbacks<any[]>([
@@ -130,8 +129,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         const bizMap = new Map((bizRes.data || []).map((x: any) => [x.id, x.name]));
 
         const combined = [
-          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.created_at, reference_no: d.challan_no || 'PUR' })),
-          ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.created_at, reference_no: d.receipt_no || 'INV' })),
+          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
+          ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.sale_date, reference_no: d.receipt_no || 'INV' })),
           ...((trnPart as any).value || []).map((d: any) => {
             const isOut = d.from_depot_id === bizId;
             const otherId = isOut ? (d.destination_depot_id || d.to_depot_id) : d.from_depot_id;
@@ -397,8 +396,10 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const handleDownloadHistory = async () => {
     if (!historyPrintRef.current) return;
     try {
+      const { default: html2canvas } = await import('html2canvas');
       const canvas = await html2canvas(historyPrintRef.current, { scale: 2, backgroundColor: '#ffffff' });
       const imgData = canvas.toDataURL('image/png');
+      const { default: jsPDF } = await import('jspdf');
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
       const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
@@ -622,7 +623,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <button onClick={() => setIsHistoryOpen(false)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition">
               <ArrowLeft size={20} />
             </button>
-            <h1 className="font-bold text-lg">স্টক ইতিহাস</h1>
+            <h1 className="font-bold text-lg">স্টক ইতিহাস</h1><ModeBadge mode="depot" />
           </div>
         </header>
 
@@ -688,7 +689,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             </button>
             <h1 className="font-bold text-lg">
               {selectedGroup ? `${selectedGroup} (স্টক)` : 'স্টকের হিসাব'}
-            </h1>
+            </h1><ModeBadge mode="depot" />
           </div>
           <div className="flex gap-2">
             <button onClick={() => setIsHistoryOpen(true)} className="flex items-center gap-1 px-2.5 py-1.5 border border-white/30 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 transition">

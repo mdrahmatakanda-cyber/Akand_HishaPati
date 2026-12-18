@@ -429,7 +429,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <button onClick={() => setSelectedHistoryItem(null)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20">
               <ArrowLeft size={20} />
             </button>
-            <h1 className="font-bold text-lg">লেনদেনের বিস্তারিত</h1>
+            <h1 className="font-bold text-lg">লেনদেনের বিস্তারিত</h1><ModeBadge mode="depot" />
           </div>
         </header>
 
@@ -518,7 +518,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <button onClick={() => setSelectedProductDetails(null)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20">
               <ArrowLeft size={20} />
             </button>
-            <h1 className="font-bold text-lg">পণ্যের বিস্তারিত</h1>
+            <h1 className="font-bold text-lg">পণ্যের বিস্তারিত</h1><ModeBadge mode="depot" />
           </div>
         </header>
 

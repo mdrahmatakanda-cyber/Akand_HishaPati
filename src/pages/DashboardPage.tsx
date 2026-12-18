@@ -246,27 +246,27 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
 
           {/* বিক্রি, খরচ ও বাকি বক্স */}
           <div className="grid grid-cols-3 w-full gap-1.5">
-            <div className="min-w-0 bg-gradient-to-b from-[#F1FAF3] to-white border border-[#CDE8D4] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+            <div className="min-w-0 bg-white border border-da-cardBorder rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} বিক্রি</span>
               <span className="text-[13px] font-black text-da-depotBlue whitespace-nowrap">
                 ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.sales || 0)}
               </span>
             </div>
 
-            <div className="min-w-0 bg-gradient-to-b from-[#FEF3F2] to-white border border-[#F6CFCB] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+            <div className="min-w-0 bg-white border border-da-cardBorder rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} খরচ</span>
               <span className="text-[13px] font-black text-da-red whitespace-nowrap">
                 ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.expense || 0)}
               </span>
             </div>
 
-            <div className="min-w-0 bg-gradient-to-b from-da-depotBg to-white border border-[#D8E5DE] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+            <div className="min-w-0 bg-white border border-da-cardBorder rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-1 whitespace-nowrap text-center w-full">{prefix} বাকি</span>
               <div className="flex flex-row w-full gap-1">
-                <div className="flex-1 min-w-0 bg-[#D5EFDB] text-da-green font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-[#B4DFBF]">
+                <div className="flex-1 min-w-0 bg-white text-da-green font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-da-cardBorder">
                   দিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_received || 0)}
                 </div>
-                <div className="flex-1 min-w-0 bg-[#FDDCDC] text-da-red font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-[#F6BDBD]">
+                <div className="flex-1 min-w-0 bg-white text-da-red font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-da-cardBorder">
                   নিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_given || 0)}
                 </div>
               </div>

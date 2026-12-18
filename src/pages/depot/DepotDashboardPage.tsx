@@ -8,7 +8,7 @@ import {
   Plus, X, Contact, Calculator, Megaphone, Hourglass, ShieldCheck, Printer, PackagePlus
 } from 'lucide-react';
 import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr, inPeriod } from '../../lib/utils';
-import { dedupeProducts, fetchCompaniesWithDue } from '../../lib/db';
+import { dedupeProducts, fetchPayableTotals } from '../../lib/db';
 import { ModeBadge } from '../../components/ui';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
@@ -131,22 +131,8 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
                 .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
               return { due: dealerTotals.due + customerTotals.due + unlinkedReceivable, advance: dealerTotals.advance + customerTotals.advance };
             }),
-            settle('দেনা', async () => {
-              const [supRes, comp, unlinkedPurRes] = await Promise.all([
-                supabase.from('suppliers').select('id, due_balance, deleted_at').eq('business_id', bizId),
-                // due_balance কলাম না থাকলে ledger-ভিত্তিক আনুমানিক হিসাব।
-                fetchCompaniesWithDue(allBizIds.length ? allBizIds : [bizId]),
-                supabase.from('purchases').select('id, supplier_id, due_amount, note').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0),
-              ]);
-              const suppliers = must(supRes); const unlinked = must(unlinkedPurRes);
-              const supplierTotals = dueAdvanceTotals(suppliers);
-              const companyTotals = dueAdvanceTotals(comp.rows);
-              const supplierIds = new Set(suppliers.filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
-              const unlinkedPayable = unlinked
-                .filter((x: any) => !String(x.note || '').includes('[কোম্পানি-হিসাব:') && (!x.supplier_id || !supplierIds.has(x.supplier_id)))
-                .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
-              return { due: supplierTotals.due + companyTotals.due + unlinkedPayable, advance: supplierTotals.advance + companyTotals.advance, warning: comp.warning };
-            }),
+            // দেনা: ক্রয়ের খাতার সঙ্গে একই নিয়ম (db.fetchPayableTotals)।
+            settle('দেনা', () => fetchPayableTotals(bizId, allBizIds)),
             settle('বিক্রি/খরচ', async () => {
               const [saleRes, expRes] = await Promise.all([
                 supabase.from('sales').select('total_amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startDate),
@@ -268,13 +254,13 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
 
         {/* সামারি কার্ড (৫টি) */}
         <div className="grid grid-cols-6 gap-1.5 shrink-0">
-          <div className="col-span-2"><SummaryCard title="স্টক মূল্য" subtitle={stats.negativeStock ? 'ঋণাত্মক স্টক আছে!' : undefined} icon={Warehouse} color="#1565C0" valueClass={stats.negativeStock ? 'text-da-red' : 'text-da-depotBlue'} cardClass="from-[#DDEAFB] to-white border-da-cardBorder" isLoading={isLoading} value={stats.stockValue} /></div>
-          <div className="col-span-2"><SummaryCard title="পাওনা" subtitle={stats.receivableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.receivableAdvance)}` : undefined} icon={HandCoins} color="#D97706" valueClass="text-[#B45309]" cardClass="from-[#FDEFD0] to-white border-[#F5D69A]" isLoading={isLoading} value={stats.marketDue} /></div>
-          <div className="col-span-2"><SummaryCard title="দেনা" subtitle={stats.payableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.payableAdvance)}` : undefined} icon={Building2} color="#D32F2F" valueClass="text-da-red" cardClass="from-[#FCE2E2] to-white border-[#F3BDBD]" isLoading={isLoading} value={stats.companyPayable} /></div>
+          <div className="col-span-2"><SummaryCard title="স্টক মূল্য" subtitle={stats.negativeStock ? 'ঋণাত্মক স্টক আছে!' : undefined} icon={Warehouse} color="#0A2540" valueClass={stats.negativeStock ? 'text-da-red' : 'text-da-depotNavy'} cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.stockValue} /></div>
+          <div className="col-span-2"><SummaryCard title="পাওনা" subtitle={stats.receivableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.receivableAdvance)}` : undefined} icon={HandCoins} color="#0A2540" valueClass="text-da-green" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.marketDue} /></div>
+          <div className="col-span-2"><SummaryCard title="দেনা" subtitle={stats.payableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.payableAdvance)}` : undefined} icon={Building2} color="#0A2540" valueClass="text-da-red" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.companyPayable} /></div>
           
           {/* আজকের বিক্রি (হরাইজন্টাল কার্ড) */}
-          <div className="col-span-3 bg-gradient-to-r from-[#DCFCE7] to-white border border-[#86EFAC] rounded-xl p-2.5 shadow-sm flex items-center gap-3">
-            <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-green-100 text-green-700 shadow-inner">
+          <div className="col-span-3 bg-white border border-da-cardBorder rounded-xl p-2.5 shadow-sm flex items-center gap-3">
+            <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-da-depotBg text-da-depotNavy shadow-inner">
               <ReceiptText size={24} className="drop-shadow-sm" />
             </div>
             <div className="flex flex-col">
@@ -284,8 +270,8 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           </div>
 
           {/* আজকের খরচ (হরাইজন্টাল কার্ড) */}
-          <div className="col-span-3 bg-gradient-to-r from-[#FEE2E2] to-white border border-[#FCA5A5] rounded-xl p-2.5 shadow-sm flex items-center gap-3">
-            <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-red-100 text-red-600 shadow-inner">
+          <div className="col-span-3 bg-white border border-da-cardBorder rounded-xl p-2.5 shadow-sm flex items-center gap-3">
+            <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-da-depotBg text-da-depotNavy shadow-inner">
               <Banknote size={24} className="drop-shadow-sm" />
             </div>
             <div className="flex flex-col">
@@ -299,7 +285,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 shrink-0 mt-1">
           <button
             onClick={() => onNavigate('depot_sales_khata')}
-            className="bg-gradient-to-r from-[#059669] to-[#047857] text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
+            className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
           >
             <BookOpenText size={18} />
             <span className="text-[13px] font-bold">বিক্রির খাতা</span>
@@ -313,7 +299,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           </button>
           <button
             onClick={() => onNavigate('depot_purchase_khata')}
-            className="bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
+            className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
           >
             <ShoppingBag size={18} />
             <span className="text-[13px] font-bold">ক্রয়ের খাতা</span>

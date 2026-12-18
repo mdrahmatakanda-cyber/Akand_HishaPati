@@ -11,7 +11,7 @@ import { supabase } from '../lib/supabase';
 import { uploadImageToSupabase } from '../lib/upload';
 import { showAppToast } from '../components/PremiumToast';
 import { ReceiptModal, DEFAULT_RECEIPT_SETTINGS, getMergedReceiptSettings, formatReceiptNumber, type ReceiptSettings, type ReceiptTypeKey, type ReceiptData } from './ReceiptModal';
-import { PageHeader } from '../components/ui';
+import { PageHeader, ModeBadge, storedAppMode } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -279,7 +279,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                   <ArrowLeft size={20} />
                 </button>
                 <div>
-                  <h2 className="font-bold text-base leading-tight">রিসিপ্ট সেটিংস</h2>
+                  <div className="flex items-center gap-2"><h2 className="font-bold text-base leading-tight">রিসিপ্ট সেটিংস</h2><ModeBadge mode={storedAppMode()} /></div>
                   <p className="text-[11px] text-emerald-100">ডিজাইন, তথ্য ও প্রিন্ট কাস্টমাইজ করুন</p>
                 </div>
               </div>

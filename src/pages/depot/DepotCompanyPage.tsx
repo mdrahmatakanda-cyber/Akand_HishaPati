@@ -1645,12 +1645,12 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     </div>
                   </div>
                 </div>
-                <div className="col-span-2 bg-amber-50 p-2 rounded-lg border border-amber-200 flex items-center justify-between px-3">
+                <div className="col-span-2 bg-white p-2 rounded-lg border border-da-cardBorder flex items-center justify-between px-3">
                   <div className="flex flex-col text-left">
-                    <span className="text-[11px] font-bold text-amber-800">মোট টন কমিশন (কোম্পানি থেকে)</span>
-                    <span className="font-black text-sm text-amber-700">৳{formatMoney(totalCommission)}</span>
+                    <span className="text-[11px] font-bold text-da-textMuted">মোট টন কমিশন (কোম্পানি থেকে)</span>
+                    <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalCommission)}</span>
                   </div>
-                  <button onClick={() => openActionModal('commission')} className="bg-amber-600 text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 active:scale-95 transition">
+                  <button onClick={() => openActionModal('commission')} className="bg-da-depotNavy text-white text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1 active:scale-95 transition">
                     <Percent size={12}/> + কমিশন যোগ
                   </button>
                 </div>

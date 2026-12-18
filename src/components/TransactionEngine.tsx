@@ -360,8 +360,8 @@ export default function TransactionEngine({
               <ArrowLeft size={22} />
             </button>
             <div>
-              <h2 className="font-bold text-base sm:text-lg">{isGatePassReady ? "রিসিপ্ট প্রিভিউ" : `${title} - ধাপ ${toBangla(step)}`}</h2>
-              <p className="text-[11px] text-white/75 flex items-center gap-2">আকন্দ হিসাবপাতি <ModeBadge mode={storedAppMode()} /></p>
+              <div className="flex items-center gap-2"><h2 className="font-bold text-base sm:text-lg">{isGatePassReady ? "রিসিপ্ট প্রিভিউ" : `${title} - ধাপ ${toBangla(step)}`}</h2><ModeBadge mode={storedAppMode()} /></div>
+              <p className="text-[11px] text-white/75">আকন্দ হিসাবপাতি</p>
             </div>
           </div>
           

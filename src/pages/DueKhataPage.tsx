@@ -548,11 +548,11 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           ) : (
             <>
               <div className="flex gap-2">
-                <div className="flex-1 bg-[#FEE2E2] border border-red-200 rounded-lg p-2 flex flex-col items-center justify-center">
+                <div className="flex-1 bg-white border border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center">
                   <span className="text-[11px] font-bold text-red-600 text-center leading-tight">পাবো (কাস্টমার/ডিলার)</span>
                   <span className="font-black text-red-600 mt-1">{formatMoney(totalReceivable)} ৳</span>
                 </div>
-                <div className="flex-1 bg-[#DCFCE7] border border-green-200 rounded-lg p-2 flex flex-col items-center justify-center">
+                <div className="flex-1 bg-white border border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center">
                   <span className="text-[11px] font-bold text-green-600 text-center leading-tight">দিবো (সাপ্লায়ার/কোম্পানি)</span>
                   <span className="font-black text-green-600 mt-1">{formatMoney(totalPayable)} ৳</span>
                 </div>

@@ -9,7 +9,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader } from '../components/ui';
+import { PageHeader, ModeBadge, storedAppMode } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -339,7 +339,7 @@ export default function MarketingPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-white w-full h-[70dvh] sm:h-[60vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-da-depotNavy text-white shrink-0">
-              <h2 className="font-bold text-base flex items-center gap-2"><History size={18}/> মেসেজ হিস্ট্রি</h2>
+              <h2 className="font-bold text-base flex items-center gap-2"><History size={18}/> মেসেজ হিস্ট্রি <ModeBadge mode={storedAppMode()} /></h2>
               <button onClick={() => setIsHistoryModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
             

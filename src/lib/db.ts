@@ -768,3 +768,63 @@ export async function queryWithFallbacks<T = any>(
   }
   throw lastError || new Error('তথ্য লোড করা যায়নি');
 }
+
+/**
+ * দেনার একটাই নিয়ম — ডিপো ড্যাশবোর্ড ও ক্রয়ের খাতা দুটোই এখান থেকে
+ * নেয়, যাতে দুই জায়গার সংখ্যা কখনো আলাদা না হয়।
+ * মোট দেনা = সাপ্লায়ার ব্যালেন্স + কোম্পানি ব্যালেন্স + খোলা কেনার বাকি
+ * (purchases.due_amount যেটা কোনো পার্টি ব্যালেন্সে ধরা নেই: কোম্পানি-
+ * হিসাব নোটের এন্ট্রি বাদ, ব্যালেন্সওয়ালা সাপ্লায়ারের এন্ট্রি বাদ)।
+ * মাল গ্রহণের বাকি এই খোলা কেনার বাকিতেই আসে — আগে খাতা শুধু
+ * is_depot ক্রয় দেখত ও company_id থাকলে বাদ দিত বলে ওখানে ০ আর
+ * ড্যাশবোর্ডে আসল দেনা দেখাত।
+ */
+export interface PayableTotals {
+  supplierDue: number;
+  companyDue: number;
+  goodsDue: number;
+  due: number;
+  advance: number;
+  warning?: string;
+}
+
+export async function fetchPayableTotals(
+  businessId: string,
+  allBusinessIds: string[],
+): Promise<PayableTotals> {
+  const totalsOf = (rows: any[]) => {
+    let due = 0; let advance = 0;
+    for (const r of rows || []) {
+      if (r?.deleted_at) continue;
+      const v = Math.round(Number(r?.due_balance || 0));
+      if (v > 0) due += v; else if (v < 0) advance += -v;
+    }
+    return { due, advance };
+  };
+  const [supRes, comp, purRes] = await Promise.all([
+    supabase.from('suppliers').select('id, due_balance, deleted_at').eq('business_id', businessId),
+    fetchCompaniesWithDue(allBusinessIds.length ? allBusinessIds : [businessId]),
+    supabase.from('purchases').select('id, supplier_id, due_amount, note')
+      .eq('business_id', businessId).is('deleted_at', null).gt('due_amount', 0),
+  ]);
+  if (supRes.error) throw supRes.error;
+  if (purRes.error) throw purRes.error;
+  const suppliers = supRes.data || [];
+  const supplierTotals = totalsOf(suppliers);
+  const companyTotals = totalsOf(comp.rows);
+  const supplierIds = new Set(
+    suppliers.filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id),
+  );
+  const goodsDue = (purRes.data || [])
+    .filter((x: any) => !String(x.note || '').includes('[কোম্পানি-হিসাব:')
+      && (!x.supplier_id || !supplierIds.has(x.supplier_id)))
+    .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
+  return {
+    supplierDue: supplierTotals.due,
+    companyDue: companyTotals.due,
+    goodsDue,
+    due: supplierTotals.due + companyTotals.due + goodsDue,
+    advance: supplierTotals.advance + companyTotals.advance,
+    warning: comp.warning,
+  };
+}

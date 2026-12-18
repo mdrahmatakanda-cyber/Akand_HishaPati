@@ -279,7 +279,7 @@ export default function MarketPage({ onBack }: Props) {
           <div className="flex items-center gap-3">
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
             <div>
-              <h1 className="font-bold text-lg leading-tight">মার্কেট ও ডিস্ট্রিবিউশন</h1><ModeBadge mode={storedAppMode()} />
+              <div className="flex items-center gap-2"><h1 className="font-bold text-lg leading-tight">মার্কেট ও ডিস্ট্রিবিউশন</h1><ModeBadge mode={storedAppMode()} /></div>
               <p className="text-[11px] text-cyan-200">Manage markets, roads and shops</p>
             </div>
           </div>

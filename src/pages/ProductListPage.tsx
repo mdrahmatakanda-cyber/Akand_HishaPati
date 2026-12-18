@@ -11,7 +11,7 @@ import { useAppContext } from '../context/AppContext';
 import { fetchProductListData } from '../lib/db';
 import type { Category, Company, Product } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
-import { ConfirmDialog, PageHeader, storedAppMode, type AppMode } from '../components/ui';
+import { ConfirmDialog, PageHeader, ModeBadge, storedAppMode, type AppMode } from '../components/ui';
 import { uploadImageToSupabase } from '../lib/upload'; // ✅ নতুন আপলোড ফাংশন
 import { Html5Qrcode } from 'html5-qrcode';
 
@@ -634,7 +634,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
         <div className="fixed inset-0 bg-black/80 z-[130] flex flex-col items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden">
             <div className="bg-da-depotNavy text-white p-3 flex justify-between items-center">
-              <h2 className="font-bold text-sm">বারকোড স্ক্যানার</h2>
+              <div className="flex items-center gap-2"><h2 className="font-bold text-sm">বারকোড স্ক্যানার</h2><ModeBadge mode={storedAppMode()} /></div>
               <button onClick={() => setIsScannerOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
             <div className="relative">

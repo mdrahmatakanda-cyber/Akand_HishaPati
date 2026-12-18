@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase';
 import { fetchContactsByKind } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
-import { PageHeader, ConfirmDialog } from '../components/ui';
+import { PageHeader, ConfirmDialog, ModeBadge, storedAppMode } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -203,7 +203,7 @@ export default function ContactsPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-da-depotBg w-full h-[85dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy text-white p-3 flex justify-between items-center shrink-0">
-              <h2 className="font-bold text-lg">{getTabTitle()} যুক্ত করুন</h2>
+              <div className="flex items-center gap-2"><h2 className="font-bold text-lg">{getTabTitle()} যুক্ত করুন</h2><ModeBadge mode={storedAppMode()} /></div>
               <button onClick={() => setIsAddModalOpen(false)} className="p-1 bg-white/10 rounded-full hover:bg-white/20"><X size={20}/></button>
             </div>
             

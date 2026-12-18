@@ -277,15 +277,15 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             ) : (
               <>
                 <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 shrink-0">
-                  <SummaryCard title="ক্যাশ ব্যালেন্স" value={summaryData.cashBalance} icon={Wallet} color="text-[#166534]" bg="bg-[#DDF3E2]" border="border-[#B4DFBF]" />
-                  <SummaryCard title="মোট ইনভেস্ট (পার্টনার মূলধন)" value={summaryData.totalInvestment} icon={Box} color="text-[#1E40AF]" bg="bg-[#DCEBFC]" border="border-da-cardBorder" />
-                  <SummaryCard title="মোট ক্রয়" value={summaryData.totalPurchase} icon={ShoppingBag} color="text-[#0F766E]" bg="bg-[#D6F1EE]" border="border-[#A5DDD6]" />
-                  <SummaryCard title="মোট বিক্রি" value={summaryData.totalSales} icon={TrendingUp} color="text-da-green" bg="bg-[#DCFCE7]" border="border-[#86EFAC]" />
-                  <SummaryCard title="মোট খরচ" value={summaryData.totalExpense} icon={Wallet} color="text-da-red" bg="bg-[#FEE2E2]" border="border-[#FCA5A5]" />
-                  <SummaryCard title="মোট লাভ (বিক্রি−ক্রয়−খরচ)" value={summaryData.totalProfit} icon={CheckCircle2} color="text-[#047857]" bg="bg-[#D1FAE5]" border="border-[#6EE7B7]" />
-                  <SummaryCard title="স্টক ভ্যালু (বর্তমান)" value={summaryData.stockValue} icon={Box} color="text-[#B45309]" bg="bg-[#FEF3C7]" border="border-[#FCD34D]" />
-                  <SummaryCard title="কাস্টমার বাকি (বর্তমান)" value={summaryData.customerDue} icon={Users} color="text-da-red" bg="bg-[#FEE2E2]" border="border-[#FCA5A5]" />
-                  <SummaryCard title="সাপ্লায়ার বাকি (বর্তমান)" value={summaryData.supplierDue} icon={Truck} color="text-[#1D4ED8]" bg="bg-[#DBEAFE]" border="border-[#93C5FD]" />
+                  <SummaryCard title="ক্যাশ ব্যালেন্স" value={summaryData.cashBalance} icon={Wallet} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট ইনভেস্ট (পার্টনার মূলধন)" value={summaryData.totalInvestment} icon={Box} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট ক্রয়" value={summaryData.totalPurchase} icon={ShoppingBag} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট বিক্রি" value={summaryData.totalSales} icon={TrendingUp} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট খরচ" value={summaryData.totalExpense} icon={Wallet} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট লাভ (বিক্রি−ক্রয়−খরচ)" value={summaryData.totalProfit} icon={CheckCircle2} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="স্টক ভ্যালু (বর্তমান)" value={summaryData.stockValue} icon={Box} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="কাস্টমার বাকি (বর্তমান)" value={summaryData.customerDue} icon={Users} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="সাপ্লায়ার বাকি (বর্তমান)" value={summaryData.supplierDue} icon={Truck} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
                 </div>
 
                 {(summaryData.customerAdvance > 0 || summaryData.supplierAdvance > 0) && (

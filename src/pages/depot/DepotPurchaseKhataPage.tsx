@@ -46,7 +46,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
           .map((p: any) => ({ ...p })));
         const sup = dueAdvanceTotals(demoSuppliers as any[]);
         const comp = dueAdvanceTotals(demoCompaniesList as any[]);
-        setPartyTotals({ supplierDue: sup.due, companyDue: comp.due, goodsDue: 0, due: sup.due + comp.due, advance: sup.advance + comp.advance });
+        setPartyTotals({ supplierDue: sup.due, companyDue: comp.due, goodsDue: 0, due: sup.due + comp.due, advance: sup.advance + comp.advance, supplierIdsWithBalance: (demoSuppliers as any[]).filter((x: any) => Number(x.due_balance || 0) !== 0).map((x: any) => String(x.id)) });
         setIsLoading(false);
         return;
       }
@@ -190,6 +190,16 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
                   const totalAmt = Number(purchase.total_amount ?? purchase.grand_total ?? 0);
                   const paidAmt = Number(purchase.paid_amount ?? 0);
                   const dueAmt = Number(purchase.due_amount ?? Math.max(0, totalAmt - paidAmt));
+                  // বাকি কোন খাতে ধরা — ভাঙনের (fetchPayableTotals)
+                  // একই নিয়মে, যাতে এন্ট্রি ও মোটের ভাঙন মেলে:
+                  // কোম্পানি-হিসাবের এন্ট্রি কোম্পানির ব্যালেন্সে,
+                  // ব্যালেন্সওয়ালা সাপ্লায়ারেরটা তার ব্যালেন্সে,
+                  // বাকি সব মালের বাকিতে।
+                  const dueHead = String(purchase.note || '').includes('[কোম্পানি-হিসাব:')
+                    ? 'কোম্পানির হিসাবে ধরা'
+                    : (purchase.supplier_id && (partyTotals.supplierIdsWithBalance || []).includes(String(purchase.supplier_id)))
+                      ? 'সাপ্লায়ারের হিসাবে ধরা'
+                      : 'মালের বাকিতে ধরা';
                   return (
                     <div key={purchase.id} onClick={() => setSelectedPurchaseId(purchase.id)} className="bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm flex justify-between items-center cursor-pointer active:scale-[0.98] transition-transform">
                       <div className="flex items-center gap-3">
@@ -201,7 +211,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
                       </div>
                       <div className="text-right">
                         <p className="font-black text-[14px] text-da-red">৳{formatMoney(totalAmt)}</p>
-                        <p className="text-[11px] font-bold text-da-textMuted mt-0.5">জমা ৳{formatMoney(paidAmt)}{dueAmt > 0 ? ` • বাকি ৳${formatMoney(dueAmt)}` : (String(purchase.note || '').includes('[কোম্পানি-হিসাব:') || purchase.company_id ? ' • কোম্পানি হিসাবে' : ' • পরিশোধিত')}</p>
+                        <p className="text-[11px] font-bold text-da-textMuted mt-0.5">জমা ৳{formatMoney(paidAmt)}{dueAmt > 0 ? ` • বাকি ৳${formatMoney(dueAmt)} (${dueHead})` : (String(purchase.note || '').includes('[কোম্পানি-হিসাব:') || purchase.company_id ? ' • কোম্পানি হিসাবে' : ' • পরিশোধিত')}</p>
                       </div>
                     </div>
                   );

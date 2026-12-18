@@ -50,12 +50,12 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
   const reportItems = [
     { title: 'বিক্রির রিপোর্ট', icon: TrendingUp, color: 'text-green-600', bg: 'bg-green-100', type: 'sale' },
     { title: 'ক্রয়ের রিপোর্ট', icon: ShoppingBag, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'purchase' },
-    { title: 'স্টকের রিপোর্ট', icon: Box, color: 'text-orange-600', bg: 'bg-orange-100', type: 'stock' },
-    { title: 'পণ্য রিপোর্ট', icon: Box, color: 'text-amber-600', bg: 'bg-amber-100', type: 'product' },
+    { title: 'স্টকের রিপোর্ট', icon: Box, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'stock' },
+    { title: 'পণ্য রিপোর্ট', icon: Box, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'product' },
     { title: 'সেরা কাস্টমার', icon: Users, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'best_customer' },
     { title: 'সেরা কর্মচারী', icon: UserSquare2, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'best_employee' },
     { title: 'লাভ ক্ষতি রিপোর্ট', icon: ArrowDownUp, color: 'text-red-600', bg: 'bg-red-100', type: 'profit_loss' },
-    { title: 'খরচের রিপোর্ট', icon: Wallet, color: 'text-yellow-600', bg: 'bg-yellow-100', type: 'expense' },
+    { title: 'খরচের রিপোর্ট', icon: Wallet, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'expense' },
     { title: 'সাপ্লায়ার রিপোর্ট', icon: Truck, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'supplier' },
     { title: 'আয়ের রিপোর্ট', icon: Banknote, color: 'text-emerald-600', bg: 'bg-emerald-100', type: 'income' },
   ];

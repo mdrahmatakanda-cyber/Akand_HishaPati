@@ -369,8 +369,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const getTypeColor = (type: string) => {
     if (type === 'stock_in') return 'bg-green-50 text-green-700 border-green-200';
     if (type === 'sale') return 'bg-da-depotBg text-da-depotNavy border-da-cardBorder';
-    if (type === 'transfer_in') return 'bg-teal-50 text-teal-700 border-teal-200';
-    return 'bg-orange-50 text-orange-700 border-orange-200';
+    if (type === 'transfer_in') return 'bg-da-depotBg text-da-depotNavy border-da-cardBorder';
+    return 'bg-white text-da-textMuted border-da-cardBorder';
   };
 
   const handleShareHistory = async () => {
@@ -536,7 +536,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               <div className="flex-1">
                 <h2 className="font-bold text-lg text-gray-800 leading-tight">{selectedProductDetails.name}</h2>
                 <div className="flex gap-1.5 mt-2 flex-wrap">
-                  <span className="text-[11px] font-bold bg-teal-50 text-teal-700 px-2 py-0.5 rounded border border-teal-200">{selectedProductDetails.category}</span>
+                  <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{selectedProductDetails.category}</span>
                   <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{selectedProductDetails.company}</span>
                   <span className="text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-300">একক: {selectedProductDetails.unit || 'পিস'}</span>
                 </div>

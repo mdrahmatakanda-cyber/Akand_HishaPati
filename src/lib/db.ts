@@ -786,6 +786,10 @@ export interface PayableTotals {
   due: number;
   advance: number;
   warning?: string;
+  // যেসব সাপ্লায়ারের ব্যালেন্স শূন্য নয় — তাদের ক্রয়ের বাকি
+  // সাপ্লায়ার-ব্যালেন্সেই ধরা, মালের বাকিতে নয়। খাতার এন্ট্রিতে
+  // বাকি কোন খাতে ধরা তা দেখাতে লাগে, যাতে এন্ট্রি ও ভাঙন মেলে।
+  supplierIdsWithBalance?: string[];
 }
 
 export async function fetchPayableTotals(
@@ -826,5 +830,6 @@ export async function fetchPayableTotals(
     due: supplierTotals.due + companyTotals.due + goodsDue,
     advance: supplierTotals.advance + companyTotals.advance,
     warning: comp.warning,
+    supplierIdsWithBalance: Array.from(supplierIds),
   };
 }

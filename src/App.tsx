@@ -358,7 +358,11 @@ function AppContent() {
     }
   }, [selectedTransactionId]);
 
-  const historyStackRef = useRef<ScreenKey[]>([currentScreen]);
+  // রিলোডে মাঝের পেজে থাকলে back ড্যাশবোর্ডে যাবে — stack-এর
+  // গোড়ায় সবসময় ড্যাশবোর্ড থাকে।
+  const historyStackRef = useRef<ScreenKey[]>(
+    currentScreen === 'dashboard' ? ['dashboard'] : ['dashboard', currentScreen],
+  );
   const currentScreenRef = useRef<ScreenKey>(currentScreen);
   const isExitingRef = useRef<boolean>(false);
   const historyCount = useRef<number>(0);
@@ -399,21 +403,60 @@ function AppContent() {
       if (depotBiz && activeBusiness?.type !== 'depot') await switchBusiness(depotBiz.id);
       setCurrentMode('depot');
     }
+    // মোড বদলালে আগের মোডের ঘোরা পেজ back-এ ফিরবে না।
+    historyStackRef.current = currentScreen === 'dashboard' ? ['dashboard'] : ['dashboard', currentScreen];
   };
 
+  // Back-navigation-এর নিয়ম (loop বন্ধ):
+  //  * ড্যাশবোর্ডে গেলে stack নতুন করে শুরু — আগের ঘোরা পেজগুলো
+  //    back-এ আর ফিরে আসবে না।
+  //  * মেনুতে গেলে stack = [ড্যাশবোর্ড, মেনু] — back ড্যাশবোর্ডে।
+  //  * stack-এ আগে থেকে থাকা পেজে আবার গেলে সেখানেই কেটে
+  //    ছোট হয় — একই পেজ দুইবার জমে না, ঘূর্ণি হয় না।
+  //  * sidebar (কম্পিউটার) থেকে যেকোনো পেজে গেলে সেটা মূল
+  //    পেজ হিসেবে খোলে (navigateRoot) — back সরাসরি ড্যাশবোর্ডে,
+  //    আগে দেখা পেজগুলো ঘুরিয়ে আনে না।
+  //  * পেজের ভিতর থেকে গেলে (খাতা → বিস্তারিত) স্বাভাবিক push —
+  //    back আগের মূল পেজেই ফেরে।
   const navigateTo = (screen: string, id?: string) => {
-    if (screen === currentScreen) return;
+    const target = screen as ScreenKey;
+    if (target === currentScreen) return;
     if (id) setSelectedTransactionId(id);
-    historyStackRef.current.push(screen as ScreenKey);
-    setCurrentScreen(screen as ScreenKey);
+    if (target === 'dashboard') {
+      historyStackRef.current = ['dashboard'];
+    } else if (target === 'menu') {
+      historyStackRef.current = ['dashboard', 'menu'];
+    } else {
+      const stack = historyStackRef.current;
+      const existing = stack.indexOf(target);
+      if (existing >= 0) {
+        historyStackRef.current = stack.slice(0, existing + 1);
+      } else {
+        stack.push(target);
+      }
+    }
+    setCurrentScreen(target);
+  };
+
+  const navigateRoot = (screen: string) => {
+    const target = screen as ScreenKey;
+    if (target === currentScreen) return;
+    historyStackRef.current = target === 'dashboard' ? ['dashboard'] : ['dashboard', target];
+    setCurrentScreen(target);
   };
 
   const goBack = () => {
-    if (historyStackRef.current.length > 1) {
-      historyStackRef.current.pop();
-      const prevScreen = historyStackRef.current[historyStackRef.current.length - 1];
-      setCurrentScreen(prevScreen);
+    const stack = historyStackRef.current;
+    // বর্তমান পেজটাই stack-এর মাথায় না থাকলে (মোড বদল/রিলোড)
+    // stack মিলিয়ে নেওয়া হয়, যাতে back ভুল জায়গায় না যায়।
+    while (stack.length > 1 && stack[stack.length - 1] !== currentScreenRef.current) {
+      stack.pop();
+    }
+    if (stack.length > 1) {
+      stack.pop();
+      setCurrentScreen(stack[stack.length - 1]);
     } else {
+      historyStackRef.current = ['dashboard'];
       setCurrentScreen('dashboard');
     }
   };
@@ -727,7 +770,7 @@ function AppContent() {
           currentScreen={currentScreen}
           currentMode={currentMode}
           businessName={activeBusiness?.name || ''}
-          onNavigate={navigateTo}
+          onNavigate={navigateRoot}
           onToggleMode={handleToggleMode}
           deniedScreens={roleLoading && !isDemoMode && !isOwnerOfActiveBusiness ? new Set(LIMITED_DENIED) : deniedScreens}
           showAppAccess={isDemoMode || canAccessAppAccess}

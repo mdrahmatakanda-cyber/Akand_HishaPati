@@ -431,8 +431,8 @@ export default function MenuPage({
         <SectionTitle title="সাহায্য ও তথ্য" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
           <MenuItem icon={HelpCircle} color="text-da-depotBlue" bg="bg-da-depotBg" label={t('help_support')} onClick={() => onNavigate('help')} />
-          <MenuItem icon={Share2} color="text-amber-600" bg="bg-amber-50" label={t('share_app')} onClick={handleShareApp} />
-          <MenuItem icon={Star} color="text-amber-500" bg="bg-amber-50" label={t('rate_app')} value={rating ? `${toBangla(rating)}★` : undefined} onClick={() => setIsRateModalOpen(true)} />
+          <MenuItem icon={Share2} color="text-da-depotNavy" bg="bg-da-depotBg" label={t('share_app')} onClick={handleShareApp} />
+          <MenuItem icon={Star} color="text-da-depotNavy" bg="bg-da-depotBg" label={t('rate_app')} value={rating ? `${toBangla(rating)}★` : undefined} onClick={() => setIsRateModalOpen(true)} />
         </div>
 
         <div className="text-center text-[11px] font-bold text-gray-400 mt-1 shrink-0">আকন্দ হিসাবপাতি · ভার্সন {toBangla('4.1.6')}</div>

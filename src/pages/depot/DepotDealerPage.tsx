@@ -1011,11 +1011,11 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <ReceiptText size={14} className="text-da-depotBlue"/> সংক্ষিপ্ত হিসাব {selectedDealer.dealer_code ? `(${selectedDealer.dealer_code})` : ''}
               </h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">মোট মাল ট্রান্সফার</span>
                   <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalTransferred)}</span>
                 </div>
-                <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">মোট পেমেন্ট / জমা</span>
                   <span className="font-black text-sm text-emerald-700">৳{formatMoney(totalDealerPaid)}</span>
                 </div>
@@ -1023,7 +1023,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                   <span className="text-[11px] font-bold text-da-textMuted mb-0.5">মোট রিটার্ন</span>
                   <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalDealerReturned)}</span>
                 </div>
-                <div className="bg-red-50 p-2 rounded-lg border border-red-200 flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-red-600 mb-0.5">{dueDisplay(selectedDealer.due_balance).label === 'অগ্রিম' ? 'অগ্রিম' : 'বর্তমান বাকি'}</span>
                   <span className={`font-black text-sm ${dueDisplay(selectedDealer.due_balance).cls}`}>৳{formatMoney(dueDisplay(selectedDealer.due_balance).value)}</span>
                 </div>
@@ -1139,11 +1139,11 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <ArrowRightLeft size={16} className="text-da-depotBlue"/> ডিপোর হিসাব
               </h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">এই ডিপো থেকে পাঠানো</span>
                   <span className="font-black text-sm text-da-depotNavy">{toBangla(depotOutTransfers.length)} বার • ৳{formatMoney(depotOutTotal)}</span>
                 </div>
-                <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">এই ডিপোতে পাওয়া</span>
                   <span className="font-black text-sm text-emerald-700">{toBangla(depotInTransfers.length)} বার • ৳{formatMoney(depotInTotal)}</span>
                 </div>
@@ -1371,7 +1371,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                           <span className="block text-[11px] font-bold text-da-depotNavy mb-0.5">মোট ট্রান্সফার</span>
                           <span className="font-black text-xs text-da-depotNavy">৳{formatMoney(totalTransferred)}</span>
                         </div>
-                        <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200">
+                        <div className="bg-white p-2 rounded-lg border border-da-cardBorder">
                           <span className="block text-[11px] font-bold text-emerald-700 mb-0.5">মোট পেমেন্ট</span>
                           <span className="font-black text-xs text-emerald-700">৳{formatMoney(totalDealerPaid)}</span>
                         </div>

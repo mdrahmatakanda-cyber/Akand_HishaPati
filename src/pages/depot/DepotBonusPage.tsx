@@ -341,15 +341,15 @@ export default function DepotBonusPage({ onBack }: Props) {
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
         {/* ৩টি সামারি কার্ড */}
         <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 shrink-0">
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2 flex flex-col items-center text-center">
+          <div className="bg-white border border-da-cardBorder rounded-xl p-2 flex flex-col items-center text-center">
             <span className="text-[11px] font-bold text-emerald-800">মোট প্রাপ্ত বোনাস</span>
             <span className="font-black text-sm text-emerald-700 mt-0.5">+{toBangla(totalInwardBags)} পিস</span>
           </div>
-          <div className="bg-red-50 border border-red-200 rounded-xl p-2 flex flex-col items-center text-center">
+          <div className="bg-white border border-da-cardBorder rounded-xl p-2 flex flex-col items-center text-center">
             <span className="text-[11px] font-bold text-red-800">মোট বিতরণ বোনাস</span>
             <span className="font-black text-sm text-red-600 mt-0.5">-{toBangla(totalOutwardBags)} পিস</span>
           </div>
-          <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-2 flex flex-col items-center text-center">
+          <div className="bg-white border border-da-cardBorder rounded-xl p-2 flex flex-col items-center text-center">
             <span className="text-[11px] font-bold text-da-depotNavy">অবশিষ্ট বোনাস</span>
             <span className="font-black text-sm text-da-depotBlue mt-0.5">{toBangla(surplusBags)} পিস</span>
           </div>

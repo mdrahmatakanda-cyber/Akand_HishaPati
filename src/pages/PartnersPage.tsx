@@ -264,7 +264,7 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, 
         </div>
       </div>
 
-      <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3 mb-4">
+      <div className="border border-da-cardBorder bg-white rounded-xl p-3 mb-4">
         <h4 className="text-sm font-black text-slate-800 mb-2">মূলধন ও লাভের হিসাব</h4>
         <InfoRow label="প্রারম্ভিক মূলধন" value={moneyText(metrics.initialCapital)} />
         <InfoRow label="পরবর্তী বিনিয়োগ" value={moneyText(metrics.investmentTotal)} />

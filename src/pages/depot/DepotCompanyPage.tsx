@@ -1596,27 +1596,27 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-2.5 shrink-0 mt-1">
               <h3 className="font-bold text-[11px] text-da-textDark mb-2 flex items-center gap-1.5 border-b border-da-cardBorder pb-1.5"><Clock size={14} className="text-da-depotBlue"/> লেনদেনের সংক্ষিপ্ত তথ্য</h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-textMuted mb-0.5">বর্তমান স্টক মূল্য</span>
                   <span className="font-black text-sm text-da-depotBlue">৳{formatMoney(companyStockValue)}</span>
                 </div>
-                <div className="bg-red-50 p-2 rounded-lg border border-red-200 flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-red-600 mb-0.5">{companyDueRaw < 0 ? 'অগ্রিম (কোম্পানিকে দেওয়া)' : 'মালের বাকি (কোম্পানিকে দিতে হবে)'}</span>
                   <span className={`font-black text-sm ${companyDueRaw < 0 ? 'text-da-green' : 'text-red-600'}`}>৳{formatMoney(Math.abs(companyDueRaw))}</span>
                 </div>
-                <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">{receivableFromCompany < 0 ? 'পাওনা খাত (সমন্বয় বেশি — ঋণাত্মক)' : 'পাওনা খাত (কমিশন/ভাড়া/বেতন ইত্যাদি)'}</span>
                   <span className={`font-black text-sm ${receivableFromCompany < 0 ? 'text-da-red' : 'text-emerald-700'}`}>৳{formatMoney(receivableFromCompany)}</span>
                 </div>
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">মোট পেমেন্ট করেছি</span>
                   <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalPaidToCompany)}</span>
                 </div>
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-textMuted mb-0.5">ডিলার/ডিপোতে পাঠানো পণ্যের মোট মূল্য</span>
                   <span className="font-black text-sm text-da-textDark">৳{formatMoney(totalDirectDelivery)}</span>
                 </div>
-                <div className={`p-2 rounded-lg border flex flex-col items-center text-center ${netPosition >= 0 ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                <div className={`p-2 rounded-lg border flex flex-col items-center text-center border-da-cardBorder bg-white`}>
                   <span className={`text-[11px] font-bold mb-0.5 ${netPosition >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{companyNetDisplay(receivableFromCompany, companyDueRaw).label}</span>
                   <span className={`font-black text-sm ${netPosition >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>৳ {toBangla(Math.abs(netPosition))}</span>
                 </div>
@@ -1760,8 +1760,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-2.5 shrink-0 mt-1">
               <h3 className="font-bold text-[11px] text-da-textDark mb-2 flex items-center gap-1.5 border-b border-da-cardBorder pb-1.5"><Clock size={14} className="text-da-depotBlue"/> লেনদেনের সংক্ষিপ্ত তথ্য</h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center"><span className="text-[11px] font-bold text-da-textMuted mb-0.5">মোট ক্রয়</span><span className="font-black text-sm text-da-depotBlue">৳{formatMoney(supplierTotalPurchased)}</span></div>
-                <div className="bg-red-50 p-2 rounded-lg border border-red-200 flex flex-col items-center text-center"><span className="text-[11px] font-bold text-red-600 mb-0.5">{supplierDueRaw < 0 ? 'অগ্রিম (সাপ্লায়ারকে)' : 'মোট বাকি'}</span><span className={`font-black text-sm ${supplierDueRaw < 0 ? 'text-da-green' : 'text-red-600'}`}>৳{formatMoney(Math.abs(supplierDueRaw))}</span></div>
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center"><span className="text-[11px] font-bold text-da-textMuted mb-0.5">মোট ক্রয়</span><span className="font-black text-sm text-da-depotBlue">৳{formatMoney(supplierTotalPurchased)}</span></div>
+                <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center"><span className="text-[11px] font-bold text-red-600 mb-0.5">{supplierDueRaw < 0 ? 'অগ্রিম (সাপ্লায়ারকে)' : 'মোট বাকি'}</span><span className={`font-black text-sm ${supplierDueRaw < 0 ? 'text-da-green' : 'text-red-600'}`}>৳{formatMoney(Math.abs(supplierDueRaw))}</span></div>
               </div>
             </div>
 
@@ -2209,7 +2209,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder text-xs font-bold text-da-depotNavy">
                 সাপ্লায়ার: {selectedSupplier.name}
               </div>
-              <div className="bg-red-50 p-2 rounded-lg border border-red-200 flex items-center justify-between px-3">
+              <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex items-center justify-between px-3">
                 <span className="text-[11px] font-bold text-red-600">মোট বাকি</span>
                 <span className="font-black text-sm text-red-600">৳{formatMoney(supplierTotalDue)}</span>
               </div>

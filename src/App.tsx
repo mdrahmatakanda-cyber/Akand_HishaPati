@@ -3,7 +3,7 @@ import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail,
   Home, BookOpenText, Boxes, LayoutGrid, Store, Warehouse, ReceiptText, PackagePlus,
   HandCoins, Banknote, Contact, PackageSearch, ClipboardList, TrendingUp, Truck,
   Building2, WalletCards, Handshake, Megaphone, KeyRound, Hourglass, ShieldCheck,
-  Printer, Recycle, Calculator, HelpCircle, Inbox, ArrowRightLeft, Gift, Repeat } from 'lucide-react';
+  Printer, Recycle, Calculator, HelpCircle, Inbox, ArrowRightLeft, Gift, Repeat, Layers } from 'lucide-react';
 
 // পাতাগুলো lazy-load করা: প্রতিটি পাতা আলাদা chunk হিসেবে লোড হয়, প্রথম
 // লোডে শুধু দরকারি কোড আসে। barrel ('./pages') দিয়ে import করা হয়নি —
@@ -142,7 +142,8 @@ export interface ModeConfig {
 const defaultModeConfig: ModeConfig = {
   khata: { shop: true, depot: true, general: true },
   business: { shop: true, depot: true, general: true },
-  depot: { shop: false, depot: true, general: true },
+  // মার্কেট/কোম্পানি এই বিভাগে — দোকান মোডেও দরকার, তাই সব মোডে খোলা।
+  depot: { shop: true, depot: true, general: true },
   others: { shop: true, depot: true, general: true },
 };
 
@@ -293,7 +294,17 @@ function AppContent() {
   const [modeConfig, setModeConfig] = useState<ModeConfig>(() => {
     try {
       const saved = localStorage.getItem('modeConfig');
-      if (saved) return { ...defaultModeConfig, ...JSON.parse(saved) };
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const merged: ModeConfig = { ...defaultModeConfig };
+        for (const key of Object.keys(defaultModeConfig)) {
+          merged[key] = { ...defaultModeConfig[key], ...(parsed[key] || {}) };
+        }
+        // পুরনো সেভে depot.shop=false থাকলে মার্কেট/কোম্পানি দোকান
+        // গ্রিড থেকে হারিয়ে যেত — এই বিভাগ সব মোডেই খোলা রাখা হয়।
+        merged.depot = { shop: true, depot: true, general: true };
+        return merged;
+      }
     } catch { /* ignore */ }
     return defaultModeConfig;
   });
@@ -590,8 +601,16 @@ function AppContent() {
     }
     if (currentScreen === 'sale') return <SalePage isDepot={currentMode === 'depot'} onBack={goBack} onNavigate={navigateTo} />;
 
-    if (currentScreen === 'purchase_khata') return <PurchaseKhataPage onBack={goBack} onNavigate={navigateTo} />;
-    if (currentScreen === 'sale_khata') return <SaleKhataPage onBack={goBack} onNavigate={navigateTo} />;
+    if (currentScreen === 'purchase_khata') {
+      return currentMode === 'depot'
+        ? <DepotPurchaseKhataPage onBack={goBack} />
+        : <PurchaseKhataPage onBack={goBack} onNavigate={navigateTo} />;
+    }
+    if (currentScreen === 'sale_khata') {
+      return currentMode === 'depot'
+        ? <DepotSalesKhataPage onBack={goBack} onNavigate={navigateTo} />
+        : <SaleKhataPage onBack={goBack} onNavigate={navigateTo} />;
+    }
     if (currentScreen === 'due_khata') return <DueKhataPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'expense_khata') {
       return currentMode === 'depot'
@@ -610,7 +629,7 @@ function AppContent() {
     if (currentScreen === 'sale_details') return <TransactionDetailsPage onBack={goBack} type="sale" transactionId={selectedTransactionId} />;
 
     if (currentScreen === 'contacts') return <ContactsPage onBack={goBack} />;
-    if (currentScreen === 'product_list') return <ProductListPage onBack={goBack} onNavigate={navigateTo} />;
+    if (currentScreen === 'product_list') return <ProductListPage onBack={goBack} onNavigate={navigateTo} currentMode={currentMode} />;
     if (currentScreen === 'stock') {
       return currentMode === 'depot'
         ? <DepotStockPage onBack={goBack} onNavigate={navigateTo} />
@@ -745,7 +764,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'company', label: t('company'), icon: Building2 },
     { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
     { screen: 'partners', label: t('partners'), icon: Handshake },
-    ...(isDepot ? [{ screen: 'bonus' as ScreenKey, label: t('bonus'), icon: Gift }] : []),
+    { screen: 'bonus', label: t('bonus'), icon: Gift },
     { screen: 'marketing', label: t('marketing'), icon: Megaphone },
     { screen: 'expired', label: t('expired'), icon: Hourglass },
     { screen: 'warranty', label: t('warranty'), icon: ShieldCheck },
@@ -772,8 +791,8 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
           onClick={onToggleMode}
           className="mt-3 w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/20 rounded-xl py-2 text-sm font-bold transition"
         >
-          {isDepot ? <Warehouse size={16} /> : <Store size={16} />}
-          {isDepot ? t('depot') : t('shop')}
+          {isDepot ? <Warehouse size={16} /> : currentMode === 'general' ? <Layers size={16} /> : <Store size={16} />}
+          {isDepot ? t('depot') : currentMode === 'general' ? 'সাধারণ' : t('shop')}
           <Repeat size={14} className="opacity-70" />
         </button>
       </div>

@@ -8,7 +8,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed } from '../../lib/db';
-import { demoDepotReportData, demoCompaniesList, demoCategories, demoDepotReportDetails } from '../../lib/demoData';
+import { demoCompaniesList, demoCategories, demoDepotReportFor } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import TransactionDetailsPage from '../TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
@@ -19,7 +19,7 @@ interface Props {
 }
 
 export default function DepotReportsPage({ onBack }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
 
   const [isLoading, setIsLoading] = useState(true);
@@ -143,7 +143,15 @@ export default function DepotReportsPage({ onBack }: Props) {
         }
 
         if (isDemoMode) {
-          const demoRows = (demoDepotReportDetails as any)[detailType.key] || [];
+          const { start, end } = getPeriodRange();
+          const compName = companies.find(c => String(c.id) === String(selectedCompany))?.name;
+          const catName = categories.find(c => String(c.id) === String(selectedCategory))?.name;
+          const demoReport = demoDepotReportFor({
+            start: start.getTime(), end: end.getTime(),
+            companyName: selectedCompany === 'All' ? 'All' : compName,
+            categoryName: selectedCategory === 'All' ? 'All' : catName,
+          });
+          const demoRows = (demoReport.details as any)[detailType.key] || [];
           setDetailTotalCount(demoRows.length);
           setDetailListData(demoRows);
           return;
@@ -236,14 +244,18 @@ export default function DepotReportsPage({ onBack }: Props) {
       setIsLoading(true);
       try {
         if (isDemoMode) {
-          // ডেমোতেও লাভের একটাই সংজ্ঞা: বিক্রি − ক্রয় − খরচ (পরিবহন উদ্বৃত্ত লাভে যোগ হয় না)
-          setReportData({ ...demoDepotReportData, transportSurplus: (demoDepotReportData as any).transportSurplus || 1300, totalProfit: demoDepotReportData.totalSales - demoDepotReportData.totalPurchases - demoDepotReportData.totalExpenses });
-          const demoRecent = [
-            ...demoDepotReportDetails.sales.slice(0, 2).map(s => ({ ...s, type: 'sale', title: (s as any).receipt_no || 'ডিপো বিক্রি' })),
-            ...demoDepotReportDetails.purchases.slice(0, 2).map(p => ({ ...p, type: 'purchase', title: (p as any).challan_no || 'ডিপো ক্রয়' })),
-            ...demoDepotReportDetails.expenses.slice(0, 1).map(e => ({ ...e, type: 'expense', title: (e as any).expense_type || 'খরচ' }))
-          ];
-          setRecentTransactions(demoRecent);
+          // ডেমো store-এর ledger থেকে নির্বাচিত সময়ের হিসাব;
+          // লাভের একটাই সংজ্ঞা: বিক্রি − ক্রয় − খরচ।
+          const { start, end } = getPeriodRange();
+          const compName = companies.find(c => String(c.id) === String(selectedCompany))?.name;
+          const catName = categories.find(c => String(c.id) === String(selectedCategory))?.name;
+          const demoReport = demoDepotReportFor({
+            start: start.getTime(), end: end.getTime(),
+            companyName: selectedCompany === 'All' ? 'All' : compName,
+            categoryName: selectedCategory === 'All' ? 'All' : catName,
+          });
+          setReportData(demoReport.data);
+          setRecentTransactions(demoReport.recent);
           return;
         }
         if (!activeBusiness?.id) return;
@@ -341,7 +353,7 @@ export default function DepotReportsPage({ onBack }: Props) {
       }
     };
     fetchReport();
-  }, [isDemoMode, activeBusiness?.id, selectedPeriod, tempStartDate, tempEndDate, selectedCompany, selectedCategory]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, selectedPeriod, tempStartDate, tempEndDate, selectedCompany, selectedCategory, companies, categories]);
 
 
   // ✅ লেনদেনে ট্যাপ করলে পুরো বিস্তারিত পেজ চালু হবে
@@ -411,6 +423,7 @@ export default function DepotReportsPage({ onBack }: Props) {
                     // আসল id না থাকলে ট্যাপে কিছু হয় না — তালিকার ইনডেক্স
                     // কখনো id হিসাবে পাঠানো হয় না (10f)।
                     if (!tx.id) return;
+                    if (isDemoMode) { showAppToast(`ডেমো লেনদেন: ${tx.title || ''} — ৳${formatMoney(tx.amount)}`, 'success'); return; }
                     if (tx.type === 'sale') setSelectedTx({ id: String(tx.id), type: 'sale' });
                     else if (tx.type === 'purchase') setSelectedTx({ id: String(tx.id), type: 'purchase' });
                     else openExpenseReceipt(tx);
@@ -533,6 +546,10 @@ export default function DepotReportsPage({ onBack }: Props) {
                     onClick={() => {
                       // আসল id না থাকলে ট্যাপে কিছু হয় না (10f)।
                       if (!item.id) return;
+                      if (isDemoMode && (detailType.key === 'sales' || detailType.key === 'purchases')) {
+                        showAppToast(`ডেমো লেনদেন: ${item.receipt_no || item.challan_no || ''} — ৳${formatMoney(item.total_amount ?? item.amount ?? 0)}`, 'success');
+                        return;
+                      }
                       if (detailType.key === 'sales') {
                         setIsDetailModalOpen(false);
                         setSelectedTx({ id: String(item.id), type: 'sale' });

@@ -51,6 +51,31 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
+-- ০) টেবিল না থাকলে তৈরি (লাইভে staff_members/custom_roles ছিল না —
+--    2026-12-18 এরর 42P01-এর পর যোগ করা; থাকলে কিছু বদলাবে না)
+-- ----------------------------------------------------------------------------
+create table if not exists public.staff_members (
+  id uuid primary key default gen_random_uuid(),
+  business_id uuid references public.businesses(id) on delete cascade,
+  user_id uuid references auth.users(id) on delete set null,
+  name text,
+  phone text,
+  email text,
+  role text,
+  status text default 'Pending',
+  join_date date,
+  created_at timestamptz default now()
+);
+create table if not exists public.custom_roles (
+  id uuid primary key default gen_random_uuid(),
+  business_id uuid references public.businesses(id) on delete cascade,
+  name text,
+  permissions jsonb not null default '{}'::jsonb,
+  settings jsonb not null default '{}'::jsonb,
+  created_at timestamptz default now()
+);
+
+-- ----------------------------------------------------------------------------
 -- ১) যোগসূত্রের কলাম: staff_members.user_id, profiles.email
 --    কোড দুটো ছাড়াও চলে (ইমেইল-মিল fallback), থাকলে যোগসূত্র শক্ত হয়।
 -- ----------------------------------------------------------------------------

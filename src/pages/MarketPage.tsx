@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Store, 
-  MapPin, Layers, X, ChevronDown, FileText, CheckCircle
+  MapPin, Layers, X, ChevronDown, FileText, CheckCircle, Edit3, Trash2, AlertTriangle, Loader2
 } from 'lucide-react';
 import { toBangla, toMoney, toSignedMoney, moneyInputError } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
@@ -56,6 +56,10 @@ export default function MarketPage({ onBack }: Props) {
   const [isMarketModalOpen, setIsMarketModalOpen] = useState(false);
   const [isShopModalOpen, setIsShopModalOpen] = useState(false);
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [editingMarket, setEditingMarket] = useState<Market | null>(null);
+  const [editingShop, setEditingShop] = useState<Shop | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: 'market' | 'shop'; id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // ফর্ম স্টেট - মার্কেট
   const [marketForm, setMarketForm] = useState({ name: '', address: '' });
@@ -89,8 +93,8 @@ export default function MarketPage({ onBack }: Props) {
       ]);
       if (mRes.error) throw mRes.error;
       if (sRes.error) throw sRes.error;
-      setMarkets((mRes.data || []).map((m: any) => ({ id: m.id, name: m.name, address: m.address || '' })));
-      setShops((sRes.data || []).map((s: any) => ({
+      setMarkets((mRes.data || []).filter((m: any) => !m.deleted_at).map((m: any) => ({ id: m.id, name: m.name, address: m.address || '' })));
+      setShops((sRes.data || []).filter((s: any) => !s.deleted_at).map((s: any) => ({
         id: s.id, name: s.name, marketId: s.market_id, ownerName: s.owner_name || '',
         phone: s.phone || '', dueLimit: String(s.due_limit ?? ''), previousDue: String(s.previous_due ?? ''),
         address: s.address || '', notes: s.notes || '',
@@ -106,14 +110,26 @@ export default function MarketPage({ onBack }: Props) {
     if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
   };
 
-  // মার্কেট সেভ
+  const openAddMarket = () => { setEditingMarket(null); setMarketForm({ name: '', address: '' }); setIsMarketModalOpen(true); };
+  const openEditMarket = (m: Market) => { setEditingMarket(m); setMarketForm({ name: m.name, address: m.address }); setIsMarketModalOpen(true); };
+  const openAddShop = () => { setEditingShop(null); setShopForm({ name: '', marketId: '', ownerName: '', phone: '', dueLimit: '', previousDue: '', address: '', notes: '' }); setIsShopModalOpen(true); };
+  const openEditShop = (shop: Shop) => { setEditingShop(shop); setShopForm({ ...shop }); setIsShopModalOpen(true); };
+
+  // মার্কেট সেভ (যোগ/এডিট)
   const handleSaveMarket = async () => {
     if (!marketForm.name.trim()) return showAppToast('মার্কেট বা রোডের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
       requireBusiness();
       if (isDemoMode) {
-        setMarkets(prev => [{ id: Date.now().toString(), name: marketForm.name.trim(), address: marketForm.address }, ...prev]);
+        const row = { id: editingMarket ? editingMarket.id : Date.now().toString(), name: marketForm.name.trim(), address: marketForm.address };
+        setMarkets(prev => editingMarket ? prev.map(m => m.id === editingMarket.id ? row : m) : [row, ...prev]);
+      } else if (editingMarket) {
+        const { data, error } = await supabase.from('markets')
+          .update({ name: marketForm.name.trim(), address: marketForm.address || null }).eq('id', editingMarket.id).select('id');
+        if (error) throw error;
+        if (!data || data.length === 0) throw new Error('সেভ হয়নি — রেকর্ড পাওয়া যায়নি বা অনুমতি নেই।');
+        await load();
       } else {
         const { error } = await supabase.from('markets').insert([{
           business_id: activeBusiness!.id, name: marketForm.name.trim(), address: marketForm.address || null,
@@ -121,8 +137,8 @@ export default function MarketPage({ onBack }: Props) {
         if (error) throw error;
         await load();
       }
-      showAppToast(isDemoMode ? 'মার্কেট যোগ হয়েছে (ডেমো)!' : 'মার্কেট যোগ হয়েছে!', 'success');
-      setIsMarketModalOpen(false);
+      showAppToast(editingMarket ? 'মার্কেট এডিট সেভ হয়েছে!' : (isDemoMode ? 'মার্কেট যোগ হয়েছে (ডেমো)!' : 'মার্কেট যোগ হয়েছে!'), 'success');
+      setIsMarketModalOpen(false); setEditingMarket(null);
       setMarketForm({ name: '', address: '' });
     } catch (err: any) {
       showAppToast('সেভ করতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
@@ -144,19 +160,24 @@ export default function MarketPage({ onBack }: Props) {
         address: shopForm.address, notes: shopForm.notes,
       };
       if (isDemoMode) {
-        setShops(prev => [{ id: Date.now().toString(), ...row }, ...prev]);
+        const shopRow = { id: editingShop ? editingShop.id : Date.now().toString(), ...row };
+        setShops(prev => editingShop ? prev.map(x => x.id === editingShop.id ? shopRow : x) : [shopRow, ...prev]);
       } else {
-        const { error } = await supabase.from('market_shops').insert([{
-          business_id: activeBusiness!.id, market_id: shopForm.marketId, name: row.name,
+        const payload = {
+          market_id: shopForm.marketId, name: row.name,
           owner_name: shopForm.ownerName || null, phone: shopForm.phone || null,
           due_limit: toMoney(shopForm.dueLimit), previous_due: toSignedMoney(shopForm.previousDue),
           address: shopForm.address || null, notes: shopForm.notes || null,
-        }]);
+        };
+        const { data, error } = editingShop
+          ? await supabase.from('market_shops').update(payload).eq('id', editingShop.id).select('id')
+          : await supabase.from('market_shops').insert([{ business_id: activeBusiness!.id, ...payload }]).select('id');
         if (error) throw error;
+        if (!data || data.length === 0) throw new Error('সেভ হয়নি — রেকর্ড পাওয়া যায়নি বা অনুমতি নেই।');
         await load();
       }
-      showAppToast(isDemoMode ? 'দোকান যোগ হয়েছে (ডেমো)!' : 'দোকান যোগ হয়েছে!', 'success');
-      setIsShopModalOpen(false);
+      showAppToast(editingShop ? 'দোকান এডিট সেভ হয়েছে!' : (isDemoMode ? 'দোকান যোগ হয়েছে (ডেমো)!' : 'দোকান যোগ হয়েছে!'), 'success');
+      setIsShopModalOpen(false); setEditingShop(null);
       setShopForm({ name: '', marketId: '', ownerName: '', phone: '', dueLimit: '', previousDue: '', address: '', notes: '' });
     } catch (err: any) {
       showAppToast('সেভ করতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
@@ -191,6 +212,52 @@ export default function MarketPage({ onBack }: Props) {
     } catch (err: any) {
       showAppToast('সেভ করতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
     } finally { setIsSaving(false); }
+  };
+
+  // মুছা: soft-delete (deleted_at); কলাম এখনো না থাকলে (SQL চলেনি)
+  // স্থায়ী মুছা — টেস্ট এন্ট্রি আটকে থাকবে না, বার্তায় স্পষ্ট বলা হয়।
+  // মার্কেট মুছলে তার দোকানগুলোও একইভাবে সরে যায় (নিশ্চিতকরণে বলা থাকে)।
+  const softDeleteRow = async (table: string, id: string): Promise<boolean> => {
+    const { data, error } = await supabase.from(table).update({ deleted_at: new Date().toISOString() }).eq('id', id).select('id');
+    if (!error) {
+      if (!data || data.length === 0) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই। পেজ রিফ্রেশ করে দেখুন।');
+      return true;
+    }
+    if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
+      const { error: delErr } = await supabase.from(table).delete().eq('id', id);
+      if (delErr) throw delErr;
+      return false;
+    }
+    throw error;
+  };
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setIsDeleting(true);
+    try {
+      requireBusiness();
+      let soft = true;
+      if (target.type === 'shop') {
+        if (isDemoMode) setShops(prev => prev.filter(x => x.id !== target.id));
+        else { soft = await softDeleteRow('market_shops', target.id); setShops(prev => prev.filter(x => x.id !== target.id)); }
+      } else {
+        const childShops = shops.filter(x => x.marketId === target.id);
+        if (isDemoMode) {
+          setShops(prev => prev.filter(x => x.marketId !== target.id));
+          setMarkets(prev => prev.filter(m => m.id !== target.id));
+        } else {
+          for (const shop of childShops) soft = (await softDeleteRow('market_shops', shop.id)) && soft;
+          soft = (await softDeleteRow('markets', target.id)) && soft;
+          setShops(prev => prev.filter(x => x.marketId !== target.id));
+          setMarkets(prev => prev.filter(m => m.id !== target.id));
+          if (filterMarket === target.id) setFilterMarket('all');
+        }
+      }
+      setDeleteTarget(null);
+      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+    } catch (err: any) {
+      showAppToast('মুছতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
+    } finally { setIsDeleting(false); }
   };
 
   // ফিল্টার লজিক
@@ -241,7 +308,7 @@ export default function MarketPage({ onBack }: Props) {
               <p className="text-xs text-gray-500 mt-0.5">দোকান এবং কভারেজ রিপোর্টিংয়ের জন্য মার্কেট ও রোড পরিচালনা করুন।</p>
             </div>
 
-            <button onClick={() => setIsMarketModalOpen(true)} className="w-fit bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition">
+            <button onClick={openAddMarket} className="w-fit bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition">
               <Plus size={16}/> নতুন মার্কেট ও রোড
             </button>
 
@@ -254,7 +321,7 @@ export default function MarketPage({ onBack }: Props) {
               <div className="border-2 border-dashed border-gray-300 rounded-xl p-8 flex flex-col items-center justify-center text-center mt-2 bg-white/50">
                 <MapPin size={40} className="text-gray-300 mb-3" />
                 <h3 className="font-bold text-gray-700 text-base">কোনো মার্কেট বা রোড যুক্ত করা হয়নি</h3>
-                <button onClick={() => setIsMarketModalOpen(true)} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন মার্কেট ও রোড</button>
+                <button onClick={openAddMarket} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন মার্কেট ও রোড</button>
               </div>
             ) : (
               <div className="flex flex-col gap-2 mt-1">
@@ -263,9 +330,13 @@ export default function MarketPage({ onBack }: Props) {
                     <div className="w-10 h-10 bg-blue-50 rounded-lg flex items-center justify-center text-da-depotBlue shrink-0">
                       <MapPin size={20}/>
                     </div>
-                    <div>
+                    <div className="flex-1 min-w-0">
                       <h3 className="font-bold text-sm text-gray-800">{m.name}</h3>
-                      <p className="text-xs text-gray-500 mt-0.5">{m.address || 'ঠিকানা দেওয়া হয়নি'}</p>
+                      <p className="text-xs text-gray-500 mt-0.5">{m.address || 'ঠিকানা দেওয়া হয়নি'} • দোকান: {toBangla(shops.filter(x => x.marketId === m.id).length)}টি</p>
+                    </div>
+                    <div className="flex gap-1 shrink-0">
+                      <button onClick={() => openEditMarket(m)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
+                      <button onClick={() => setDeleteTarget({ type: 'market', id: m.id, name: m.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                     </div>
                   </div>
                 ))}
@@ -286,7 +357,7 @@ export default function MarketPage({ onBack }: Props) {
               <button onClick={() => setIsBulkModalOpen(true)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-1 active:scale-95 transition">
                 <Layers size={16}/> বাল্ক অ্যাড
               </button>
-              <button onClick={() => setIsShopModalOpen(true)} className="flex-1 bg-da-depotBlue text-white py-2 rounded-lg font-bold text-sm shadow-md flex items-center justify-center gap-1 active:scale-95 transition">
+              <button onClick={openAddShop} className="flex-1 bg-da-depotBlue text-white py-2 rounded-lg font-bold text-sm shadow-md flex items-center justify-center gap-1 active:scale-95 transition">
                 <Plus size={16}/> নতুন দোকান
               </button>
             </div>
@@ -316,7 +387,7 @@ export default function MarketPage({ onBack }: Props) {
               <div className="border-2 border-dashed border-gray-300 rounded-xl p-8 flex flex-col items-center justify-center text-center mt-1 bg-white/50">
                 <Store size={40} className="text-gray-300 mb-3" />
                 <h3 className="font-bold text-gray-700 text-base">কোনো দোকান যুক্ত করা হয়নি</h3>
-                <button onClick={() => setIsShopModalOpen(true)} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন দোকান</button>
+                <button onClick={openAddShop} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন দোকান</button>
               </div>
             ) : (
               <div className="flex flex-col gap-2 mt-1">
@@ -329,7 +400,11 @@ export default function MarketPage({ onBack }: Props) {
                           <h3 className="font-bold text-sm text-gray-800">{s.name}</h3>
                           <p className="text-[11px] text-da-depotBlue font-bold mt-0.5">{marketName}</p>
                         </div>
-                        {s.phone && <span className="text-[11px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded">{s.phone}</span>}
+                        <div className="flex items-center gap-1 shrink-0">
+                          {s.phone && <span className="text-[11px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded">{s.phone}</span>}
+                          <button onClick={() => openEditShop(s)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
+                          <button onClick={() => setDeleteTarget({ type: 'shop', id: s.id, name: s.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
+                        </div>
                       </div>
                       {s.ownerName && <p className="text-[11px] text-gray-500 mt-1">মালিক: {s.ownerName}</p>}
                       {(Number(s.previousDue) !== 0 || Number(s.dueLimit) > 0) && <p className="text-[11px] font-bold mt-1 text-gray-600">{Number(s.previousDue) > 0 ? `পূর্বের বাকি: ৳${toBangla(Number(s.previousDue))}` : Number(s.previousDue) < 0 ? `অগ্রিম: ৳${toBangla(Math.abs(Number(s.previousDue)))}` : ''}{Number(s.dueLimit) > 0 ? ` | বাকির লিমিট: ৳${toBangla(Number(s.dueLimit))}` : ''}</p>}
@@ -348,7 +423,7 @@ export default function MarketPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-white w-full sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-gray-50 p-4 flex justify-between items-center border-b shrink-0">
-              <h2 className="font-bold text-base text-gray-800">নতুন মার্কেট ও রোড</h2>
+              <h2 className="font-bold text-base text-gray-800">{editingMarket ? 'মার্কেট এডিট করুন' : 'নতুন মার্কেট ও রোড'}</h2>
               <button onClick={() => setIsMarketModalOpen(false)} className="p-1 bg-gray-200 rounded-full hover:bg-gray-300"><X size={18}/></button>
             </div>
             
@@ -376,7 +451,7 @@ export default function MarketPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-white w-full h-[90dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-gray-50 p-4 flex justify-between items-center border-b shrink-0">
-              <h2 className="font-bold text-base text-gray-800">নতুন দোকান যুক্ত করুন</h2>
+              <h2 className="font-bold text-base text-gray-800">{editingShop ? 'দোকান এডিট করুন' : 'নতুন দোকান যুক্ত করুন'}</h2>
               <button onClick={() => setIsShopModalOpen(false)} className="p-1 bg-gray-200 rounded-full hover:bg-gray-300"><X size={18}/></button>
             </div>
             
@@ -514,6 +589,31 @@ export default function MarketPage({ onBack }: Props) {
         </div>
       )}
 
+      {/* ================= মডাল: মুছা নিশ্চিতকরণ ================= */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl">
+            <div className="p-5 text-center">
+              <div className="w-14 h-14 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-3">
+                <AlertTriangle size={26} className="text-red-600" />
+              </div>
+              <h3 className="font-bold text-base text-gray-800 mb-1">{deleteTarget.type === 'market' ? 'মার্কেট মুছবেন?' : 'দোকান মুছবেন?'}</h3>
+              <p className="text-xs text-gray-500">
+                "{deleteTarget.name}" তালিকা থেকে সরে যাবে।
+                {deleteTarget.type === 'market' && shops.some(x => x.marketId === deleteTarget.id)
+                  ? ` এই মার্কেটের ${toBangla(shops.filter(x => x.marketId === deleteTarget.id).length)}টি দোকানও একসঙ্গে সরে যাবে।` : ''}
+                {' '}নিশ্চিত হলে মুছুন চাপুন।
+              </p>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold disabled:opacity-50">বাতিল</button>
+              <button onClick={handleDelete} disabled={isDeleting} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center gap-1.5 disabled:opacity-60">
+                {isDeleting ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} মুছুন
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

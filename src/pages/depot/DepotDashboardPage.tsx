@@ -7,13 +7,13 @@ import {
   LayoutDashboard, BookOpenText, PackageSearch, LayoutGrid, ShoppingBag, WalletCards,
   Plus, X, Contact, Calculator, Megaphone, Hourglass, ShieldCheck, Printer, PackagePlus
 } from 'lucide-react';
-import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr } from '../../lib/utils';
-import { dedupeProducts } from '../../lib/db';
+import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr, inPeriod } from '../../lib/utils';
+import { dedupeProducts, fetchCompaniesWithDue } from '../../lib/db';
 import { ModeBadge } from '../../components/ui';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { demoDepotStats } from '../../lib/demoData';
+import { demoDepotStats, demoSales, demoPurchases, demoDepotExpenses } from '../../lib/demoData';
 
 interface Props {
   onNavigate: (screen: string, id?: string) => void;
@@ -29,20 +29,25 @@ function shade(hex: string, amount: number): string {
 }
 
 export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) {
-  const { isDemoMode, t } = useAppContext();
+  const { isDemoMode, demoVersion, t } = useAppContext();
   const { activeBusiness, businesses, canAccessAppAccess } = useAuth();
   const showAppAccess = isDemoMode || canAccessAppAccess;
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [sectionErrors, setSectionErrors] = useState<string[]>([]);
   const [retryTick, setRetryTick] = useState(0);
   const [selectedPeriod, setSelectedPeriod] = useState<'TODAY' | 'WEEK' | 'MONTH'>('TODAY');
   
-  const [stats, setStats] = useState({
-    stockValue: 0, marketDue: 0, companyPayable: 0,
+  // null = ওই অংশ লোড হয়নি (০ নয় — ভুল সংখ্যা দেখানো যাবে না)।
+  const [stats, setStats] = useState<{
+    stockValue: number | null; marketDue: number | null; companyPayable: number | null;
+    receivableAdvance: number; payableAdvance: number; negativeStock: boolean;
+    periodSale: number | null; periodExpense: number | null;
+  }>({
+    stockValue: null, marketDue: null, companyPayable: null,
     receivableAdvance: 0, payableAdvance: 0, negativeStock: false,
-    periodSale: 0, periodExpense: 0
+    periodSale: null, periodExpense: null
   });
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
@@ -50,22 +55,40 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
   useEffect(() => {
     const fetchDepotStats = async () => {
       setIsLoading(true);
-      setLoadError(false);
+      setSectionErrors([]);
       try {
         if (isDemoMode) {
+          // ডেমো store-এর ledger থেকে আসল period হিসাব (আগে আজকের
+          // অঙ্ক ×৫/×২০ গুণ করে সপ্তাহ/মাস বানানো হতো — ভুয়া সংখ্যা)।
+          const periodKey = selectedPeriod.toLowerCase();
+          const depotSaleRows = demoSales.filter((s: any) => s.is_depot);
+          const depotPurchaseRows = demoPurchases.filter((p: any) => p.is_depot);
           setStats({
             stockValue: demoDepotStats.stockValue,
             marketDue: demoDepotStats.marketDue,
             companyPayable: demoDepotStats.companyPayable,
             receivableAdvance: 0, payableAdvance: 0, negativeStock: false,
-            periodSale: selectedPeriod === 'TODAY' ? demoDepotStats.todaySale : selectedPeriod === 'WEEK' ? demoDepotStats.todaySale * 5 : demoDepotStats.todaySale * 20,
-            periodExpense: selectedPeriod === 'TODAY' ? demoDepotStats.todayExpense : selectedPeriod === 'WEEK' ? demoDepotStats.todayExpense * 4 : demoDepotStats.todayExpense * 15
+            periodSale: depotSaleRows
+              .filter((s: any) => inPeriod(s.rawDate, periodKey))
+              .reduce((a: number, s: any) => a + Number(s.total_amount || 0), 0),
+            periodExpense: demoDepotExpenses
+              .filter((e: any) => inPeriod(e.rawDate, periodKey))
+              .reduce((a: number, e: any) => a + Number(e.amount || 0), 0),
           });
           setRecentActivities([
-            { id: '1', type: 'sale', title: 'বিক্রি #DA-2026-0001', date: new Date().toISOString(), amount: 35000 },
-            { id: '2', type: 'purchase', title: 'ক্রয় #CH-501', date: new Date(Date.now() - 86400000).toISOString(), amount: 18000 },
-            { id: '3', type: 'expense', title: 'গোডাউন ভাড়া', date: new Date(Date.now() - 172800000).toISOString(), amount: 15000 },
-          ]);
+            ...depotSaleRows.slice(0, 3).map((s: any) => ({
+              id: s.id, type: 'sale', title: `বিক্রি #${s.receipt_no || ''}`.trim(),
+              date: s.sale_date, amount: Number(s.total_amount || 0),
+            })),
+            ...depotPurchaseRows.slice(0, 3).map((p: any) => ({
+              id: p.id, type: 'purchase', title: `ক্রয় ${p.challan_no ? `#${p.challan_no}` : ''}`.trim(),
+              date: p.purchase_date, amount: Number(p.total_amount || 0),
+            })),
+            ...demoDepotExpenses.slice(0, 3).map((e: any) => ({
+              id: e.id, type: 'expense', title: e.expense_type || 'খরচ',
+              date: new Date(e.rawDate).toISOString(), amount: Number(e.amount || 0),
+            })),
+          ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5));
         } else {
           if (!activeBusiness?.id) return;
           const bizId = activeBusiness.id;
@@ -74,80 +97,105 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           const { start: periodStart } = periodRange(selectedPeriod);
           const startDate = periodStart ? localDateStr(periodStart) : localDateStr();
 
-          const [prodRes, dealRes, supRes, saleRes, expRes, recSaleRes, recPurRes, recExpRes, custRes, compRes, unlinkedSaleRes, unlinkedPurRes] = await Promise.all([
-            // ধাপ ৩: স্টক মূল্যের একটাই সংজ্ঞা — dedupeProducts-এর canonical
-            // তালিকায় depot_stock_quantity × purchase_price (স্টক পেজের মতোই)।
-            // কাঁচা row যোগ করলে ডুপ্লিকেট প্রোডাক্টের আলাদা দামে মোট বদলে যেত।
-            supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds.length ? allBizIds : [bizId]),
-            supabase.from('dealers').select('due_balance, deleted_at').eq('business_id', bizId),
-            supabase.from('suppliers').select('due_balance, deleted_at').eq('business_id', bizId),
-            supabase.from('sales').select('total_amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startDate),
-            supabase.from('expenses').select('amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('date', startDate),
-            supabase.from('sales').select('id, receipt_no, total_amount, sale_date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('sale_date', { ascending: false }).limit(3),
-            supabase.from('purchases').select('id, challan_no, total_amount, purchase_date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('purchase_date', { ascending: false }).limit(3),
-            supabase.from('expenses').select('id, expense_type, amount, date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('date', { ascending: false }).limit(3),
-            // ধাপ ৩ (M-14): পাওনা/দেনা বাকির খাতার একই সংখ্যা — কাস্টমার ও
-            // কোম্পানিসহ, অগ্রিম আলাদা, মোছা পার্টি বাদ, মালিকহীন দলিলসহ।
-            supabase.from('customers').select('id, due_balance, deleted_at').eq('business_id', bizId),
-            supabase.from('companies').select('id, due_balance, deleted_at').in('business_id', allBizIds.length ? allBizIds : [bizId]),
-            supabase.from('sales').select('id, customer_id, due_amount, is_depot').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0),
-            supabase.from('purchases').select('id, supplier_id, due_amount, note').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0)
+          // প্রতিটি অংশ আলাদা — একটা query ব্যর্থ হলে (যেমন
+          // companies.due_balance কলাম না থাকা) পুরো ড্যাশবোর্ড ০ নয়;
+          // বাকি অংশ আসল সংখ্যা দেখায়, ব্যর্থ অংশে "—" + সতর্কতা।
+          const settle = async <T,>(label: string, run: () => Promise<T>): Promise<{ label: string; value?: T; error?: string }> => {
+            try { return { label, value: await run() }; }
+            catch (e: any) { return { label, error: `${label} লোড হয়নি: ${e?.message || e}` }; }
+          };
+          const must = (r: any) => { if (r?.error) throw r.error; return r?.data || []; };
+
+          const [stockPart, receivablePart, payablePart, periodPart, recentPart] = await Promise.all([
+            settle('স্টক মূল্য', async () => {
+              // select('*') নয় — ছবি/বিবরণসহ পুরো row টানলে লোড ধীর হয়।
+              const rows = must(await supabase.from('products')
+                .select('id, business_id, name, category_id, company_id, unit, stock_quantity, depot_stock_quantity, purchase_price, categories(name), companies(name)')
+                .in('business_id', allBizIds.length ? allBizIds : [bizId]));
+              const canonical = dedupeProducts(rows as any, bizId);
+              return { stockValue: stockValueOf(canonical, 'depot'), negativeStock: hasNegativeStock(canonical, 'depot') };
+            }),
+            settle('পাওনা', async () => {
+              const [dealRes, custRes, unlinkedSaleRes] = await Promise.all([
+                supabase.from('dealers').select('due_balance, deleted_at').eq('business_id', bizId),
+                supabase.from('customers').select('id, due_balance, deleted_at').eq('business_id', bizId),
+                supabase.from('sales').select('id, customer_id, due_amount, is_depot').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0),
+              ]);
+              const dealers = must(dealRes); const customers = must(custRes); const unlinked = must(unlinkedSaleRes);
+              const dealerTotals = dueAdvanceTotals(dealers);
+              const customerTotals = dueAdvanceTotals(customers);
+              const customerIds = new Set(customers.filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
+              // মালিকহীন দলিল — বাকির খাতার একই নিয়ম (ডিপো বিক্রির বাকি ডিলার ব্যালেন্সে)।
+              const unlinkedReceivable = unlinked
+                .filter((x: any) => !x.is_depot && (!x.customer_id || !customerIds.has(x.customer_id)))
+                .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
+              return { due: dealerTotals.due + customerTotals.due + unlinkedReceivable, advance: dealerTotals.advance + customerTotals.advance };
+            }),
+            settle('দেনা', async () => {
+              const [supRes, comp, unlinkedPurRes] = await Promise.all([
+                supabase.from('suppliers').select('id, due_balance, deleted_at').eq('business_id', bizId),
+                // due_balance কলাম না থাকলে ledger-ভিত্তিক আনুমানিক হিসাব।
+                fetchCompaniesWithDue(allBizIds.length ? allBizIds : [bizId]),
+                supabase.from('purchases').select('id, supplier_id, due_amount, note').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0),
+              ]);
+              const suppliers = must(supRes); const unlinked = must(unlinkedPurRes);
+              const supplierTotals = dueAdvanceTotals(suppliers);
+              const companyTotals = dueAdvanceTotals(comp.rows);
+              const supplierIds = new Set(suppliers.filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
+              const unlinkedPayable = unlinked
+                .filter((x: any) => !String(x.note || '').includes('[কোম্পানি-হিসাব:') && (!x.supplier_id || !supplierIds.has(x.supplier_id)))
+                .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
+              return { due: supplierTotals.due + companyTotals.due + unlinkedPayable, advance: supplierTotals.advance + companyTotals.advance, warning: comp.warning };
+            }),
+            settle('বিক্রি/খরচ', async () => {
+              const [saleRes, expRes] = await Promise.all([
+                supabase.from('sales').select('total_amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startDate),
+                supabase.from('expenses').select('amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('date', startDate),
+              ]);
+              return {
+                periodSale: must(saleRes).reduce((acc: number, curr: any) => acc + Number(curr.total_amount || 0), 0),
+                periodExpense: must(expRes).reduce((acc: number, curr: any) => acc + Number(curr.amount || 0), 0),
+              };
+            }),
+            settle('সাম্প্রতিক অ্যাক্টিভিটি', async () => {
+              const [recSaleRes, recPurRes, recExpRes] = await Promise.all([
+                supabase.from('sales').select('id, receipt_no, total_amount, sale_date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('sale_date', { ascending: false }).limit(3),
+                supabase.from('purchases').select('id, challan_no, total_amount, purchase_date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('purchase_date', { ascending: false }).limit(3),
+                supabase.from('expenses').select('id, expense_type, amount, date').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).order('date', { ascending: false }).limit(3),
+              ]);
+              return [
+                ...must(recSaleRes).map((x: any) => ({ id: x.id, type: 'sale', title: `বিক্রি #${x.receipt_no || x.id.slice(0, 6)}`, date: x.sale_date, amount: Number(x.total_amount || 0) })),
+                ...must(recPurRes).map((x: any) => ({ id: x.id, type: 'purchase', title: `ক্রয় ${x.challan_no ? `#${x.challan_no}` : ''}`.trim(), date: x.purchase_date, amount: Number(x.total_amount || 0) })),
+                ...must(recExpRes).map((x: any) => ({ id: x.id, type: 'expense', title: x.expense_type || 'খরচ', date: x.date, amount: Number(x.amount || 0) })),
+              ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5);
+            }),
           ]);
 
-          // কোনো কোয়েরি ফেল করলে চুপচাপ ৳০ দেখানো যাবে না — এরর জানাতে হবে।
-          for (const r of [prodRes, dealRes, supRes, saleRes, expRes, recSaleRes, recPurRes, recExpRes, custRes, compRes, unlinkedSaleRes, unlinkedPurRes]) {
-            if ((r as any).error) throw (r as any).error;
-          }
-
-          const canonicalProducts = dedupeProducts((prodRes.data || []) as any, bizId);
-          const stockVal = stockValueOf(canonicalProducts, 'depot');
-          const dealerTotals = dueAdvanceTotals(dealRes.data || []);
-          const customerTotals = dueAdvanceTotals(custRes.data || []);
-          const supplierTotals = dueAdvanceTotals(supRes.data || []);
-          const companyTotals = dueAdvanceTotals(compRes.data || []);
-          // মালিকহীন দলিল (পার্টি ব্যালেন্সে নেই) — বাকির খাতার একই নিয়ম:
-          // ডিপো বিক্রির বাকি ডিলার ব্যালেন্সে, কোম্পানির মাল কোম্পানি ব্যালেন্সে।
-          const customerIds = new Set((custRes.data || []).filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
-          const supplierIds = new Set((supRes.data || []).filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
-          const unlinkedReceivable = (unlinkedSaleRes.data || [])
-            .filter((x: any) => !x.is_depot && (!x.customer_id || !customerIds.has(x.customer_id)))
-            .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
-          const unlinkedPayable = (unlinkedPurRes.data || [])
-            .filter((x: any) => !String(x.note || '').includes('[কোম্পানি-হিসাব:') && (!x.supplier_id || !supplierIds.has(x.supplier_id)))
-            .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
-          const dealDue = dealerTotals.due + customerTotals.due + unlinkedReceivable;
-          const supDue = supplierTotals.due + companyTotals.due + unlinkedPayable;
-          const periodSale = saleRes.data?.reduce((acc, curr) => acc + Number(curr.total_amount || 0), 0) || 0;
-          const periodExpense = expRes.data?.reduce((acc, curr) => acc + Number(curr.amount || 0), 0) || 0;
-
+          const errors = [stockPart, receivablePart, payablePart, periodPart, recentPart]
+            .map(part => part.error).filter(Boolean) as string[];
+          if (payablePart.value?.warning) errors.push(payablePart.value.warning);
+          setSectionErrors(errors);
           setStats({
-            stockValue: stockVal,
-            marketDue: dealDue,
-            companyPayable: supDue,
-            receivableAdvance: dealerTotals.advance + customerTotals.advance,
-            payableAdvance: supplierTotals.advance + companyTotals.advance,
-            negativeStock: hasNegativeStock(canonicalProducts, 'depot'),
-            periodSale,
-            periodExpense
+            stockValue: stockPart.value?.stockValue ?? null,
+            marketDue: receivablePart.value?.due ?? null,
+            companyPayable: payablePart.value?.due ?? null,
+            receivableAdvance: receivablePart.value?.advance ?? 0,
+            payableAdvance: payablePart.value?.advance ?? 0,
+            negativeStock: stockPart.value?.negativeStock ?? false,
+            periodSale: periodPart.value?.periodSale ?? null,
+            periodExpense: periodPart.value?.periodExpense ?? null,
           });
-
-          const combined = [
-            ...(recSaleRes.data || []).map((s: any) => ({ id: s.id, type: 'sale', title: `বিক্রি #${s.receipt_no || s.id.slice(0, 6)}`, date: s.sale_date, amount: Number(s.total_amount || 0) })),
-            ...(recPurRes.data || []).map((p: any) => ({ id: p.id, type: 'purchase', title: `ক্রয় ${p.challan_no ? `#${p.challan_no}` : ''}`.trim(), date: p.purchase_date, amount: Number(p.total_amount || 0) })),
-            ...(recExpRes.data || []).map((e: any) => ({ id: e.id, type: 'expense', title: e.expense_type || 'খরচ', date: e.date, amount: Number(e.amount || 0) }))
-          ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5);
-
-          setRecentActivities(combined);
+          setRecentActivities(recentPart.value || []);
         }
-      } catch (error) {
+      } catch (error: any) {
         console.error("Depot stats fetch error:", error);
-        setLoadError(true);
+        setSectionErrors(['তথ্য লোড করতে সমস্যা: ' + (error?.message || error)]);
       } finally {
         setIsLoading(false);
       }
     };
     fetchDepotStats();
-  }, [isDemoMode, activeBusiness?.id, selectedPeriod, retryTick]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, selectedPeriod, retryTick]);
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
@@ -184,10 +232,10 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
 
       {/* মেইন বডি */}
       <main className="flex-1 overflow-y-auto p-2.5 lg:p-6 flex flex-col gap-2.5 pb-28 lg:pb-8 scrollbar-hide relative z-10">
-        {loadError && !isLoading && (
-          <div className="bg-red-50 border border-red-200 rounded-xl p-3 flex items-center justify-between gap-2 shrink-0">
-            <p className="text-[11px] font-bold text-red-700">তথ্য লোড করতে সমস্যা হয়েছে — নিচের হিসাব সঠিক নাও হতে পারে।</p>
-            <button onClick={() => setRetryTick(t => t + 1)} className="bg-red-600 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg shrink-0 active:scale-95 transition">আবার চেষ্টা করুন</button>
+        {sectionErrors.length > 0 && !isLoading && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start justify-between gap-2 shrink-0">
+            <div>{sectionErrors.map((e, i) => <p key={i} className="text-[11px] font-bold text-amber-800">{e}</p>)}</div>
+            <button onClick={() => setRetryTick(t => t + 1)} className="bg-amber-600 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg shrink-0 active:scale-95 transition">আবার চেষ্টা করুন</button>
           </div>
         )}
         
@@ -231,7 +279,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
             <div className="flex flex-col">
               <span className="text-[11px] font-bold text-da-textMuted">{selectedPeriod === 'TODAY' ? 'আজকের' : selectedPeriod === 'WEEK' ? 'সাপ্তাহিক' : 'এই মাসের'} বিক্রি</span>
-              {isLoading ? <Loader2 size={18} className="animate-spin text-da-green mt-0.5" /> : <span className="font-black text-lg text-da-green leading-none mt-0.5">৳{formatMoney(stats.periodSale)}</span>}
+              {isLoading ? <Loader2 size={18} className="animate-spin text-da-green mt-0.5" /> : <span className="font-black text-lg text-da-green leading-none mt-0.5">{stats.periodSale === null ? '—' : `৳${formatMoney(stats.periodSale)}`}</span>}
             </div>
           </div>
 
@@ -242,7 +290,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
             <div className="flex flex-col">
               <span className="text-[11px] font-bold text-da-textMuted">{selectedPeriod === 'TODAY' ? 'আজকের' : selectedPeriod === 'WEEK' ? 'সাপ্তাহিক' : 'এই মাসের'} খরচ</span>
-              {isLoading ? <Loader2 size={18} className="animate-spin text-da-red mt-0.5" /> : <span className="font-black text-lg text-da-red leading-none mt-0.5">৳{formatMoney(stats.periodExpense)}</span>}
+              {isLoading ? <Loader2 size={18} className="animate-spin text-da-red mt-0.5" /> : <span className="font-black text-lg text-da-red leading-none mt-0.5">{stats.periodExpense === null ? '—' : `৳${formatMoney(stats.periodExpense)}`}</span>}
             </div>
           </div>
         </div>
@@ -417,7 +465,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
 }
 
 function SummaryCard({ title, subtitle, icon: Icon, color, valueClass, cardClass, isLoading, value }: {
-  title: string; subtitle?: string; icon: any; color: string; valueClass: string; cardClass: string; isLoading: boolean; value: number;
+  title: string; subtitle?: string; icon: any; color: string; valueClass: string; cardClass: string; isLoading: boolean; value: number | null;
 }) {
   return (
     <div className={`relative overflow-hidden bg-gradient-to-b rounded-lg border px-1 py-1.5 flex flex-col justify-center items-center text-center min-w-0 ${cardClass}`}>
@@ -427,9 +475,9 @@ function SummaryCard({ title, subtitle, icon: Icon, color, valueClass, cardClass
       </div>
       <span className="text-[11px] font-bold text-da-textMuted whitespace-nowrap truncate w-full">{title}</span>
       {isLoading ? (
-        <Loader2 size={12} className={`animate-spin mt-0.5 ${valueClass}`} />
+        <span className="h-3.5 w-12 bg-gray-200 rounded animate-pulse mt-1" aria-label="লোড হচ্ছে" />
       ) : (
-        <span className={`font-black text-[11px] mt-0.5 truncate w-full ${valueClass}`}>৳{formatMoney(value)}</span>
+        <span className={`font-black text-[11px] mt-0.5 truncate w-full ${valueClass}`}>{value === null ? '—' : `৳${formatMoney(value)}`}</span>
       )}
       {subtitle && <span className="text-[10px] font-bold text-da-textMuted truncate w-full">{subtitle}</span>}
     </div>

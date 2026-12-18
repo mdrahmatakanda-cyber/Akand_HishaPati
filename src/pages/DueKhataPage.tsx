@@ -5,7 +5,8 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { demoDepotDealers } from '../lib/demoData';
+import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue } from '../lib/demoData';
+import { fetchCompaniesWithDue, isMissingColumnError } from '../lib/db';
 import { PageHeader } from '../components/ui';
 
 interface Props {
@@ -14,7 +15,7 @@ interface Props {
 }
 
 export default function DueKhataPage({ onBack, onNavigate }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
@@ -22,6 +23,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
   const [dueList, setDueList] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadWarnings, setLoadWarnings] = useState<string[]>([]);
   
   // Date Filter States
   // ধাপ ৩: বাকি বর্তমান ব্যালেন্স — ডিফল্ট "সব সময়" যাতে মোট ড্যাশবোর্ড/
@@ -41,23 +43,37 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   const [payAmount, setPayAmount] = useState('');
   const [isPaying, setIsPaying] = useState(false);
 
+  // ডিপো মোডে ডিলার/কোম্পানির বাকিও এখানে দেখা যায়
+  // (dealers/companies.due_balance) — ডিপো বিক্রির বাকি ডিলারের
+  // হিসাবেই জমা হয় (SalePage, Wave 3)।
+  const isDepotBiz = activeBusiness?.type === 'depot';
+
   const fetchDues = async () => {
     setIsLoading(true);
+    setLoadWarnings([]);
     try {
-      // ডিপো মোডে ডিলারের বাকিও এখানে দেখা যায় (dealers.due_balance) —
-      // ডিপো বিক্রির বাকি ডিলারের হিসাবেই জমা হয় (SalePage, Wave 3)।
-      const isDepotBiz = activeBusiness?.type === 'depot';
       if (isDemoMode) {
+        // ডেমো store-এর পার্টি ব্যালেন্স থেকে — আসল মোডের একই নিয়ম:
+        // প্রতিটি পার্টি একবারই, due_balance থেকে (বাকি/অগ্রিম আলাদা)।
+        // তাই আদায়/পরিশোধ/ম্যানুয়াল বাকি store-এ লিখলেই তালিকা,
+        // ক্যাশবক্স ও ড্যাশবোর্ড একসাথে মেলে।
+        const todayStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+        const partyRow = (kind: string, p: any, type: string, nameSuffix = '') => ({
+          id: `${kind}-${p.id}`, recordId: String(p.id), source: 'party', partyKind: kind,
+          name: `${p.name || 'অজানা'}${nameSuffix}`, phone: p.phone || '',
+          amount: Math.abs(toSignedMoney(p.due_balance)),
+          isAdvance: toSignedMoney(p.due_balance) < 0,
+          type, date: todayStr, rawDate: Date.now(),
+        });
         setDueList([
-          { id: '1', recordId: '1', source: 'party', partyKind: 'supplier', name: 'রহিম উদ্দিন', phone: '01711223344', amount: 850, type: 'payable', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now() },
-          { id: '2', recordId: '2', source: 'party', partyKind: 'customer', name: 'সাধারণ কাস্টমার', phone: '', amount: 100, type: 'receivable', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now() },
-          { id: '3', recordId: '3', source: 'party', partyKind: 'supplier', name: 'মেসার্স করিম ট্রেডার্স', phone: '01811223344', amount: 800, type: 'payable', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now() },
-          ...(isDepotBiz ? demoDepotDealers.filter((d: any) => (d.due_balance || 0) > 0).map((d: any) => ({
-            id: `dealer-${d.id}`, recordId: d.id, source: 'party', partyKind: 'dealer',
-            name: d.name, phone: d.phone || '', amount: Math.abs(toSignedMoney(d.due_balance)),
-            isAdvance: toSignedMoney(d.due_balance) < 0,
-            type: 'receivable', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now()
-          })) : [])
+          ...demoCustomers.filter((c: any) => toSignedMoney(c.due_balance) !== 0)
+            .map((c: any) => partyRow('customer', c, 'receivable')),
+          ...demoSuppliers.filter((s: any) => toSignedMoney(s.due_balance) !== 0)
+            .map((s: any) => partyRow('supplier', s, 'payable')),
+          ...(isDepotBiz ? demoDepotDealers.filter((d: any) => toSignedMoney(d.due_balance) !== 0)
+            .map((d: any) => partyRow('dealer', d, 'receivable')) : []),
+          ...(isDepotBiz ? demoCompaniesList.filter((c: any) => toSignedMoney(c.due_balance) !== 0)
+            .map((c: any) => partyRow('company', c, 'payable', ' (কোম্পানি)')) : []),
         ]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
@@ -70,13 +86,27 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             ? supabase.from('dealers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0)
             : Promise.resolve({ data: [] as any[] }),
           // C-5: ডিপোতে কোম্পানির দায় বাকির খাতায় দেখা যায়।
+          // companies.due_balance কলাম না থাকলে (SQL 06-এর আগে) helper
+          // ledger থেকে আনুমানিক হিসাব দেয় — পুরো খাতা ভাঙে না।
           isDepotBiz
-            ? supabase.from('companies').select('id, name, phone, due_balance, created_at').in('business_id', allBizIds).is('deleted_at', null).neq('due_balance', 0)
+            ? fetchCompaniesWithDue(allBizIds)
+                .then(r => ({ data: r.rows.filter((c: any) => c.due_balance !== 0), warning: r.warning }))
+                .catch((error: any) => ({ data: [] as any[], error }))
             : Promise.resolve({ data: [] as any[] })
         ]);
-        const fetchErr = ([salesRes, purchasesRes, customersRes, suppliersRes, dealersRes, companiesRes] as any[])
-          .find((r: any) => r?.error)?.error;
-        if (fetchErr) throw fetchErr;
+        // এক অংশ ব্যর্থ হলে পুরো খাতা খালি/০ নয় — বাকি অংশ আসল
+        // তথ্য দেখাবে, ব্যর্থ অংশের আসল এরর সতর্কবার্তায় থাকবে।
+        const partErrors: [string, any][] = [
+          ['বিক্রির বাকি', salesRes], ['ক্রয়ের বাকি', purchasesRes],
+          ['কাস্টমার', customersRes], ['সাপ্লায়ার', suppliersRes],
+          ['ডিলার', dealersRes], ['কোম্পানি', companiesRes],
+        ];
+        const warnings = partErrors
+          .filter(([, r]) => (r as any)?.error)
+          .map(([label, r]) => `${label} লোড হয়নি: ${(r as any).error.message || (r as any).error}`);
+        if ((companiesRes as any)?.warning) warnings.push((companiesRes as any).warning);
+        if (warnings.length === partErrors.length) throw new Error(warnings.join(' | '));
+        setLoadWarnings(warnings);
 
         // SINGLE SOURCE OF TRUTH: a party's due_balance already includes
         // their sale/purchase dues AND manually added / opening dues
@@ -236,7 +266,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
 
   useEffect(() => {
     fetchDues();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   const filteredList = useMemo(() => {
     return dueList.filter(item => {
@@ -268,19 +298,13 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
       const amountNum = toMoney(newDueForm.amount);
       if (amountNum <= 0) { setIsSaving(false); return showAppToast('টাকার পরিমাণ ০-এর বেশি হতে হবে', 'error'); }
       if (isDemoMode) {
-        const newItem = {
-          id: Date.now().toString(),
-          recordId: Date.now().toString(),
-          source: 'party',
-          partyKind: newDueForm.type === 'receivable' ? 'customer' : 'supplier',
-          name: newDueForm.name,
-          phone: newDueForm.phone,
-          amount: amountNum,
-          type: newDueForm.type,
-          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-          rawDate: new Date().getTime()
-        };
-        setDueList([newItem, ...dueList]);
+        // store-এর পার্টি ব্যালেন্সে যোগ (নাম মিললে বিদ্যমান পার্টি,
+        // না মিললে নতুন) — তারপর তালিকা store থেকেই আবার পড়া হয়।
+        demoAddManualDue({
+          kind: newDueForm.type === 'receivable' ? 'customer' : 'supplier',
+          name: newDueForm.name, phone: newDueForm.phone, amount: amountNum,
+        });
+        await fetchDues();
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — বাকি যোগ করা যাবে না।');
         // Minor 8: একই পার্টি বারবার নতুন row হলে বাকি ছড়িয়ে যায় —
@@ -359,19 +383,27 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
     setIsPaying(true);
     try {
       if (isDemoMode) {
-        setDueList(prev => prev
-          .map(item => item.id === payItem.id ? { ...item, amount: Number(item.amount) - payNum } : item)
-          .filter(item => Number(item.amount) > 0));
+        // store-এ আদায়/পরিশোধ — পার্টির বাকি কমে (বেশি দিলে অগ্রিম),
+        // ক্যাশবক্সে ওঠে; কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না (নিয়ম)।
+        demoCollectOrPayDue({
+          kind: payItem.partyKind, partyId: String(payItem.recordId),
+          amount: payNum, isDepot: isDepotBiz,
+        });
+        await fetchDues();
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — পরিশোধ করা যাবে না।');
         if (payItem.source === 'party' && payItem.partyKind === 'company') {
           // C-5: বাকির খাতা থেকে কোম্পানিকে পরিশোধে কোম্পানির বাকি কমে
           // (বেশি দিলে অগ্রিম); ক্যাশবক্সে লেখা হয় না।
           let ledgerId: string | null = null;
+          let dueColumnMissing = false;
           try {
             const { data: coRow, error: coErr } = await supabase.from('companies')
               .select('due_balance').eq('id', payItem.recordId).single();
-            if (coErr) throw coErr;
+            // কলাম না থাকলে (SQL 06-এর আগে) পেমেন্ট ledger-এই লেখা হয় —
+            // আনুমানিক হিসাব ledger থেকেই কমবে; ব্যালেন্স কলাম আপডেট বাদ।
+            if (coErr && isMissingColumnError(coErr, 'due_balance')) dueColumnMissing = true;
+            else if (coErr) throw coErr;
             const freshDue = toSignedMoney((coRow as any)?.due_balance);
             const { data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([{
               business_id: activeBusiness.id, company_id: payItem.recordId,
@@ -383,9 +415,15 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             }]).select('id').single();
             if (ledErr) throw ledErr;
             ledgerId = (ledData as any)?.id ?? null;
-            const { error: updErr } = await supabase.from('companies')
-              .update({ due_balance: freshDue - payNum }).eq('id', payItem.recordId);
-            if (updErr) throw updErr;
+            if (!dueColumnMissing) {
+              const { error: updErr } = await supabase.from('companies')
+                .update({ due_balance: freshDue - payNum }).eq('id', payItem.recordId);
+              if (updErr && isMissingColumnError(updErr, 'due_balance')) dueColumnMissing = true;
+              else if (updErr) throw updErr;
+            }
+            if (dueColumnMissing) {
+              showAppToast('পেমেন্ট লেজারে লেখা হয়েছে। companies.due_balance কলাম নেই — SQL 06 চালান।', 'error');
+            }
           } catch (stepErr: any) {
             if (ledgerId) await supabase.from('depot_company_ledger').delete().eq('id', ledgerId);
             throw stepErr;
@@ -497,7 +535,12 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
       <PageHeader title="বাকির খাতা" onBack={onBack} onHelp={() => onNavigate('help')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
-        
+        {loadWarnings.length > 0 && !isLoading && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+            {loadWarnings.map((w, i) => <p key={i} className="text-[11px] font-bold text-amber-800">{w}</p>)}
+          </div>
+        )}
+
         {/* Summary Card */}
         <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex flex-col gap-2">
           {isLoading ? (
@@ -556,7 +599,9 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
 
         {/* List */}
         {isLoading ? (
-          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+          <div className="flex flex-col gap-2" aria-label="লোড হচ্ছে">
+            {[0, 1, 2, 3].map(i => <div key={i} className="bg-white rounded-xl p-3 border border-gray-200 animate-pulse"><div className="h-3.5 w-1/3 bg-gray-200 rounded" /><div className="h-3 w-1/2 bg-gray-100 rounded mt-2" /></div>)}
+          </div>
         ) : filteredList.length > 0 ? (
           <div className="flex flex-col gap-2 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:items-start">
             {filteredList.map((item) => (

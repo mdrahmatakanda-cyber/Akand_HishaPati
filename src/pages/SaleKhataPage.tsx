@@ -9,6 +9,7 @@ import { Pagination, EmptyState, LoadErrorState, usePagination } from '../compon
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { PageHeader } from '../components/ui';
+import { demoSales } from '../lib/demoData';
 
 interface SaleKhataProps {
   onBack: () => void;
@@ -16,7 +17,7 @@ interface SaleKhataProps {
 }
 
 export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
 
   const [activeFilter, setActiveFilter] = useState('month');
@@ -37,12 +38,27 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
     setLoadError(false);
     try {
         if (isDemoMode) {
-          setAllCategories(['মাছের খাদ্য', 'ঔষধ ও ভিটামিন', 'যন্ত্রপাতি']);
-          setAllCompanies(['নিউজা', 'প্যারাগন', 'স্কয়ার']);
-          setSales([
-            { id: '1', receiptNo: 'GVMTQX7S4WGR89W', amount: 2050, itemNames: 'গ্রোয়ার ফিড', category: 'মাছের খাদ্য', company: 'নিউজা', paymentType: 'নগদ ক্যাশ (হাতে টাকা)', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now(), time: '11:32' },
-            { id: '2', receiptNo: 'JTMPBC953J7J20P', amount: 350, itemNames: 'ক্যালসিয়াম পাউডার', category: 'ঔষধ ও ভিটামিন', company: 'স্কয়ার', paymentType: 'নগদ ক্যাশ (হাতে টাকা)', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now(), time: '10:56' },
-          ]);
+          // ডেমো store-এর বিক্রি ledger (দোকানেরগুলো) — নতুন ডেমো
+          // বিক্রি/বাকি আদায় সঙ্গে সঙ্গে খাতায় ওঠে (demoVersion dep)।
+          const mapped = demoSales
+            .filter((s: any) => !s.is_depot)
+            .slice()
+            .sort((a: any, b: any) => b.rawDate - a.rawDate)
+            .map((s: any) => ({
+              id: s.id,
+              receiptNo: s.receipt_no || String(s.id).substring(0, 8).toUpperCase(),
+              amount: Number(s.total_amount) || 0,
+              itemNames: s.itemNames || 'পণ্য নেই',
+              category: s.category || 'সাধারণ',
+              company: s.company || 'সাধারণ',
+              paymentType: Number(s.due_amount || 0) > 0
+                ? (Number(s.paid_amount || 0) > 0 ? 'আংশিক বাকি' : 'বাকি')
+                : paymentMethodLabel(s.payment_method),
+              date: s.date, rawDate: s.rawDate, time: s.time,
+            }));
+          setSales(mapped);
+          setAllCategories(Array.from(new Set(mapped.map(m => m.category).filter(c => c !== 'সাধারণ'))) as string[]);
+          setAllCompanies(Array.from(new Set(mapped.map(m => m.company).filter(c => c !== 'সাধারণ'))) as string[]);
         } else {
           if (!activeBusiness?.id) return;
 
@@ -89,7 +105,7 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   const filteredData = useMemo(() => {
     return sales.filter(item => {
@@ -123,14 +139,14 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
       <PageHeader title="বেচার খাতা" onBack={onBack} onHelp={() => onNavigate('help')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
 
       <main className="flex-1 overflow-y-auto flex flex-col pb-6 scrollbar-hide">
-        <div className="bg-da-depotBlue text-white p-3 pb-4 rounded-2xl shadow-md mx-2 mt-2">
+        <div className="bg-gradient-to-br from-da-depotNavy to-da-depotBlue text-white p-3 pb-4 rounded-2xl shadow-md mx-2 mt-2">
           <div className="flex justify-between items-center mb-1">
             <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronLeft size={20} /></button>
-            <span className="text-xs font-medium text-blue-100">{periodRangeLabel(activeFilter)}</span>
+            <span className="text-xs font-medium text-white/75">{periodRangeLabel(activeFilter)}</span>
             <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronRight size={20} /></button>
           </div>
           <div className="text-center mt-2">
-            <p className="text-sm font-bold text-blue-100">মোট বিক্রি</p>
+            <p className="text-sm font-bold text-white/75">মোট বিক্রি</p>
             <p className="text-2xl font-black mt-1">{formatMoney(totalSale)} ৳</p>
           </div>
         </div>

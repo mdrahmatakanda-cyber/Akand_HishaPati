@@ -8,7 +8,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, dedupeNamed } from '../../lib/db';
-import { demoBonusEntries, demoProducts, demoCompaniesList } from '../../lib/demoData';
+import { demoBonusEntries, demoProducts, demoCompaniesList, demoDepotDealers, demoRecordBonus, demoDeleteBonus } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 
@@ -17,7 +17,7 @@ interface Props {
 }
 
 export default function DepotBonusPage({ onBack }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'inward' | 'outward'>('inward');
@@ -49,10 +49,10 @@ export default function DepotBonusPage({ onBack }: Props) {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        setEntries(demoBonusEntries.map((e: any, idx: number) => ({
+        setEntries(demoBonusEntries.map((e: any) => ({
           ...e,
-          entry_type: idx % 2 === 0 ? 'inward' : 'outward',
-          party_name: idx % 2 === 0 ? (e.company_name || 'নিউজা') : 'মেসার্স ভাই ভাই ট্রেডার্স',
+          entry_type: e.entry_type || 'inward',
+          party_name: e.party_name || e.company_name || 'কোম্পানি',
         })));
         setProducts(demoProducts.map((p: any) => ({
           ...p,
@@ -60,7 +60,7 @@ export default function DepotBonusPage({ onBack }: Props) {
           stockQty: p.stock || 50
         })));
         setCompanies(demoCompaniesList || []);
-        setDealers([{ id: 'd1', name: 'মেসার্স ভাই ভাই ট্রেডার্স' }, { id: 'd2', name: 'করিম স্টোর' }]);
+        setDealers(demoDepotDealers.map((d: any) => ({ id: d.id, name: d.name })));
       } else {
         if (!activeBusiness?.id) return;
         const bizId = activeBusiness.id;
@@ -122,7 +122,7 @@ export default function DepotBonusPage({ onBack }: Props) {
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, activeBusiness?.id, businesses.length]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
 
   const handleAddToCart = (product: any) => {
     const existing = cart.find(item => item.id === product.id);
@@ -151,26 +151,19 @@ export default function DepotBonusPage({ onBack }: Props) {
     const prevStocks = new Map<string, number>();
     try {
       if (isDemoMode) {
-        // Wave 2 (8a): ডেমোতেও বিতরণ স্টকের বেশি হলে ব্লক।
-        if (modalType === 'outward') {
-          for (const item of normCart) {
-            const avail = Number(products.find(p => p.id === item.id)?.stockQty || 0);
-            if (item.qty > avail) return showAppToast(`${item.name}: স্টকে আছে ${toBangla(avail)}টি — ${toBangla(item.qty)}টি দেওয়া যাবে না`, 'error');
-          }
-        }
-        const party = modalType === 'inward'
-          ? (companies.find(c => c.id === selectedCompany)?.name || 'কোম্পানি')
-          : (dealers.find(d => d.id === selectedDealer)?.name || 'ডিলার');
-
-        const newEntry = {
-          id: Date.now().toString(),
-          entry_type: modalType,
-          party_name: party,
-          date: new Date(bonusDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-          note: note,
-          items: normCart.map(c => ({ product_id: c.id, product_name: c.name, quantity: c.qty }))
-        };
-        setEntries([newEntry, ...entries]);
+        // ডেমো store: স্টক বাড়ে/কমে ও বোনাস খাতায় এন্ট্রি থাকে;
+        // বিতরণ স্টকের বেশি হলে store-ই বাংলায় এরর দেয় (8a)।
+        demoRecordBonus({
+          entryType: modalType,
+          companyId: modalType === 'inward' ? selectedCompany : undefined,
+          companyName: modalType === 'inward' ? (companies.find(c => c.id === selectedCompany)?.name || '') : '',
+          dealerId: modalType === 'outward' ? selectedDealer : undefined,
+          dealerName: modalType === 'outward' ? (dealers.find(d => d.id === selectedDealer)?.name || '') : '',
+          items: normCart.map(c => ({ productId: c.id, quantity: c.qty })),
+          note,
+          date: bonusDate,
+        });
+        await fetchData();
       } else if (!activeBusiness?.id) {
         throw new Error('ব্যবসা লোড হয়নি — বোনাস সেভ করা যাবে না।');
       } else if (activeBusiness?.id) {
@@ -279,7 +272,8 @@ export default function DepotBonusPage({ onBack }: Props) {
         if (delErr) throw delErr;
         await fetchData();
       } else {
-        setEntries(prev => prev.filter(e => e.id !== deleteConfirmId));
+        demoDeleteBonus(deleteConfirmId);
+        await fetchData();
       }
       showAppToast('বোনাস এন্ট্রি সফলভাবে ডিলিট হয়েছে!', 'success');
       setDeleteConfirmId(null);

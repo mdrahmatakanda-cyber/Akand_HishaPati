@@ -11,24 +11,31 @@ import { useAppContext } from '../context/AppContext';
 import { fetchProductListData } from '../lib/db';
 import type { Category, Company, Product } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
-import { ConfirmDialog, PageHeader } from '../components/ui';
+import { ConfirmDialog, PageHeader, storedAppMode, type AppMode } from '../components/ui';
 import { uploadImageToSupabase } from '../lib/upload'; // ✅ নতুন আপলোড ফাংশন
 import { Html5Qrcode } from 'html5-qrcode';
 
 interface Props {
   onBack: () => void;
   onNavigate?: (screen: string) => void;
+  currentMode?: AppMode;
 }
 
 const UNITS = ['কেজি', 'পিস', 'লিটার', 'টি', 'ডজন', 'বস্তা', 'সেট', 'গজ', 'প্যাকেট', 'কার্টন', 'স্কোয়ার মিটার', 'স্কোয়ার ফিট', 'ফুট', 'ইঞ্চি', 'মিটার', 'অন্যান্য'];
 
-export default function ProductListPage({ onBack, onNavigate }: Props) {
+export default function ProductListPage({ onBack, onNavigate, currentMode }: Props) {
   const { activeBusiness, businesses } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
-  // M-21: ডিপো ব্যবসা থেকে খুললে স্টক depot_stock_quantity কলামে, দোকানে stock_quantity-তে।
-  const isDepotBiz = (activeBusiness as any)?.type === 'depot';
-  const stockOf = (p: Product) => isDepotBiz ? Number(p.depot_stock_quantity || 0) : Number(p.stock_quantity || 0);
+  // স্টক কলাম বর্তমান মোড অনুযায়ী — activeBusiness.type অনুযায়ী নয়
+  // (মোড বদলালেও ব্যবসা সুইচ দেরি হলে দোকান মোডে ডিপোর পরিমাণ
+  // দেখাত)। সাধারণ মোডে এডিটের লক্ষ্য সক্রিয় ব্যবসার কলাম, তবে
+  // তালিকায় দুই স্টকই আলাদা লেবেলে দেখায় বলে বিভ্রান্তি থাকে না।
+  const mode: AppMode = currentMode ?? storedAppMode();
+  const isDepotBiz = mode === 'depot' || (mode === 'general' && (activeBusiness as any)?.type === 'depot');
+  const shopStockOf = (p: Product) => Number(p.stock_quantity || 0);
+  const depotStockOf = (p: Product) => Number(p.depot_stock_quantity || 0);
+  const stockOf = (p: Product) => isDepotBiz ? depotStockOf(p) : shopStockOf(p);
   const { isDemoMode } = useAppContext();
 
   const [categories, setCategories] = useState<Category[]>([]);
@@ -388,7 +395,7 @@ export default function ProductListPage({ onBack, onNavigate }: Props) {
       {confirmDlg && <ConfirmDialog message={confirmDlg.message} onCancel={() => setConfirmDlg(null)} onConfirm={() => { const a = confirmDlg.action; setConfirmDlg(null); a(); }} />}
       
 
-      <PageHeader title="প্রোডাক্ট লিস্ট" onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast('প্রোডাক্ট লিস্ট দোকান ও ডিপো দুই মোডেই একই; স্টক মোড অনুযায়ী আলাদা।')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
+      <PageHeader title="প্রোডাক্ট লিস্ট" mode={mode} onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast('প্রোডাক্ট লিস্ট দোকান ও ডিপো দুই মোডেই একই; স্টক মোড অনুযায়ী আলাদা।')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24">
         <div className="flex flex-col gap-2 shrink-0">
@@ -443,7 +450,8 @@ export default function ProductListPage({ onBack, onNavigate }: Props) {
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-black text-sm text-gray-800">৳{formatMoney(prod.sale_price)}</p>
-                      <p className="text-[11px] font-bold text-gray-500 mt-0.5">স্টক: {toBangla(stockOf(prod))} {prod.unit}</p>
+                      <p className={`text-[11px] mt-0.5 ${mode === 'shop' ? 'font-black text-da-depotBlue' : 'font-bold text-gray-500'}`}>দোকান স্টক: {toBangla(shopStockOf(prod))} {prod.unit}</p>
+                      <p className={`text-[11px] mt-0.5 ${mode === 'depot' ? 'font-black text-da-depotBlue' : 'font-bold text-gray-500'}`}>ডিপো স্টক: {toBangla(depotStockOf(prod))} {prod.unit}</p>
                       {Number(prod.weight_kg) > 0 && <p className="text-[11px] font-bold text-gray-500 mt-0.5">ওজন: {toBangla(prod.weight_kg as number)} কেজি/একক</p>}
                     </div>
                   </div>
@@ -610,8 +618,9 @@ export default function ProductListPage({ onBack, onNavigate }: Props) {
                 </div>
               </div>
               <hr className="border-gray-300"/>
-              <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
-                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(stockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">বর্তমান স্টক</span></div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(shopStockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">দোকান স্টক</span></div>
+                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(depotStockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">ডিপো স্টক</span></div>
                 <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-gray-700 text-sm">{toBangla(selectedProduct.purchase_price)} ৳</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">ক্রয়মূল্য</span></div>
                 <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-green-600 text-sm">{toBangla(selectedProduct.sale_price - selectedProduct.purchase_price)} ৳</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">লাভ</span></div>
               </div>

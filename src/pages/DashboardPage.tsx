@@ -22,7 +22,7 @@ import { ModeBadge } from '../components/ui';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoDashboardStats } from '../lib/demoData';
+import { demoDashboardStatsFor } from '../lib/demoData';
 
 type TimePeriod = 'TODAY' | 'WEEK' | 'MONTH';
 
@@ -43,7 +43,7 @@ function shade(hex: string, amount: number): string {
 }
 
 export default function DashboardPage({ onNavigate, currentMode, modeConfig, onToggleMode }: DashboardProps) {
-  const { isDemoMode, t } = useAppContext();
+  const { isDemoMode, demoVersion, t } = useAppContext();
   const { activeBusiness, canAccessAppAccess } = useAuth();
   const showAppAccess = isDemoMode || canAccessAppAccess;
 
@@ -108,9 +108,8 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       setIsDataLoading(true);
       try {
         if (isDemoMode) {
-          await new Promise(resolve => setTimeout(resolve, 300)); // সিমুলেট লোডিং
-          const demoData = demoDashboardStats[selectedPeriod];
-          setDashboardStats(demoData);
+          // ডেমো store-এর ledger থেকে হিসাব — বিক্রি/খরচ/বাকি বদলালেই বদলায়।
+          setDashboardStats(demoDashboardStatsFor(selectedPeriod));
         } else {
           // রিয়েল মোড: Supabase RPC কল
           const { data, error } = await supabase.rpc('get_dashboard_stats', {
@@ -128,7 +127,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
     };
 
     fetchStats();
-  }, [isDemoMode, selectedPeriod, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, selectedPeriod, activeBusiness?.id]);
 
   const isSectionVisible = (sectionKey: string) => {
     if (!modeConfig[sectionKey]) return true;
@@ -169,7 +168,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
               </div>
               <div className="flex items-center gap-1.5 mt-1">
                 <div className="w-5 h-[1px] bg-gradient-to-r from-transparent to-white/60"></div>
-<ModeBadge mode={currentMode === 'depot' ? 'depot' : 'shop'} />
+<ModeBadge mode={currentMode} />
                 <div className="w-5 h-[1px] bg-gradient-to-l from-transparent to-white/60"></div>
               </div>
             </div>
@@ -246,28 +245,28 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           </div>
 
           {/* বিক্রি, খরচ ও বাকি বক্স */}
-          <div className="flex w-full gap-1.5">
-            <div className="flex-1 bg-gradient-to-b from-[#F1FAF3] to-white border border-[#CDE8D4] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+          <div className="grid grid-cols-3 w-full gap-1.5">
+            <div className="min-w-0 bg-gradient-to-b from-[#F1FAF3] to-white border border-[#CDE8D4] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} বিক্রি</span>
               <span className="text-[13px] font-black text-da-depotBlue whitespace-nowrap">
                 ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.sales || 0)}
               </span>
             </div>
 
-            <div className="flex-1 bg-gradient-to-b from-[#FEF3F2] to-white border border-[#F6CFCB] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+            <div className="min-w-0 bg-gradient-to-b from-[#FEF3F2] to-white border border-[#F6CFCB] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} খরচ</span>
               <span className="text-[13px] font-black text-da-red whitespace-nowrap">
                 ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.expense || 0)}
               </span>
             </div>
 
-            <div className="flex-[1.6] bg-gradient-to-b from-da-depotBg to-white border border-[#D8E5DE] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+            <div className="min-w-0 bg-gradient-to-b from-da-depotBg to-white border border-[#D8E5DE] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
               <span className="text-[11px] text-da-textDark font-bold mb-1 whitespace-nowrap text-center w-full">{prefix} বাকি</span>
               <div className="flex flex-row w-full gap-1">
-                <div className="flex-1 bg-[#D5EFDB] text-da-green font-bold text-[11px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#B4DFBF]">
+                <div className="flex-1 min-w-0 bg-[#D5EFDB] text-da-green font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-[#B4DFBF]">
                   দিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_received || 0)}
                 </div>
-                <div className="flex-1 bg-[#FDDCDC] text-da-red font-bold text-[11px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#F6BDBD]">
+                <div className="flex-1 min-w-0 bg-[#FDDCDC] text-da-red font-bold text-[10px] py-0.5 px-0.5 rounded-md text-center whitespace-nowrap overflow-hidden text-ellipsis ring-1 ring-[#F6BDBD]">
                   নিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_given || 0)}
                 </div>
               </div>

@@ -646,3 +646,125 @@ export async function fetchBusinessRows<T = Record<string, unknown>>(
   if (error) throw error;
   return (data || []) as T[];
 }
+
+// ------------------------------------------- companies due (2026-12-18) ---
+// লাইভ এরর: "column companies.due_balance does not exist" — কোড
+// (DepotCompanyPage/DepotStockInPage/DueKhata) due_balance-কে আসল
+// কলাম ধরে পড়ে/লেখে, কিন্তু কোনো migration-এ কলামটি তৈরি হয়নি
+// (SQL 01–05 চালানোর পরও নেই; deleted_at SQL 03-এ আছে)। সঠিক সমাধান
+// SQL 06 (কলাম + ledger backfill)। তার আগে পেজ যেন না ভাঙে: কলাম না
+// থাকলে কোম্পানির বাকি depot_company_ledger থেকে আনুমানিক হিসাব করা
+// হয় — payment বাকি কমায়; goods_receipt-এর নোটে লেখা "অগ্রিম থেকে ৳X
+// | অতিরিক্ত বাকি ৳Y" থেকে বাকি বাড়ে X+Y (DepotStockInPage-এর
+// dueNew = due + advanceUsed + excess সূত্র)। পাওনা খাত (কমিশন/ভাড়া/
+// লোডিং/বেতন/damage) ও direct_delivery due_balance বদলায় না —
+// DepotCompanyPage-র হিসাব অনুযায়ী। খোলা/ম্যানুয়াল বাকি ledger-এ না
+// থাকলে এই আনুমানিক হিসাব তা ধরতে পারে না — তাই estimated পতাকা ও
+// সতর্কবার্তা ফেরত দেওয়া হয়, নীরব ভুল সংখ্যা নয়।
+
+/** কলাম-না-থাকা ধরনের এরর কিনা (PostgREST/Postgres দুই রূপই)। */
+export function isMissingColumnError(error: any, column?: string): boolean {
+  const msg = String(error?.message || error || '');
+  if (column && !msg.includes(column)) return false;
+  return error?.code === '42703' || error?.code === 'PGRST204'
+    || /does not exist|column .* not found|schema cache/i.test(msg);
+}
+
+export interface CompanyDueRow {
+  id: string;
+  name: string;
+  phone?: string;
+  business_id?: string;
+  created_at?: string;
+  deleted_at?: string | null;
+  due_balance: number;
+}
+
+export interface CompaniesWithDueResult {
+  rows: CompanyDueRow[];
+  /** true = due_balance কলাম নেই, ledger থেকে আনুমানিক হিসাব। */
+  estimated: boolean;
+  warning?: string;
+}
+
+/** ledger সারি থেকে কোম্পানিভিত্তিক আনুমানিক বাকি (উপরের সূত্র)। */
+export function companyDueFromLedger(ledgerRows: any[]): Map<string, number> {
+  const due = new Map<string, number>();
+  const add = (id: string, delta: number) => due.set(id, (due.get(id) || 0) + delta);
+  for (const r of ledgerRows || []) {
+    if (!r?.company_id) continue;
+    const cat = String(r.category || (r.entry_type === 'commission' ? 'ton_commission' : r.entry_type || ''));
+    if (cat === 'payment') {
+      add(String(r.company_id), -Math.round(Number(r.amount || 0)));
+    } else if (cat === 'goods_receipt') {
+      const notes = String(r.notes || '');
+      const advance = notes.match(/অগ্রিম থেকে ৳\s*([0-9][0-9,]*)/);
+      const excess = notes.match(/অতিরিক্ত বাকি ৳\s*([0-9][0-9,]*)/);
+      const num = (m: RegExpMatchArray | null) => (m ? Math.round(Number(m[1].replace(/,/g, '')) || 0) : 0);
+      add(String(r.company_id), num(advance) + num(excess));
+    }
+  }
+  return due;
+}
+
+/**
+ * কোম্পানির বাকিসহ তালিকা — due_balance/deleted_at কলাম না থাকলেও
+ * ভাঙে না (ledger-ভিত্তিক আনুমানিক হিসাব + সতর্কবার্তা)। আসল অন্য
+ * এরর হলে throw — পেজ নিজের অংশে সতর্কতা দেখাবে।
+ */
+export async function fetchCompaniesWithDue(
+  businessIds: string[] | null | undefined,
+): Promise<CompaniesWithDueResult> {
+  const ids = idList(businessIds || []);
+  if (!ids.length) return { rows: [], estimated: false };
+  const full = await supabase.from('companies')
+    .select('id, name, phone, business_id, created_at, due_balance, deleted_at')
+    .in('business_id', ids);
+  if (!full.error) {
+    return {
+      rows: ((full.data || []) as any[]).filter(r => !r.deleted_at)
+        .map(r => ({ ...r, due_balance: Math.round(Number(r.due_balance || 0)) })),
+      estimated: false,
+    };
+  }
+  if (!isMissingColumnError(full.error)) throw full.error;
+
+  // কলাম অনুপস্থিত — যতটুকু কলাম আছে ততটুকু নিয়ে ledger থেকে হিসাব।
+  const [compRes, ledgerRes] = await Promise.all([
+    supabase.from('companies').select('id, name, phone, business_id, created_at').in('business_id', ids),
+    supabase.from('depot_company_ledger')
+      .select('company_id, entry_type, category, amount, notes')
+      .in('business_id', ids),
+  ]);
+  if (compRes.error) throw compRes.error;
+  if (ledgerRes.error) throw ledgerRes.error;
+  const dueMap = companyDueFromLedger(ledgerRes.data || []);
+  return {
+    rows: ((compRes.data || []) as any[]).map(r => ({
+      ...r,
+      deleted_at: null,
+      due_balance: dueMap.get(String(r.id)) || 0,
+    })),
+    estimated: true,
+    warning: 'কোম্পানির বাকি লেজার থেকে আনুমানিক হিসাব করা হয়েছে (companies.due_balance কলাম ডাটাবেজে নেই) — SQL 06 চালালে আসল ব্যালেন্স আসবে।',
+  };
+}
+
+/**
+ * একই query-র একাধিক রূপ চেষ্টা: প্রথম রূপে কলাম/join না থাকলে
+ * পরের সরল রূপ। সব ব্যর্থ হলে শেষ আসল এরর throw (নীরব খালি নয়)।
+ * usedFallback জানায় সরল রূপে তথ্য কম থাকতে পারে।
+ */
+export async function queryWithFallbacks<T = any>(
+  attempts: (() => PromiseLike<{ data: T | null; error: any }>)[],
+): Promise<{ data: T; usedFallback: boolean }> {
+  let lastError: any = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const { data, error } = await attempts[i]();
+    if (!error) return { data: (data ?? ([] as unknown as T)), usedFallback: i > 0 };
+    lastError = error;
+    // কলাম/join-সংক্রান্ত না হলে সরল রূপেও একই এরর আসবে — থামুন।
+    if (!isMissingColumnError(error) && !/relationship|foreign key|PGRST200/i.test(String(error?.message || ''))) break;
+  }
+  throw lastError || new Error('তথ্য লোড করা যায়নি');
+}

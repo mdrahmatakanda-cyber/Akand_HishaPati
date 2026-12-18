@@ -59,3 +59,18 @@ body {
     width: calc(100% - 16rem);
   }
 }
+
+/* ক্যালকুলেটর: desktop-এ পুরো প্রস্থে টানা নয় — মাঝখানে সরু কলাম।
+   main[class]-এর 80rem নিয়মের পরে থাকায় সমান specificity-তে এটাই জেতে। */
+main.calculator-shell {
+  width: 100%;
+  max-width: 28rem;
+  margin-inline: auto;
+}
+@media (min-width: 1024px) {
+  main.calculator-shell {
+    max-width: 28rem;
+    max-height: 44rem;
+    margin-block: auto;
+  }
+}

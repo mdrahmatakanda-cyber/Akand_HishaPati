@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { 
   Search, Plus, ShieldCheck, 
   Clock, CheckCircle2, AlertTriangle, X, Phone, 
-  User, Calendar, ChevronDown 
+  User, Calendar, ChevronDown, Edit3, Trash2, Loader2
 } from 'lucide-react';
 import { toBangla } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
@@ -34,6 +34,9 @@ export default function WarrantyPage({ onBack }: Props) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [editingItem, setEditingItem] = useState<WarrantyItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WarrantyItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const load = useCallback(async () => {
     setIsLoading(true); setLoadError('');
@@ -48,7 +51,7 @@ export default function WarrantyPage({ onBack }: Props) {
       const { data, error } = await supabase.from('warranty_records').select('*')
         .eq('business_id', activeBusiness.id).order('expiry_date', { ascending: true });
       if (error) throw error;
-      setItems((data || []).map(mapRow));
+      setItems((data || []).filter((r: any) => !r.deleted_at).map(mapRow));
     } catch (err: any) {
       const msg = String(err?.message || err);
       setLoadError(/warranty_records|relation|schema cache/i.test(msg)
@@ -65,6 +68,19 @@ export default function WarrantyPage({ onBack }: Props) {
   // ফর্ম স্টেট
   const [form, setForm] = useState({ productName: '', customerName: '', phone: '', purchaseDate: '', months: '12' });
 
+  const openAdd = () => {
+    setEditingItem(null);
+    setForm({ productName: '', customerName: '', phone: '', purchaseDate: '', months: '12' });
+    setIsAddModalOpen(true);
+  };
+  const openEdit = (item: WarrantyItem) => {
+    const p = new Date(item.purchaseDate); const e = new Date(item.expiryDate);
+    const diff = Math.max(1, (e.getFullYear() - p.getFullYear()) * 12 + (e.getMonth() - p.getMonth()));
+    setEditingItem(item);
+    setForm({ productName: item.productName, customerName: item.customerName, phone: item.phone, purchaseDate: item.purchaseDate, months: String(diff) });
+    setIsAddModalOpen(true);
+  };
+
   const handleSave = async () => {
     if (!form.productName || !form.customerName || !form.purchaseDate) return showAppToast('প্রয়োজনীয় ঘরগুলো পূরণ করুন', 'error');
     const pDate = new Date(form.purchaseDate);
@@ -74,28 +90,64 @@ export default function WarrantyPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        setItems(prev => [{
-          id: Date.now().toString(), productName: form.productName, customerName: form.customerName,
+        const row: WarrantyItem = {
+          id: editingItem ? editingItem.id : Date.now().toString(), productName: form.productName, customerName: form.customerName,
           phone: form.phone, purchaseDate: form.purchaseDate, expiryDate,
-          status: eDate >= new Date() ? 'Active' : 'Expired',
-        }, ...prev]);
+          status: eDate >= new Date(new Date().toISOString().split('T')[0]) ? 'Active' : 'Expired',
+        };
+        setItems(prev => editingItem ? prev.map(x => x.id === editingItem.id ? row : x) : [row, ...prev]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
-        const { error } = await supabase.from('warranty_records').insert([{
-          business_id: activeBusiness.id, product_name: form.productName,
+        const payload = {
+          product_name: form.productName,
           customer_name: form.customerName, phone: form.phone || null,
           purchase_date: form.purchaseDate, expiry_date: expiryDate,
-        }]);
+        };
+        const { data, error } = editingItem
+          ? await supabase.from('warranty_records').update(payload).eq('id', editingItem.id).select('id')
+          : await supabase.from('warranty_records').insert([{ business_id: activeBusiness.id, ...payload }]).select('id');
         if (error) throw error;
+        if (!data || data.length === 0) throw new Error('সেভ হয়নি — রেকর্ড পাওয়া যায়নি বা অনুমতি নেই।');
         await load();
       }
-      showAppToast(isDemoMode ? 'ওয়ারেন্টি যোগ হয়েছে (ডেমো)!' : 'ওয়ারেন্টি যোগ হয়েছে!', 'success');
-      setIsAddModalOpen(false);
+      showAppToast(editingItem ? 'ওয়ারেন্টি এডিট সেভ হয়েছে!' : (isDemoMode ? 'ওয়ারেন্টি যোগ হয়েছে (ডেমো)!' : 'ওয়ারেন্টি যোগ হয়েছে!'), 'success');
+      setIsAddModalOpen(false); setEditingItem(null);
       setForm({ productName: '', customerName: '', phone: '', purchaseDate: '', months: '12' });
     } catch (err: any) {
       showAppToast('সেভ করতে সমস্যা: ' + (/warranty_records|relation|schema cache/i.test(String(err?.message))
         ? 'warranty_records টেবিল এখনো তৈরি হয়নি — 2026-12-18-01-step1-safety.sql চালান।' : err.message), 'error');
     } finally { setIsSaving(false); }
+  };
+
+  // মুছা: soft-delete (deleted_at); কলাম এখনো না থাকলে (SQL চলেনি)
+  // স্থায়ী মুছা — টেস্ট এন্ট্রি আটকে থাকবে না, বার্তায় স্পষ্ট বলা হয়।
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setIsDeleting(true);
+    try {
+      let soft = true;
+      if (isDemoMode) {
+        setItems(prev => prev.filter(x => x.id !== target.id));
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — মোছা যাবে না।');
+        const { data, error } = await supabase.from('warranty_records')
+          .update({ deleted_at: new Date().toISOString() }).eq('id', target.id).select('id');
+        if (!error && (!data || data.length === 0)) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই।');
+        if (error) {
+          if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
+            const { error: delErr } = await supabase.from('warranty_records').delete().eq('id', target.id);
+            if (delErr) throw delErr;
+            soft = false;
+          } else throw error;
+        }
+        setItems(prev => prev.filter(x => x.id !== target.id));
+      }
+      setDeleteTarget(null);
+      showAppToast(soft ? `"${target.productName}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.productName}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+    } catch (err: any) {
+      showAppToast('মুছতে সমস্যা: ' + err.message, 'error');
+    } finally { setIsDeleting(false); }
   };
 
   const filteredItems = items.filter(item => {
@@ -160,9 +212,13 @@ export default function WarrantyPage({ onBack }: Props) {
                     <ShieldCheck size={18} className={item.status === 'Active' ? 'text-green-600' : 'text-gray-400'} />
                     <h3 className="font-bold text-sm text-gray-800">{item.productName}</h3>
                   </div>
-                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${item.status === 'Active' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                    {item.status === 'Active' ? 'অ্যাক্টিভ' : 'এক্সপায়ার্ড'}
-                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded ${item.status === 'Active' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
+                      {item.status === 'Active' ? 'অ্যাক্টিভ' : 'এক্সপায়ার্ড'}
+                    </span>
+                    <button onClick={() => openEdit(item)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
+                    <button onClick={() => setDeleteTarget(item)} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-2 pt-2 border-t border-gray-100 text-xs text-gray-600">
                   <div className="flex items-center gap-1.5"><User size={12}/> {item.customerName}</div>
@@ -178,7 +234,7 @@ export default function WarrantyPage({ onBack }: Props) {
 
       {/* বটম বাটন */}
       <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
-        <button onClick={() => setIsAddModalOpen(true)} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition">
+        <button onClick={openAdd} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition">
           <Plus size={18}/> নতুন ওয়ারেন্টি যোগ করুন
         </button>
       </div>
@@ -188,7 +244,7 @@ export default function WarrantyPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-white w-full h-auto max-h-[90dvh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-gray-50 p-4 flex justify-between items-center border-b shrink-0">
-              <h2 className="font-bold text-base text-gray-800">নতুন ওয়ারেন্টি যোগ করুন</h2>
+              <h2 className="font-bold text-base text-gray-800">{editingItem ? 'ওয়ারেন্টি এডিট করুন' : 'নতুন ওয়ারেন্টি যোগ করুন'}</h2>
               <button onClick={() => setIsAddModalOpen(false)} className="p-1 bg-gray-200 rounded-full hover:bg-gray-300"><X size={18}/></button>
             </div>
             
@@ -215,6 +271,7 @@ export default function WarrantyPage({ onBack }: Props) {
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">ওয়ারেন্টি সময় (মাস)</label>
                   <select value={form.months} onChange={e => setForm({...form, months: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
+                    {!['3','6','12','24'].includes(form.months) && <option value={form.months}>{toBangla(form.months)} মাস</option>}
                     <option value="3">৩ মাস</option>
                     <option value="6">৬ মাস</option>
                     <option value="12">১ বছর</option>
@@ -227,6 +284,27 @@ export default function WarrantyPage({ onBack }: Props) {
             <div className="p-3 bg-gray-50 border-t flex gap-2 shrink-0">
               <button onClick={() => setIsAddModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm">বাতিল</button>
               <button onClick={handleSave} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md disabled:opacity-60">{isSaving ? 'সেভ হচ্ছে...' : 'সেভ করুন'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= মডাল: মুছা নিশ্চিতকরণ ================= */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl">
+            <div className="p-5 text-center">
+              <div className="w-14 h-14 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-3">
+                <AlertTriangle size={26} className="text-red-600" />
+              </div>
+              <h3 className="font-bold text-base text-gray-800 mb-1">ওয়ারেন্টি মুছবেন?</h3>
+              <p className="text-xs text-gray-500">"{deleteTarget.productName}" ({deleteTarget.customerName}) তালিকা থেকে সরে যাবে। নিশ্চিত হলে মুছুন চাপুন।</p>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold disabled:opacity-50">বাতিল</button>
+              <button onClick={handleDelete} disabled={isDeleting} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center gap-1.5 disabled:opacity-60">
+                {isDeleting ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} মুছুন
+              </button>
             </div>
           </div>
         </div>

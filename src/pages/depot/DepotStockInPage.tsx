@@ -7,7 +7,7 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed } from '../../lib/db';
 import { toBangla, toMoney, toSignedMoney, clampQty, formatMoney } from '../../lib/utils';
-import { demoProducts, demoCompaniesList } from '../../lib/demoData';
+import { demoProducts, demoCompaniesList, demoRecordPurchase, demoRecordBonus, demoCompanyPawnaNet } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
 
@@ -115,7 +115,7 @@ export default function DepotStockInPage({ onBack }: Props) {
     let cancelled = false;
     const loadPawna = async () => {
       if (!companyId) { setCompanyPawnaNet(null); return; }
-      if (isDemoMode) { setCompanyPawnaNet(0); return; }
+      if (isDemoMode) { setCompanyPawnaNet(demoCompanyPawnaNet(companyId)); return; }
       if (!activeBusiness?.id) return;
       const { data, error } = await supabase.from('depot_company_ledger').select('*')
         .eq('business_id', activeBusiness.id).eq('company_id', companyId);
@@ -143,9 +143,40 @@ export default function DepotStockInPage({ onBack }: Props) {
       showAppToast(`সতর্কতা: ${reason} — এই মাল গ্রহণে টন কমিশন ৳০ বসবে।`, 'error');
     }
     if (isDemoMode) {
-      setBonusCompanyId(selectedCompany ? String(selectedCompany.id) : '');
-      setBonusCompanyName(selectedCompany?.name || '');
-      // ডেমো: লোকাল সাফল্য — হিসাবের সারাংশ টোস্টে, তারপর বোনাস ধাপ।
+      // ডেমোতে পার্টি তালিকাই কোম্পানি তালিকা — ওখান থেকে বাছলেও
+      // সেটা কোম্পানির হিসাবেই যাবে, আলাদা সাপ্লায়ার তৈরি হবে না।
+      const effectiveCompany = selectedCompany
+        || companies.find(c => String(c.id) === String(data.partyId || ''))
+        || null;
+      setBonusCompanyId(effectiveCompany ? String(effectiveCompany.id) : '');
+      setBonusCompanyName(effectiveCompany?.name || '');
+      // ডেমো store-এ সত্যিই লেখা হয়: স্টক বাড়ে, কোম্পানি/সাপ্লায়ারের
+      // বাকি ও পাওনা (টন কমিশনসহ) বদলায়, পরিবহন ভাড়া ক্যাশে ওঠে।
+      demoRecordPurchase({
+        isDepot: true,
+        partyId: data.partyId || undefined,
+        partyName: data.partyName || '',
+        partyPhone: data.partyPhone || '',
+        partyAddress: data.partyAddress || '',
+        companyId: effectiveCompany ? String(effectiveCompany.id) : undefined,
+        companyName: effectiveCompany?.name || '',
+        cart: data.cart,
+        total: finalTotal,
+        paid: 0,
+        discount: toMoney(data.discountVal),
+        delivery: toMoney(data.deliveryVal),
+        receiptNo: data.receiptNo || '',
+        challan: data.challan || '',
+        batch: data.batch || '',
+        remarks: data.remarks || '',
+        transportPaidBy: data.transportPaidBy,
+        tonCommission,
+        totalTon,
+      });
+      // বোনাস ধাপের পণ্য-তালিকা ও কোম্পানি ব্যালান্স তাজা থাকে।
+      setProducts(demoProducts.map(p2 => ({ id: p2.id.toString(), name: p2.name, category: p2.category, company: p2.company, stockQty: p2.stock, rate: p2.purchasePrice, unit: 'পিস', image_url: p2.image_url, weightKg: Number((p2 as any).weight_kg || 0) })));
+      setCompanies([...(demoCompaniesList as any[])]);
+      if (effectiveCompany) setCompanyPawnaNet(demoCompanyPawnaNet(String(effectiveCompany.id)));
       showAppToast(
         selectedCompany
           ? `স্টক ইন সফল (ডেমো)! মোট ৳${toBangla(finalTotal)} — ওজন ${toBangla(Math.round(totalWeightKg * 100) / 100)} কেজি (${toBangla(Math.round(totalTon * 1000) / 1000)} টন), সম্ভাব্য টন কমিশন ৳${toBangla(tonCommission)}।`
@@ -355,6 +386,14 @@ export default function DepotStockInPage({ onBack }: Props) {
     const prevStocks = new Map<string, number>();
     try {
       if (isDemoMode) {
+        const bonusComp = companies.find(c => String(c.id) === String(bonusCompany));
+        demoRecordBonus({
+          entryType: 'inward',
+          companyId: String(bonusCompany),
+          companyName: bonusCompanyName || bonusComp?.name || '',
+          items: lines.map(l => ({ productId: l.productId, quantity: l.quantity })),
+          note: 'মাল গ্রহণের সঙ্গে বোনাস',
+        });
         showAppToast('বোনাস গ্রহণ সফল হয়েছে (ডেমো)!', 'success');
         setBonusStep(null);
         onBack();

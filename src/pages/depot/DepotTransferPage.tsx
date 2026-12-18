@@ -7,7 +7,7 @@ import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, dedupeNamed } from '../../lib/db';
 import { toMoney, toSignedMoney, toBangla, formatMoney } from '../../lib/utils';
-import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList } from '../../lib/demoData';
+import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 
 interface PageProps { onBack: () => void; onNavigate?: (screen: string, id?: string) => void; }
@@ -105,10 +105,10 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
             id: p.id, name: p.name, category: p.category, company: p.company,
             stockQty: p.stock, rate: p.salePrice, unit: 'পিস'
           })));
-          // ডেমো কোম্পানিতে due_balance নেই — null রাখা হয়, ভুয়া ০ নয়।
           setCompanies(demoCompaniesList.map((c: any) => ({
             id: String(c.id), name: c.name, phone: c.phone, address: c.address,
-            contact_person: c.contact_person, image_url: c.image_url, due_balance: null,
+            contact_person: c.contact_person, image_url: c.image_url,
+            due_balance: c.due_balance === null || c.due_balance === undefined ? null : Number(c.due_balance),
           })));
           setDealerCards(demoDepotDealers.map((d: any) => ({
             id: String(d.id), name: d.name, phone: d.phone, area: d.area,
@@ -201,6 +201,46 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
 
   const handleFinalize = async (data: any) => {
     if (isDemoMode) {
+      // ডেমো store-এ সত্যিই লেখা হয়: স্টক কমে; ডিলার পাঠানোতে
+      // ডিলারের বাকি বদলায় ও নগদ ডিপো ক্যাশবক্সে ওঠে।
+      if (data.mode === 'dealer_transfer') {
+        demoRecordDealerTransfer({
+          dealerId: data.partyId,
+          cart: data.cart,
+          total: toMoney(data.finalTotal),
+          paid: toMoney(data.cashReceived),
+          discount: toMoney(data.discountVal),
+          delivery: toMoney(data.deliveryVal),
+          receiptNo: data.receiptNo || '',
+          remarks: data.remarks || '',
+          transportPaidBy: data.transportPaidBy,
+        });
+      } else {
+        demoRecordDepotTransfer({
+          depotId: data.partyId,
+          depotName: data.partyName || '',
+          cart: data.cart,
+          total: toMoney(data.finalTotal),
+          paid: toMoney(data.cashReceived),
+          receiptNo: data.receiptNo || '',
+          remarks: data.remarks || '',
+        });
+      }
+      // এই পেজের কার্ড/প্রোফাইল/ইঞ্জিন স্টক তাজা থাকে (পেজ বদল ছাড়াই)।
+      setProducts(demoProducts.map(p2 => ({
+        id: p2.id, name: p2.name, category: p2.category, company: p2.company,
+        stockQty: p2.stock, rate: p2.salePrice, unit: 'পিস',
+      })));
+      setDealerCards(demoDepotDealers.map((d: any) => ({
+        id: String(d.id), name: d.name, phone: d.phone, area: d.area,
+        dealer_code: d.dealer_code, shop_name: d.shop_name, image_url: d.image_url,
+        due_balance: d.due_balance,
+      })));
+      setSelectedDealer(prev => {
+        if (!prev) return prev;
+        const fresh = demoDepotDealers.find((d: any) => String(d.id) === String(prev.id));
+        return fresh ? { ...prev, due_balance: (fresh as any).due_balance } : prev;
+      });
       showAppToast('সফলভাবে সম্পন্ন হয়েছে (ডেমো)!', 'success');
       return;
     }

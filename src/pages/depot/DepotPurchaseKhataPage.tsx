@@ -1,24 +1,27 @@
 import { useState, useEffect } from 'react';
-import { ArrowLeft, PlusCircle, Clock, Search, Loader2, ShoppingBag } from 'lucide-react';
+import { ArrowLeft, PlusCircle, Clock, Search, ShoppingBag } from 'lucide-react';
 import DepotStockInPage from './DepotStockInPage';
 import TransactionDetailsPage from '../TransactionDetailsPage';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals } from '../../lib/utils';
-import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
+import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
+import { fetchCompaniesWithDue, queryWithFallbacks } from '../../lib/db';
+import { demoPurchases, demoSuppliers, demoCompaniesList } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
 
 export default function DepotPurchaseKhataPage({ onBack }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
   const [activeTab, setActiveTab] = useState<'new' | 'history'>('history');
   
   const [purchases, setPurchases] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadWarnings, setLoadWarnings] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedPurchaseId, setSelectedPurchaseId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState('month');
@@ -30,47 +33,73 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
 
     const fetchPurchases = async () => {
       setIsLoading(true);
-      setLoadError(false);
       if (isDemoMode) {
-        // 'নিউজা' কোম্পানির নাম — সাপ্লায়ার নয়। ডেমো সাপ্লায়ার
-        // (demoSuppliers) থেকে নেওয়া: 'মোল্লা পোল্ট্রি', 'ভাই ভাই এগ্রো'।
-        setPurchases([
-          { id: '1', receipt_no: 'PUR-001', total_amount: 50000, paid_amount: 50000, due_amount: 0, purchase_date: new Date().toISOString(), created_at: new Date().toISOString(), suppliers: { name: 'মোল্লা পোল্ট্রি' } },
-          { id: '2', receipt_no: 'PUR-002', total_amount: 12000, paid_amount: 2000, due_amount: 10000, purchase_date: new Date().toISOString(), created_at: new Date().toISOString(), suppliers: { name: 'ভাই ভাই এগ্রো' } }
-        ]);
-        setPartyTotals({ due: 10000, advance: 0 });
+        // ডেমো store-এর ডিপো ক্রয়/মাল-গ্রহণ ledger — নতুন স্টক-ইন/
+        // কোম্পানি পেমেন্ট সঙ্গে সঙ্গে খাতায় ওঠে (demoVersion dep)।
+        // বাকির মোট আসল মোডের মতোই পার্টি ব্যালেন্স থেকে (M-17):
+        // সাপ্লায়ার + কোম্পানি।
+        setPurchases(demoPurchases
+          .filter((p: any) => p.is_depot)
+          .slice()
+          .sort((a: any, b: any) => b.rawDate - a.rawDate)
+          .map((p: any) => ({ ...p })));
+        const sup = dueAdvanceTotals(demoSuppliers as any[]);
+        const comp = dueAdvanceTotals(demoCompaniesList as any[]);
+        setPartyTotals({ due: sup.due + comp.due, advance: sup.advance + comp.advance });
         setIsLoading(false);
         return;
       }
       // ব্যবসা না থাকলে অনন্ত লোডিং নয় — লোডিং থামিয়ে খালি অবস্থা দেখানো হয়।
       if (!activeBusiness?.id) { setIsLoading(false); return; }
 
-      const [purRes, supRes, compRes] = await Promise.all([
-        supabase.from('purchases')
-          .select('*, suppliers(name)')
-          .eq('business_id', activeBusiness.id)
-          .eq('is_depot', true)
-          .is('deleted_at', null)
-          .order('purchase_date', { ascending: false }),
-        supabase.from('suppliers').select('due_balance, deleted_at').eq('business_id', activeBusiness.id),
-        supabase.from('companies').select('due_balance, deleted_at').in('business_id', allBizIds),
+      setLoadError(null);
+      setLoadWarnings([]);
+      const bizId = activeBusiness.id;
+      // select('*') নয় (ধীর); receipt_no/invoice_no/company_id কলাম না
+      // থাকলে সরল রূপ। কোম্পানির বাকি helper দিয়ে — due_balance কলাম
+      // না থাকলে ledger-ভিত্তিক আনুমানিক হিসাব, খাতা ভাঙে না।
+      const [purPart, supPart, compPart] = await Promise.all([
+        queryWithFallbacks<any[]>([
+          () => supabase.from('purchases')
+            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, company_id, supplier_id, suppliers(name)')
+            .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
+            .order('purchase_date', { ascending: false }),
+          () => supabase.from('purchases')
+            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, supplier_id, suppliers(name)')
+            .eq('business_id', bizId).eq('is_depot', true)
+            .order('purchase_date', { ascending: false }),
+          () => supabase.from('purchases')
+            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, created_at, note, supplier_id')
+            .eq('business_id', bizId)
+            .order('purchase_date', { ascending: false }),
+        ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
+        supabase.from('suppliers').select('due_balance, deleted_at').eq('business_id', bizId)
+          .then(r => (r.error ? { error: r.error } : { value: r.data || [] })),
+        fetchCompaniesWithDue(allBizIds)
+          .then(r => ({ value: r.rows, warning: r.warning })).catch((error: any) => ({ error })),
       ]);
 
-      if (purRes.error) {
-        console.error('Depot purchases fetch error:', purRes.error.message);
-        setLoadError(true);
+      const warnings: string[] = [];
+      if ((purPart as any).error) {
+        console.error('Depot purchases fetch error:', (purPart as any).error);
+        setLoadError((purPart as any).error?.message || String((purPart as any).error));
       }
+      if ((supPart as any).error) warnings.push(`সাপ্লায়ারের দেনা লোড হয়নি: ${(supPart as any).error.message || (supPart as any).error}`);
+      if ((compPart as any).error) warnings.push(`কোম্পানির দেনা লোড হয়নি: ${(compPart as any).error.message || (compPart as any).error}`);
+      if ((compPart as any).warning) warnings.push((compPart as any).warning);
+      setLoadWarnings(warnings);
       // M-17: বাকির মোট পার্টি ব্যালেন্স থেকে (সাপ্লায়ার + কোম্পানি) —
       // purchase.due_amount কোম্পানির মালে ০ থাকে, তাই সারির যোগফল
       // আসল দেনা দেখাত না। অগ্রিম আলাদা।
-      const sup = dueAdvanceTotals(supRes.data || []);
-      const comp = dueAdvanceTotals(compRes.data || []);
+      const sup = dueAdvanceTotals((supPart as any).value || []);
+      const comp = dueAdvanceTotals((compPart as any).value || []);
       setPartyTotals({ due: sup.due + comp.due, advance: sup.advance + comp.advance });
-      setPurchases(purRes.data || []);
+      setPurchases((purPart as any).value || []);
       setIsLoading(false);
     };
     fetchPurchases();
-  }, [isDemoMode, activeBusiness, activeTab, refreshKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDemoMode, demoVersion, activeBusiness?.id, activeTab, refreshKey]);
 
   const filteredPurchases = purchases.filter(p => {
     const no = p.receipt_no || p.challan_no || p.invoice_no || '';
@@ -141,10 +170,21 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
               </div>
             )}
 
+            {loadWarnings.length > 0 && !isLoading && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+                {loadWarnings.map((w, i) => <p key={i} className="text-[11px] font-bold text-amber-800">{w}</p>)}
+              </div>
+            )}
             {isLoading ? (
-              <div className="flex justify-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+              <div className="flex flex-col gap-2" aria-label="লোড হচ্ছে">
+                {[0, 1, 2, 3].map(i => <div key={i} className="bg-white rounded-xl p-3 border border-da-cardBorder animate-pulse"><div className="h-3.5 w-1/3 bg-gray-200 rounded" /><div className="h-3 w-1/2 bg-gray-100 rounded mt-2" /></div>)}
+              </div>
             ) : loadError ? (
-              <LoadErrorState onRetry={() => setRefreshKey(k => k + 1)} />
+              <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col items-center gap-2 text-center">
+                <p className="text-sm font-bold text-red-700">ক্রয়ের খাতা লোড করা যায়নি</p>
+                <p className="text-[11px] font-bold text-red-600 break-all">{loadError}</p>
+                <button onClick={() => setRefreshKey(k => k + 1)} className="bg-red-600 text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+              </div>
             ) : filteredPurchases.length === 0 ? (
               <EmptyState icon={<ShoppingBag size={40} />} title="কোনো ক্রয়ের ইতিহাস পাওয়া যায়নি" />
             ) : (

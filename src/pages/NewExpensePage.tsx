@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
 import { toMoney } from '../lib/utils';
+import { demoRecordExpense } from '../lib/demoData';
 import { PageHeader } from '../components/ui';
 
 interface Props {
@@ -41,7 +42,18 @@ export default function NewExpensePage({ onBack }: Props) {
     if (!amount || amountNum <= 0) { showAppToast('সঠিক পরিমাণ লিখুন', 'error'); return; }
 
     if (isDemoMode) {
-      showAppToast('খরচ সেভ হয়েছে!', 'success');
+      // ডেমো store: খরচের খাতা, ক্যাশবক্স, ড্যাশবোর্ড ও রিপোর্টে প্রতিফলিত হয়।
+      // কোন ক্যাশবক্সে যাবে তা বর্তমান UI মোড অনুযায়ী (App-এর appMode)।
+      let isDepotMode = false;
+      try { isDepotMode = localStorage.getItem('appMode') === 'depot'; } catch { /* ignore */ }
+      demoRecordExpense({
+        isDepot: isDepotMode,
+        reason: reason.trim(),
+        amount: amountNum,
+        date,
+        employeeName: employee === '1' ? 'রহিম' : employee === '2' ? 'করিম' : '',
+      });
+      showAppToast('খরচ সেভ হয়েছে! (ডেমো)', 'success');
       onBack();
       return;
     }

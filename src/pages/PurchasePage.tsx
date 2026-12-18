@@ -6,7 +6,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts } from '../lib/db';
-import { demoProducts, demoSuppliers } from '../lib/demoData'; // demoSuppliers ইম্পোর্ট করা হলো
+import { demoProducts, demoSuppliers, demoRecordPurchase } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { toMoney, clampQty } from '../lib/utils';
 
@@ -42,7 +42,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
             unit: 'পিস',
             image_url: p.image_url
           })));
-          setSuppliers(demoSuppliers);
+          setSuppliers(demoSuppliers.map(s2 => ({ id: s2.id, name: s2.name, phone: s2.phone || '', address: s2.address || '' })));
         } else {
           const [prodRes, supRes] = await Promise.all([
             supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds.length ? allBizIds : [bizId]),
@@ -81,13 +81,39 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
 
   const handleFinalizePurchase = async (data: any) => {
     // বাকি থাকলে সাপ্লায়ার তালিকা থেকে বাছাই আবশ্যক — নাহলে বাকি
-    // মালিকহীন হয়ে যায়; পুরো নগদ হলে নাম ছাড়াও চলবে।
-    if (Number(data.dueAmount) > 0 && !data.partyId) {
-      showAppToast('বাকি আছে — সাপ্লায়ার তালিকা থেকে সিলেক্ট করুন।', 'error');
-      throw new Error('supplier not selected for due purchase');
+    // মালিকহীন হয়ে যায়; পুরো নগদ হলে নাম ছাড়াও চলবে। ডেমোতে টাইপ
+    // করা নামে নতুন সাপ্লায়ার তৈরি হয়; এরর বাংলায়।
+    if (Number(data.dueAmount) > 0 && !data.partyId && !(isDemoMode && String(data.partyName || '').trim())) {
+      throw new Error(isDemoMode
+        ? 'বাকি আছে — সাপ্লায়ার তালিকা থেকে সিলেক্ট করুন, অথবা নাম লিখুন (নতুন সাপ্লায়ার তৈরি হবে)।'
+        : 'বাকি আছে — সাপ্লায়ার তালিকা থেকে সিলেক্ট করুন।');
     }
     if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ক্রয় সেভ করা যাবে না।');
-    if (!isDemoMode) {
+    if (isDemoMode) {
+      // ডেমো store: স্টক বাড়ে, বাকি সাপ্লায়ারের হিসাবে, নগদ ক্যাশবক্স থেকে যায়।
+      demoRecordPurchase({
+        isDepot: false,
+        partyId: data.partyId || undefined,
+        partyName: data.partyName || '',
+        partyPhone: data.partyPhone || '',
+        partyAddress: data.partyAddress || '',
+        cart: data.cart,
+        total: toMoney(data.finalTotal),
+        paid: toMoney(data.cashReceived),
+        discount: toMoney(data.discountVal),
+        delivery: toMoney(data.deliveryVal),
+        paymentMethod: data.paymentMethod || 'cash',
+        receiptNo: data.receiptNo || '',
+        challan: data.challan || '',
+        batch: data.batch || '',
+        remarks: data.remarks || '',
+        transportPaidBy: data.transportPaidBy,
+      });
+      showAppToast('ক্রয় সম্পন্ন হয়েছে (ডেমো)!', 'success');
+      onBack();
+      return;
+    }
+    {
       let uploadedReceiptUrl = '';
       
            if (data.receiptImage) {
@@ -132,7 +158,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
       }
     }
     
-    showAppToast(isDemoMode ? 'ক্রয় সম্পন্ন হয়েছে (ডেমো)!' : 'ক্রয় সফলভাবে সম্পন্ন হয়েছে!', 'success');
+    showAppToast('ক্রয় সফলভাবে সম্পন্ন হয়েছে!', 'success');
     onBack();
   };
 
@@ -154,6 +180,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
       parties={suppliers}
       onBack={onBack}
       onFinalize={handleFinalizePurchase}
+      allowTypedPartyCreate
     />
   );
 }

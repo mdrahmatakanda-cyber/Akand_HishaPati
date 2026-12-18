@@ -116,7 +116,7 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
       <PageHeader title="ক্যালকুলেটর" onBack={onBack} />
 
-      <main className="flex-1 flex flex-col p-4 pb-8">
+      <main className="calculator-shell flex-1 flex flex-col p-4 pb-8">
         {/* ডিসপ্লে এরিয়া */}
         <div className="bg-white rounded-2xl shadow-sm border border-da-cardBorder p-4 flex flex-col items-end justify-end h-40 mb-4">
           <div className="text-gray-500 text-sm h-6">{equation}</div>

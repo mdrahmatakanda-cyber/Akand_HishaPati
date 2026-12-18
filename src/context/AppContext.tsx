@@ -1,5 +1,6 @@
 // src/context/AppContext.tsx
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useDemoStoreVersion } from '../lib/demoData';
 
 export type AppLanguage = 'bn' | 'en';
 
@@ -52,6 +53,9 @@ const LABELS: Record<string, { bn: string; en: string }> = {
 
 interface AppContextType {
   isDemoMode: boolean;
+  // ডেমো store-এর version — ডেমোতে কিছু লিখলেই বাড়ে; পেজগুলো effect
+  // dependency-তে রাখলে ক্যাশবক্স/ড্যাশবোর্ড/রিপোর্ট সঙ্গে সঙ্গে বদলায়।
+  demoVersion: number;
   toggleDemoMode: () => void;
   language: AppLanguage;
   setLanguage: (lang: AppLanguage) => void;
@@ -66,6 +70,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const saved = localStorage.getItem('isDemoMode');
     return saved === 'true';
   });
+  const demoVersion = useDemoStoreVersion();
   const [language, setLanguageState] = useState<AppLanguage>(() =>
     localStorage.getItem('appLanguage') === 'en' ? 'en' : 'bn'
   );
@@ -100,7 +105,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AppContext.Provider value={{ isDemoMode, toggleDemoMode, language, setLanguage, t }}>
+    <AppContext.Provider value={{ isDemoMode, demoVersion, toggleDemoMode, language, setLanguage, t }}>
       {children}
     </AppContext.Provider>
   );

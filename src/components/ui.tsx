@@ -2,14 +2,30 @@
 // Modal / ModeBadge। এক থিম (ডিপো থিম) সব পেজে একই রকম রাখার ভিত্তি;
 // ধাপ ৫-এ আরও পেজ এখানে আসবে।
 import type { ReactNode } from 'react';
-import { ArrowLeft, HelpCircle, Store, Warehouse, X } from 'lucide-react';
+import { ArrowLeft, HelpCircle, Layers, Store, Warehouse, X } from 'lucide-react';
 
-export function ModeBadge({ mode }: { mode: 'shop' | 'depot' | 'general' }) {
-  const isDepot = mode === 'depot';
+export type AppMode = 'shop' | 'depot' | 'general';
+
+// App.tsx বর্তমান মোড localStorage 'appMode'-এ রাখে — PageHeader সেখান
+// থেকে পড়লে mode prop না দেওয়া সব সাবপেজেই সঠিক ব্যাজ আসে।
+export function storedAppMode(): AppMode {
+  try {
+    const saved = localStorage.getItem('appMode');
+    if (saved === 'shop' || saved === 'depot' || saved === 'general') return saved;
+  } catch { /* ignore */ }
+  return 'general';
+}
+
+export function ModeBadge({ mode }: { mode: AppMode }) {
+  const style = mode === 'depot'
+    ? 'bg-da-depotAmber text-da-depotNavy'
+    : mode === 'shop'
+      ? 'bg-da-green text-white'
+      : 'bg-white text-da-depotNavy';
   return (
-    <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${isDepot ? 'bg-da-depotAmber text-da-depotNavy' : 'bg-da-green text-white'}`}>
-      {isDepot ? <Warehouse size={12} /> : <Store size={12} />}
-      {isDepot ? 'ডিপো মোড' : 'দোকান মোড'}
+    <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${style}`}>
+      {mode === 'depot' ? <Warehouse size={12} /> : mode === 'shop' ? <Store size={12} /> : <Layers size={12} />}
+      {mode === 'depot' ? 'ডিপো মোড' : mode === 'shop' ? 'দোকান মোড' : 'সাধারণ মোড'}
     </span>
   );
 }
@@ -19,15 +35,16 @@ interface PageHeaderProps {
   subtitle?: string;
   onBack?: () => void;
   onHelp?: () => void;
-  mode?: 'shop' | 'depot' | 'general';
-  tone?: 'shop' | 'depot'; // শুধু হেডারের রঙ, ব্যাজ ছাড়া
+  mode?: AppMode; // না দিলে সংরক্ষিত বর্তমান মোড (storedAppMode)
+  tone?: 'shop' | 'depot'; // পুরনো prop — থিম এখন সব পেজে এক (ডিপো নেভি)
   right?: ReactNode;
   className?: string;
 }
 
-export function PageHeader({ title, subtitle, onBack, onHelp, mode, right, className = '', tone }: PageHeaderProps) {
+export function PageHeader({ title, subtitle, onBack, onHelp, mode, right, className = '' }: PageHeaderProps) {
+  const resolvedMode = mode ?? storedAppMode();
   return (
-    <header className={`${(tone ?? mode) === 'shop' ? 'bg-da-shopNavy' : 'bg-da-depotNavy'} text-white shadow-md shrink-0 z-40 ${className}`}>
+    <header className={`bg-da-depotNavy text-white shadow-md shrink-0 z-40 ${className}`}>
       <div className="px-3 lg:px-6 py-2.5 flex items-center justify-between gap-2 max-w-7xl mx-auto w-full">
         <div className="flex items-center gap-3 min-w-0">
           {onBack && (
@@ -39,7 +56,7 @@ export function PageHeader({ title, subtitle, onBack, onHelp, mode, right, class
             <h1 className="font-bold text-lg leading-tight truncate">{title}</h1>
             {subtitle && <p className="text-[11px] text-white/75 truncate">{subtitle}</p>}
           </div>
-          {mode && <ModeBadge mode={mode} />}
+          <ModeBadge mode={resolvedMode} />
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {right}
@@ -56,7 +73,7 @@ export function PageHeader({ title, subtitle, onBack, onHelp, mode, right, class
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`bg-white rounded-xl border border-da-cardBorder shadow-soft p-3 ${className}`}>{children}</div>
+    <div className={`bg-white rounded-xl border border-da-cardBorder shadow-soft p-3 h-full ${className}`}>{children}</div>
   );
 }
 

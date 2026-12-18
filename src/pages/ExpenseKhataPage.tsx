@@ -4,7 +4,7 @@ import { toBangla, toMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoExpenses } from '../lib/demoData';
+import { demoExpenses, demoRecordExpense } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader } from '../components/ui';
 
@@ -14,7 +14,7 @@ interface Props {
 }
 
 export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
   
   const [expenses, setExpenses] = useState<any[]>([]);
@@ -28,7 +28,9 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        setExpenses(demoExpenses);
+        // ডেমো store-এর খরচ (কপি, তারিখ অনুযায়ী সাজানো) — নতুন
+        // ডেমো খরচ সঙ্গে সঙ্গে ওঠে (demoVersion dep)।
+        setExpenses([...demoExpenses].sort((a: any, b: any) => b.rawDate - a.rawDate));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — খরচ সেভ করা যাবে না।');
         const { data, error } = await supabase
@@ -64,7 +66,7 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
 
   useEffect(() => {
     fetchExpenses();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   const totalExpense = expenses.reduce((acc, curr) => acc + Number(curr.amount), 0);
   const recentExpenses = expenses.slice(0, 3);
@@ -77,18 +79,13 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
       // Step 2 — MONEY: খরচের অঙ্ক পূর্ণ টাকায় গোল করা হয়; ০/ঋণাত্মক চলে না।
       const amountNum = toMoney(newExpenseForm.amount);
       if (amountNum <= 0) { setIsSaving(false); return showAppToast('টাকার পরিমাণ ০-এর বেশি হতে হবে', 'error'); }
-      const formattedDate = new Date(newExpenseForm.date);
-      
       if (isDemoMode) {
-        const newItem = {
-          id: Date.now().toString(),
-          reason: newExpenseForm.reason,
-          amount: amountNum,
-          note: newExpenseForm.note,
-          date: formattedDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-          rawDate: formattedDate.getTime()
-        };
-        setExpenses([newItem, ...expenses].sort((a, b) => b.rawDate - a.rawDate));
+        // store-এ লেখা হয় — ক্যাশবক্স/ড্যাশবোর্ডেও প্রতিফলিত হয়।
+        demoRecordExpense({
+          isDepot: false, reason: newExpenseForm.reason, amount: amountNum,
+          date: newExpenseForm.date, note: newExpenseForm.note,
+        });
+        setExpenses([...demoExpenses].sort((a: any, b: any) => b.rawDate - a.rawDate));
       } else {
         if (!activeBusiness?.id) return;
         const { error } = await supabase.from('expenses').insert([{
@@ -119,9 +116,9 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24">
         
         {/* Summary Card */}
-        <div className="bg-gradient-to-br from-[#FF5252] to-da-red border border-red-300 rounded-2xl p-5 shadow-lg flex flex-col items-center justify-center text-white relative overflow-hidden">
+        <div className="bg-gradient-to-br from-da-depotNavy to-da-depotBlue border border-da-cardBorder rounded-2xl p-5 shadow-lg flex flex-col items-center justify-center text-white relative overflow-hidden">
           <div className="absolute -top-10 -right-10 w-32 h-32 bg-white/10 rounded-full blur-2xl"></div>
-          <span className="text-sm font-bold text-red-100 mb-1">এখন পর্যন্ত সর্বমোট খরচ</span>
+          <span className="text-sm font-bold text-white/75 mb-1">এখন পর্যন্ত সর্বমোট খরচ</span>
           {isLoading ? (
             <Loader2 className="animate-spin text-white mt-1" size={32}/>
           ) : (

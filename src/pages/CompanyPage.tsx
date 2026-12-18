@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
   Users, ShoppingBag, CheckCircle, FileText, X, 
-  Box, AlertTriangle, Printer, Loader2
+  Box, AlertTriangle, Printer, Loader2, Edit3, Trash2
 } from 'lucide-react';
 import { toBangla, toSignedMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
@@ -60,6 +60,10 @@ export default function CompanyPage({ onBack }: Props) {
   // মডাল স্টেট
   const [showCompanyModal, setShowCompanyModal] = useState(false);
   const [showSupplierModal, setShowSupplierModal] = useState(false);
+  const [editingCompany, setEditingCompany] = useState<Company | null>(null);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ type: 'company' | 'supplier'; id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // ফর্ম স্টেট
   const [companyForm, setCompanyForm] = useState({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' });
@@ -106,35 +110,55 @@ export default function CompanyPage({ onBack }: Props) {
   // ==========================================
   // ২. নতুন কোম্পানি সেভ
   // ==========================================
+  const openAddCompany = () => { setEditingCompany(null); setCompanyForm({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' }); setShowCompanyModal(true); };
+  const openEditCompany = (c: Company) => {
+    setEditingCompany(c);
+    setCompanyForm({ name: c.name, commission: String(c.commission ?? ''), maxDiscount: String(c.max_discount ?? 0), contactPerson: c.contact_person || '', phone: c.phone || '', address: c.address || '', notes: c.notes || '' });
+    setShowCompanyModal(true);
+  };
+  const openAddSupplier = () => { setEditingSupplier(null); setSupplierForm({ name: '', phone: '', address: '', previousDue: '0', notes: '' }); setShowSupplierModal(true); };
+  const openEditSupplier = (sup: Supplier) => {
+    setEditingSupplier(sup);
+    setSupplierForm({ name: sup.name, phone: sup.phone || '', address: sup.address || '', previousDue: String(sup.due_balance ?? 0), notes: sup.notes || '' });
+    setShowSupplierModal(true);
+  };
+
   const handleSaveCompany = async () => {
     if (!companyForm.name.trim() || !companyForm.commission) return showAppToast('কোম্পানির নাম এবং কমিশন % আবশ্যক', 'error');
     const commission = Number(companyForm.commission);
     if (!Number.isFinite(commission) || commission < 0 || commission > 100) return showAppToast('কমিশন % ০–১০০-এর মধ্যে দিন', 'error');
     setIsSaving(true);
     try {
+      const payload = {
+        name: companyForm.name.trim(),
+        commission,
+        max_discount: Math.min(100, Math.max(0, Number(companyForm.maxDiscount) || 0)),
+        contact_person: companyForm.contactPerson,
+        phone: companyForm.phone,
+        address: companyForm.address,
+        notes: companyForm.notes
+      };
       if (isDemoMode) {
-        setCompanies(prev => [{
-          id: Date.now().toString(), name: companyForm.name.trim(), commission,
-          max_discount: Number(companyForm.maxDiscount) || 0, contact_person: companyForm.contactPerson,
-          phone: companyForm.phone, address: companyForm.address, notes: companyForm.notes,
-        }, ...prev]);
+        const row: Company = { id: editingCompany ? editingCompany.id : Date.now().toString(), ...payload };
+        setCompanies(prev => editingCompany ? prev.map(c => c.id === editingCompany.id ? row : c) : [row, ...prev]);
+        // এই পেজে আলাদা কোম্পানি-পেমেন্ট UI নেই (পেমেন্ট ডিপো
+        // কোম্পানি পেজে/বাকির খাতায়) — তাই ডেমো সেভ store-এ
+        // write-through করা হয়, যাতে কোম্পানির বাকি/পেমেন্টের
+        // হিসাব সব পেজে একই থাকে। বাকি (due_balance) এডিটে বদলায় না।
+        const storeCompany: any = demoCompaniesList.find((c: any) => String(c.id) === String(row.id));
+        if (storeCompany) Object.assign(storeCompany, row);
+        else demoCompaniesList.unshift({ ...row, due_balance: 0 } as any);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
-        const { error } = await supabase.from('companies').insert([{
-          business_id: activeBusiness.id,
-          name: companyForm.name.trim(),
-          commission,
-          max_discount: Math.min(100, Math.max(0, Number(companyForm.maxDiscount) || 0)),
-          contact_person: companyForm.contactPerson,
-          phone: companyForm.phone,
-          address: companyForm.address,
-          notes: companyForm.notes
-        }]);
+        const { data, error } = editingCompany
+          ? await supabase.from('companies').update(payload).eq('id', editingCompany.id).select('id')
+          : await supabase.from('companies').insert([{ business_id: activeBusiness.id, ...payload }]).select('id');
         if (error) throw error;
+        if (!data || data.length === 0) throw new Error('সেভ হয়নি — রেকর্ড পাওয়া যায়নি বা অনুমতি নেই।');
         await fetchData();
       }
-      showAppToast(isDemoMode ? 'কোম্পানি সেভ হয়েছে (ডেমো)!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!', 'success');
-      setShowCompanyModal(false);
+      showAppToast(editingCompany ? 'কোম্পানি এডিট সেভ হয়েছে!' : (isDemoMode ? 'কোম্পানি সেভ হয়েছে (ডেমো)!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!'), 'success');
+      setShowCompanyModal(false); setEditingCompany(null);
       setCompanyForm({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' });
     } catch (error: any) {
       showAppToast('সেভ করতে সমস্যা হয়েছে: ' + error.message, 'error');
@@ -148,33 +172,79 @@ export default function CompanyPage({ onBack }: Props) {
     if (!supplierForm.name.trim()) return showAppToast('সাপ্লায়ারের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
+      const payload = {
+        name: supplierForm.name.trim(),
+        phone: supplierForm.phone,
+        address: supplierForm.address,
+        due_balance: toSignedMoney(supplierForm.previousDue),
+        notes: supplierForm.notes
+      };
       if (isDemoMode) {
-        setSuppliers(prev => [{
-          id: Date.now().toString(), name: supplierForm.name.trim(), phone: supplierForm.phone,
-          address: supplierForm.address, due_balance: toSignedMoney(supplierForm.previousDue),
-          notes: supplierForm.notes,
-        }, ...prev]);
+        const row: Supplier = { id: editingSupplier ? editingSupplier.id : Date.now().toString(), ...payload };
+        setSuppliers(prev => editingSupplier ? prev.map(x => x.id === editingSupplier.id ? row : x) : [row, ...prev]);
+        // store-এ write-through (উপরের কোম্পানি সেভের মতোই) —
+        // সাপ্লায়ারের বাকি বাকির খাতা/ক্যাশবক্সের হিসাবের সঙ্গে মেলে।
+        const storeSupplier: any = demoSuppliers.find((s: any) => String(s.id) === String(row.id));
+        if (storeSupplier) Object.assign(storeSupplier, row);
+        else demoSuppliers.unshift({ ...row } as any);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
-        const { error } = await supabase.from('suppliers').insert([{
-          business_id: activeBusiness.id,
-          name: supplierForm.name.trim(),
-          phone: supplierForm.phone,
-          address: supplierForm.address,
-          due_balance: toSignedMoney(supplierForm.previousDue),
-          notes: supplierForm.notes
-        }]);
+        const { data, error } = editingSupplier
+          ? await supabase.from('suppliers').update(payload).eq('id', editingSupplier.id).select('id')
+          : await supabase.from('suppliers').insert([{ business_id: activeBusiness.id, ...payload }]).select('id');
         if (error) throw error;
+        if (!data || data.length === 0) throw new Error('সেভ হয়নি — রেকর্ড পাওয়া যায়নি বা অনুমতি নেই।');
         await fetchData();
       }
-      showAppToast(isDemoMode ? 'সাপ্লায়ার সেভ হয়েছে (ডেমো)!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!', 'success');
-      setShowSupplierModal(false);
+      showAppToast(editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : (isDemoMode ? 'সাপ্লায়ার সেভ হয়েছে (ডেমো)!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!'), 'success');
+      setShowSupplierModal(false); setEditingSupplier(null);
       setSupplierForm({ name: '', phone: '', address: '', previousDue: '0', notes: '' });
     } catch (error: any) {
       showAppToast('সেভ করতে সমস্যা হয়েছে: ' + error.message, 'error');
     } finally {
       setIsSaving(false);
     }
+  };
+
+  // মুছা: soft-delete (deleted_at) — তালিকা fetch-এ বাদ পড়ে সঙ্গে
+  // সঙ্গে সরে যায়। কলাম এখনো না থাকলে (SQL চলেনি) স্থায়ী মুছা,
+  // যাতে টেস্ট এন্ট্রি আটকে না থাকে; বার্তায় স্পষ্ট বলা হয়।
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setIsDeleting(true);
+    try {
+      let soft = true;
+      if (isDemoMode) {
+        if (target.type === 'company') {
+          setCompanies(prev => prev.filter(c => c.id !== target.id));
+          const idx = demoCompaniesList.findIndex((c: any) => String(c.id) === String(target.id));
+          if (idx >= 0) demoCompaniesList.splice(idx, 1);
+        } else {
+          setSuppliers(prev => prev.filter(x => x.id !== target.id));
+          const idx = demoSuppliers.findIndex((s: any) => String(s.id) === String(target.id));
+          if (idx >= 0) demoSuppliers.splice(idx, 1);
+        }
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — মোছা যাবে না।');
+        const table = target.type === 'company' ? 'companies' : 'suppliers';
+        const { data, error } = await supabase.from(table).update({ deleted_at: new Date().toISOString() }).eq('id', target.id).select('id');
+        if (!error && (!data || data.length === 0)) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই।');
+        if (error) {
+          if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
+            const { error: delErr } = await supabase.from(table).delete().eq('id', target.id);
+            if (delErr) throw delErr;
+            soft = false;
+          } else throw error;
+        }
+        if (target.type === 'company') setCompanies(prev => prev.filter(c => c.id !== target.id));
+        else setSuppliers(prev => prev.filter(x => x.id !== target.id));
+      }
+      setDeleteTarget(null);
+      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+    } catch (error: any) {
+      showAppToast('মুছতে সমস্যা: ' + error.message, 'error');
+    } finally { setIsDeleting(false); }
   };
 
   // ফিল্টার
@@ -233,7 +303,7 @@ export default function CompanyPage({ onBack }: Props) {
                   </div>
                 </div>
 
-                <button onClick={() => setShowCompanyModal(true)} className="w-fit bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition">
+                <button onClick={openAddCompany} className="w-fit bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition">
                   <Plus size={16}/> নতুন কোম্পানি
                 </button>
 
@@ -246,7 +316,7 @@ export default function CompanyPage({ onBack }: Props) {
                   <div className="border-2 border-dashed border-gray-300 rounded-xl p-8 flex flex-col items-center justify-center text-center mt-4">
                     <Building2 size={40} className="text-gray-300 mb-3" />
                     <h3 className="font-bold text-gray-700 text-base">কোনো কোম্পানি যুক্ত করা হয়নি</h3>
-                    <button onClick={() => setShowCompanyModal(true)} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন কোম্পানি</button>
+                    <button onClick={openAddCompany} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition">নতুন কোম্পানি</button>
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2 mt-2">
@@ -256,6 +326,10 @@ export default function CompanyPage({ onBack }: Props) {
                         <div className="flex gap-4 mt-1 text-xs text-gray-600">
                           <span>কমিশন: {toBangla(c.commission || 0)}%</span>
                           <span>সর্বোচ্চ ডিসকাউন্ট: {toBangla(c.max_discount || 0)}%</span>
+                        </div>
+                        <div className="flex gap-1.5 mt-2">
+                          <button onClick={() => openEditCompany(c)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
+                          <button onClick={() => setDeleteTarget({ type: 'company', id: c.id, name: c.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                         </div>
                       </div>
                     ))}
@@ -278,7 +352,7 @@ export default function CompanyPage({ onBack }: Props) {
                   <button onClick={() => setActiveTab('stock')} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-1 active:scale-95 transition">
                     <Box size={16}/> স্টক দেখুন
                   </button>
-                  <button onClick={() => setShowSupplierModal(true)} className="flex-1 bg-da-depotBlue text-white py-2 rounded-lg font-bold text-sm shadow-md flex items-center justify-center gap-1 active:scale-95 transition">
+                  <button onClick={openAddSupplier} className="flex-1 bg-da-depotBlue text-white py-2 rounded-lg font-bold text-sm shadow-md flex items-center justify-center gap-1 active:scale-95 transition">
                     <Plus size={16}/> সাপ্লায়ার যোগ করুন
                   </button>
                 </div>
@@ -313,14 +387,18 @@ export default function CompanyPage({ onBack }: Props) {
                     <Truck size={40} className="text-gray-300 mb-3" />
                     <h3 className="font-bold text-gray-700 text-base">কোনো সাপ্লায়ার পাওয়া যায়নি</h3>
                     <p className="text-xs text-gray-500 mt-1 mb-4">ক্রয় এবং বাকির হিসাব রাখতে সাপ্লায়ার যুক্ত করুন।</p>
-                    <button onClick={() => setShowSupplierModal(true)} className="bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition flex items-center gap-1"><Plus size={16}/> প্রথম সাপ্লায়ার যোগ করুন</button>
+                    <button onClick={openAddSupplier} className="bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md active:scale-95 transition flex items-center gap-1"><Plus size={16}/> প্রথম সাপ্লায়ার যোগ করুন</button>
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2 mt-1">
                     {filteredSuppliers.map(s => (
                       <div key={s.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
                         <h3 className="font-bold text-sm text-gray-800">{s.name}</h3>
-                        <p className="text-xs text-gray-600 mt-1">{s.phone || 'ফোন নেই'}</p>
+                        <p className="text-xs text-gray-600 mt-1">{s.phone || 'ফোন নেই'}{Number(s.due_balance) > 0 ? ` • বাকি: ৳${toBangla(Number(s.due_balance))}` : Number(s.due_balance) < 0 ? ` • অগ্রিম: ৳${toBangla(Math.abs(Number(s.due_balance)))}` : ''}</p>
+                        <div className="flex gap-1.5 mt-2">
+                          <button onClick={() => openEditSupplier(s)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
+                          <button onClick={() => setDeleteTarget({ type: 'supplier', id: s.id, name: s.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -379,7 +457,7 @@ export default function CompanyPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-da-depotBg w-full h-[85dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-4 flex justify-between items-center text-white shrink-0">
-              <h2 className="font-bold text-base">নতুন কোম্পানি যুক্ত করুন</h2>
+              <h2 className="font-bold text-base">{editingCompany ? 'কোম্পানি এডিট করুন' : 'নতুন কোম্পানি যুক্ত করুন'}</h2>
               <button onClick={() => setShowCompanyModal(false)} className="p-1 bg-white/10 rounded-full hover:bg-white/20"><X size={18}/></button>
             </div>
             
@@ -429,7 +507,7 @@ export default function CompanyPage({ onBack }: Props) {
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-da-depotBg w-full h-[85dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-4 flex justify-between items-center text-white shrink-0">
-              <h2 className="font-bold text-base">সাপ্লায়ার যুক্ত করুন</h2>
+              <h2 className="font-bold text-base">{editingSupplier ? 'সাপ্লায়ার এডিট করুন' : 'সাপ্লায়ার যুক্ত করুন'}</h2>
               <button onClick={() => setShowSupplierModal(false)} className="p-1 bg-white/10 rounded-full hover:bg-white/20"><X size={18}/></button>
             </div>
             
@@ -460,6 +538,27 @@ export default function CompanyPage({ onBack }: Props) {
               <button onClick={() => setShowSupplierModal(false)} className="flex-1 bg-gray-200 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleSaveSupplier} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-2">
                 {isSaving ? <><Loader2 size={18} className="animate-spin"/> সেভ হচ্ছে...</> : 'সাপ্লায়ার তৈরি করুন'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= মডাল: মুছা নিশ্চিতকরণ ================= */}
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl">
+            <div className="p-5 text-center">
+              <div className="w-14 h-14 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-3">
+                <AlertTriangle size={26} className="text-red-600" />
+              </div>
+              <h3 className="font-bold text-base text-gray-800 mb-1">{deleteTarget.type === 'company' ? 'কোম্পানি মুছবেন?' : 'সাপ্লায়ার মুছবেন?'}</h3>
+              <p className="text-xs text-gray-500">"{deleteTarget.name}" তালিকা থেকে সরে যাবে। নিশ্চিত হলে মুছুন চাপুন।</p>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold disabled:opacity-50">বাতিল</button>
+              <button onClick={handleDelete} disabled={isDeleting} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center gap-1.5 disabled:opacity-60">
+                {isDeleting ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} মুছুন
               </button>
             </div>
           </div>

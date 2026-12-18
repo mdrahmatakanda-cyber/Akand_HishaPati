@@ -4,7 +4,7 @@ import TransactionEngine, { fetchEngineData, type EngineProduct, type EnginePart
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoProducts, demoCustomersDetailed, demoDepotDealers } from '../lib/demoData';
+import { demoProducts, demoCustomers, demoDepotDealers, demoRecordSale } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { toMoney, toSignedMoney, clampQty, toBangla, formatMoney } from '../lib/utils';
 
@@ -44,7 +44,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
           // তালিকাই দেখানো হয় (demoDepotDealers)।
           setCustomers(isDepot
             ? demoDepotDealers.map((d: any) => ({ id: d.id, name: d.name, phone: d.phone || '', address: d.area || '' }))
-            : demoCustomersDetailed.map((c: any) => ({
+            : demoCustomers.map((c: any) => ({
               id: c.id,
               name: c.name,
               phone: c.phone || '',
@@ -216,23 +216,48 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
     // ডিপো বিক্রিতে ডিলার তালিকা থেকে বাছাই আবশ্যক — শুধু নাম টাইপ
     // করলে partyId থাকে না, আর তখন বাকি কার হিসাবে যাবে তা জানা যায় না।
     if (isDepot && !data.partyId) {
-      showAppToast('ডিলার সিলেক্ট করুন — নাম টাইপ করলে চলবে না, তালিকা থেকে বাছুন।', 'error');
-      throw new Error('dealer not selected');
+      throw new Error('ডিলার সিলেক্ট করুন — নাম টাইপ করলে চলবে না, তালিকা থেকে বাছুন।');
     }
-    if (!isDepot && Number(data.dueAmount) > 0 && !data.partyId) {
-      showAppToast('বাকি আছে — কাস্টমার তালিকা থেকে সিলেক্ট করুন।', 'error');
-      throw new Error('customer not selected for due sale');
+    // বাকি বিক্রি: রিয়েলে কাস্টমার সিলেক্ট আবশ্যক (আচরণ অপরিবর্তিত);
+    // ডেমোতে টাইপ করা নামে নতুন কাস্টমার তৈরি হয়। এরর বাংলায় —
+    // আগে ইংরেজি "customer not selected for due sale" দেখাত।
+    if (!isDepot && Number(data.dueAmount) > 0 && !data.partyId && !(isDemoMode && String(data.partyName || '').trim())) {
+      throw new Error(isDemoMode
+        ? 'বাকি আছে — কাস্টমার তালিকা থেকে সিলেক্ট করুন, অথবা নাম লিখুন (নতুন কাস্টমার তৈরি হবে)।'
+        : 'বাকি আছে — কাস্টমার তালিকা থেকে সিলেক্ট করুন।');
     }
     if (!isDemoMode && !activeBusiness?.id) {
-      showAppToast('ব্যবসা লোড হয়নি — বিক্রি সেভ করা যাবে না।', 'error');
-      throw new Error('business not loaded');
+      throw new Error('ব্যবসা লোড হয়নি — বিক্রি সেভ করা যাবে না।');
     }
-    if (isDepot && !isDemoMode) {
+    if (isDemoMode) {
+      // ডেমো store-এ সত্যিই লেখা হয়: স্টক কমে, বাকি/অগ্রিম পার্টির
+      // হিসাবে যায়, নগদ ক্যাশবক্সে ওঠে, খাতা/ড্যাশবোর্ড/রিপোর্ট বদলায়।
+      demoRecordSale({
+        isDepot,
+        partyId: data.partyId || undefined,
+        partyName: data.partyName || '',
+        partyPhone: data.partyPhone || '',
+        partyAddress: data.partyAddress || '',
+        cart: data.cart,
+        total: toMoney(data.finalTotal),
+        paid: toMoney(data.cashReceived),
+        discount: toMoney(data.discountVal),
+        delivery: toMoney(data.deliveryVal),
+        paymentMethod: data.paymentMethod || 'cash',
+        receiptNo: data.receiptNo || '',
+        remarks: data.remarks || '',
+        transportPaidBy: data.transportPaidBy,
+      });
+      showAppToast('বিক্রি সফলভাবে সম্পন্ন হয়েছে (ডেমো)!', 'success');
+      onBack();
+      return;
+    }
+    if (isDepot) {
       await handleFinalizeDepotSale(data);
       return;
     }
     let transportExpenseFailed = false;
-    if (!isDemoMode) {
+    {
       // Step 2 — MONEY: RPC-তে যাওয়ার আগে সব অঙ্ক পূর্ণ টাকায় গোল করা হয়।
       const itemsJson = data.cart.map((item: any) => {
         const quantity = clampQty(item.quantity);
@@ -278,7 +303,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
     if (transportExpenseFailed) {
       showAppToast('বিক্রি সেভ হয়েছে, কিন্তু গাড়ি ভাড়ার খরচ সেভ হয়নি — খরচের খাতায় আবার যোগ করুন।', 'error');
     } else {
-      showAppToast(isDemoMode ? 'বিক্রি সফলভাবে সম্পন্ন হয়েছে (ডেমো)!' : 'বিক্রি সফলভাবে সম্পন্ন হয়েছে!', 'success');
+      showAppToast('বিক্রি সফলভাবে সম্পন্ন হয়েছে!', 'success');
     }
     onBack();
   };
@@ -302,6 +327,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
       onBack={onBack}
       onNavigate={onNavigate}
       onFinalize={handleFinalizeSale}
+      allowTypedPartyCreate={!isDepot}
     />
   );
 }

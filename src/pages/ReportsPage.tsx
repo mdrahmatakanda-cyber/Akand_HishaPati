@@ -10,7 +10,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts } from '../lib/db';
-import { demoReportRawData } from '../lib/demoData';
+import { demoShopReportRaw } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader } from '../components/ui';
 
@@ -20,7 +20,7 @@ interface Props {
 }
 
 export default function ReportsPage({ onBack, onNavigate }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
@@ -65,7 +65,8 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       setIsLoading(true);
       try {
         if (isDemoMode) {
-          setRawData(demoReportRawData);
+          // ডেমো store-এর ledger থেকে — রিয়েলের একই হিসাব-সূত্র চলে।
+          setRawData(demoShopReportRaw());
         } else {
           if (!activeBusiness?.id) return;
 
@@ -106,7 +107,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       }
     };
     fetchReportData();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   // ধাপ ৩ (M-15/M-16): তারিখ ফিল্টার সত্যিই কাজ করে — বিক্রি/ক্রয়/খরচ/
   // লাভ/ক্যাশ নির্বাচিত পরিধির; স্টক ও বাকি বর্তমান অবস্থা (পরিধি নয়)।

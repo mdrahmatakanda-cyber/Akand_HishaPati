@@ -10,7 +10,7 @@ import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeW
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoPartners, demoPartnerTransactions, demoBusinessProfit } from '../lib/demoData';
+import { demoPartners, demoPartnerTransactions, demoBusinessProfitNow, demoRecordPartnerTx, demoUpsertPartner, demoDeletePartner } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
 import { PageHeader } from '../components/ui';
@@ -328,7 +328,7 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, 
 }
 
 export default function PartnersPage({ onBack }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses, user } = useAuth();
 
   const [partners, setPartners] = useState<Partner[]>([]);
@@ -371,6 +371,10 @@ export default function PartnersPage({ onBack }: Props) {
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const businessName = activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '');
+  const currentUiMode: 'shop' | 'depot' = (() => {
+    try { return localStorage.getItem('appMode') === 'depot' ? 'depot' : 'shop'; }
+    catch { return (activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop'; }
+  })();
 
   const fetchData = async () => {
     setIsLoading(true);
@@ -394,7 +398,7 @@ export default function PartnersPage({ onBack }: Props) {
           ),
         }));
         setPartners(mappedPartners);
-        setTotalBusinessProfit(demoBusinessProfit);
+        setTotalBusinessProfit(demoBusinessProfitNow());
       } else {
         if (!user || !activeBusiness?.id) return;
 
@@ -450,7 +454,7 @@ export default function PartnersPage({ onBack }: Props) {
     }
   };
 
-  useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id, businesses.length]);
+  useEffect(() => { fetchData(); }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
 
   const totalCapitalAll = useMemo(
     () => partners.reduce((sum, p) => sum + capitalOf(p), 0),
@@ -668,6 +672,15 @@ export default function PartnersPage({ onBack }: Props) {
           transactions: wasEditing && selectedPartner ? selectedPartner.transactions || [] : [],
         };
         savedPartner = base;
+        demoUpsertPartner({
+          id: base.id, name: base.name, phone: base.phone, phone_2: base.phone_2,
+          address: base.address, position: base.position, email: base.email, nid: base.nid,
+          nominee_name: base.nominee_name, nominee_mobile: base.nominee_mobile,
+          nominee_address: base.nominee_address, nominee_nid: base.nominee_nid,
+          nominee_photo_url: base.nominee_photo_url,
+          share_percentage: base.share_percentage, initial_capital: base.initial_capital,
+          image_url: base.image_url, document_url: base.document_url,
+        }, currentUiMode === 'depot');
         snapshotPartners = wasEditing
           ? partners.map(p => p.id === base.id ? base : p)
           : [base, ...partners];
@@ -718,8 +731,16 @@ export default function PartnersPage({ onBack }: Props) {
       const noteText = txForm.note.trim() || (txType === 'investment' ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন');
 
       if (isDemoMode) {
+        const savedTx = demoRecordPartnerTx({
+          partnerId: selectedPartner.id,
+          amount: finalAmount,
+          note: noteText,
+          date: txForm.date,
+          paymentMethod: txForm.payment_method,
+          isDepot: currentUiMode === 'depot',
+        });
         const newTx: Transaction = {
-          id: Date.now().toString(),
+          id: savedTx.id,
           amount: finalAmount,
           date: txForm.date,
           note: noteText,
@@ -780,6 +801,7 @@ export default function PartnersPage({ onBack }: Props) {
     try {
       const now = new Date().toISOString();
       if (isDemoMode) {
+        demoDeletePartner(selectedPartner.id);
         setPartners(prev => prev.filter(p => p.id !== selectedPartner.id));
       } else {
         const { error: txDelErr } = await supabase.from('partner_transactions').update({ deleted_at: now }).eq('partner_id', selectedPartner.id);
@@ -980,7 +1002,7 @@ export default function PartnersPage({ onBack }: Props) {
   return (
     <div className="h-[100dvh] bg-da-bg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
 
-      <PageHeader title="পার্টনার ম্যানেজমেন্ট" onBack={onBack} mode={(activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop'} onHelp={() => showToast('লাভ মূলধনের অনুপাতে হিসাব হয়: মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন)', 'success')} />
+      <PageHeader title="পার্টনার ম্যানেজমেন্ট" onBack={onBack} mode={currentUiMode} onHelp={() => showToast('লাভ মূলধনের অনুপাতে হিসাব হয়: মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন)', 'success')} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
         <div className="flex gap-2 shrink-0">

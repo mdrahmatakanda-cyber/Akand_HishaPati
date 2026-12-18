@@ -7,6 +7,8 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals } from '../../lib/utils';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
+import { ModeBadge } from '../../components/ui';
+import { demoSales, demoDepotDealers } from '../../lib/demoData';
 
 // sales-এ dealer_id কলাম কোডে প্রমাণিত নেই — ডিপো বিক্রির ডিলারের নাম
 // note-এ "ডিলার: নাম | ..." আকারে লেখা হয় (SalePage); খাতায় নামটা
@@ -21,7 +23,7 @@ export function dealerNameFromSaleNote(note: string | null | undefined): string 
 interface Props { onBack: () => void; onNavigate: (screen: string) => void; }
 
 export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
   const [activeTab, setActiveTab] = useState<'new' | 'history'>('history');
   
@@ -42,12 +44,15 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
       setIsLoading(true);
       setLoadError(false);
       if (isDemoMode) {
-        // ডেমো বিক্রি ডিলারের কাছে — পার্টি ডিলার, কাস্টমার নয়।
-        setSales([
-          { id: '1', receipt_no: 'INV-001', total_amount: 5000, paid_amount: 5000, due_amount: 0, sale_date: new Date().toISOString(), created_at: new Date().toISOString(), note: 'ডিলার: ভাই ভাই এগ্রো | রিসিপ্ট INV-001' },
-          { id: '2', receipt_no: 'INV-002', total_amount: 12000, paid_amount: 7000, due_amount: 5000, sale_date: new Date().toISOString(), created_at: new Date().toISOString(), note: 'ডিলার: মোল্লা পোল্ট্রি | রিসিপ্ট INV-002' }
-        ]);
-        setDealerTotals({ due: 5000, advance: 0 });
+        // ডেমো store-এর ডিপো বিক্রি ledger — নতুন ডিলার বিক্রি/বাকি
+        // আদায় সঙ্গে সঙ্গে খাতায় ওঠে (demoVersion dep)। বাকির মোট
+        // আসল মোডের মতোই ডিলার ব্যালেন্স থেকে (M-17)।
+        setSales(demoSales
+          .filter((s: any) => s.is_depot)
+          .slice()
+          .sort((a: any, b: any) => b.rawDate - a.rawDate)
+          .map((s: any) => ({ ...s })));
+        setDealerTotals(dueAdvanceTotals(demoDepotDealers as any[]));
         setIsLoading(false);
         return;
       }
@@ -108,7 +113,7 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
       setIsLoading(false);
     };
     fetchSales();
-  }, [isDemoMode, activeBusiness, activeTab, refreshKey]);
+  }, [isDemoMode, demoVersion, activeBusiness, activeTab, refreshKey]);
 
   const filteredSales = sales.filter(s => {
     const no = s.receipt_no || s.challan_no || s.invoice_no || '';
@@ -142,11 +147,12 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
   return (
     <div className="h-[100dvh] bg-da-depotBg flex flex-col overflow-hidden w-full font-serif">
       <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center gap-3">
-          <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
+        <div className="px-3 lg:px-6 py-2.5 flex items-center gap-3 max-w-7xl mx-auto w-full">
+          <button onClick={onBack} aria-label="ফিরে যান" className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
           <h1 className="font-bold text-lg">বিক্রির খাতা</h1>
+          <ModeBadge mode="depot" />
         </div>
-        <div className="flex px-2 bg-white/5">
+        <div className="flex px-2 bg-white/5 max-w-7xl mx-auto w-full">
           <button onClick={() => setActiveTab('new')} className={`flex-1 py-2.5 text-sm font-bold border-b-2 transition flex justify-center items-center gap-1.5 ${activeTab === 'new' ? 'border-white text-white' : 'border-transparent text-white/60'}`}>
             <PlusCircle size={16}/> নতুন বিক্রি
           </button>

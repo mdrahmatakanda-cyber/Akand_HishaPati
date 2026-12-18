@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useAppContext } from '../context/AppContext';
 import { showAppToast } from './PremiumToast';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, dedupeNamed } from '../lib/db';
@@ -83,13 +84,17 @@ interface TransactionEngineProps {
   // টাকা দেওয়ার প্রশ্ন থাকে না (পুরো টাকাই বাকি হিসাবে যায়); shop
   // purchase ও অন্য mode অপরিবর্তিত।
   depotGoodsReceipt?: boolean;
+  // ডেমোতে টাইপ করা নামে নতুন পার্টি তৈরি হয় কিনা (দোকান বিক্রি/ক্রয়);
+  // ডিপো বিক্রি/ট্রান্সফারে ডিলার সিলেক্টই আবশ্যক, সেখানে ইঙ্গিত নয়।
+  allowTypedPartyCreate?: boolean;
 }
 
 export default function TransactionEngine({ 
   mode, title, partyLabel, products, parties, onBack, onNavigate, onFinalize,
-  initialPartyId, initialCompanyFilter, depotGoodsReceipt
+  initialPartyId, initialCompanyFilter, depotGoodsReceipt, allowTypedPartyCreate
 }: TransactionEngineProps) {
   const { user, activeBusiness } = useAuth();
+  const { isDemoMode } = useAppContext();
 
   const [step, setStep] = useState<number>(1);
   const [cart, setCart] = useState<TransferItem[]>([]);
@@ -236,7 +241,7 @@ export default function TransactionEngine({
       if (de) { showAppToast(de, 'error'); return; }
     }
     if (!depotGoodsReceipt) {
-      const ce = moneyInputError(cashReceived, 'নগদ গ্রহণ');
+      const ce = moneyInputError(cashReceived, mode === 'purchase' ? 'নগদ প্রদান' : 'নগদ গ্রহণ');
       if (ce) { showAppToast(ce, 'error'); return; }
     }
     setIsSaving(true);
@@ -252,6 +257,9 @@ export default function TransactionEngine({
         mode,
         cart: cleanCart,
         partyId,
+        partyName: partyName.trim(),
+        partyPhone: partyPhone.trim(),
+        partyAddress: partyAddress.trim(),
         paymentMethod,
         cashReceived: depotGoodsReceipt ? 0 : toMoney(cashReceived),
         totalWeightKg,
@@ -490,7 +498,7 @@ export default function TransactionEngine({
             {!depotGoodsReceipt && (<>
             <div className="flex flex-col gap-1 mt-1 shrink-0">
                <div className="flex justify-between items-center">
-                 <label className="text-xs font-bold text-da-textDark">অ্যাডভান্স পেয়েছি</label>
+                 <label className="text-xs font-bold text-da-textDark">{mode === 'purchase' ? 'অগ্রিম দিয়েছি' : 'অ্যাডভান্স পেয়েছি'}</label>
                  <div className="flex gap-1.5">
                    <button onClick={() => setCashReceived(finalTotal.toString())} className="text-[11px] font-bold bg-green-100 text-green-700 px-2 py-1 rounded border">পুরো টাকা</button>
                    <button onClick={() => setCashReceived('0')} className="text-[11px] font-bold bg-red-100 text-red-700 px-2 py-1 rounded border">বাকি</button>
@@ -500,8 +508,10 @@ export default function TransactionEngine({
             </div>
 
             <div className="flex items-center justify-between px-1 mb-2 shrink-0">
-               <span className="text-sm font-bold text-gray-800">ফেরত দিবেন: <span className="text-da-textDark">{toBangla(Math.max(0, (parseInt(cashReceived) || 0) - finalTotal))}</span></span>
-               {dueAmount > 0 && <span className="text-red-500 font-bold text-sm">বাকি: ৳{formatMoney(dueAmount)}</span>}
+               {mode === 'purchase'
+                 ? <span className="text-sm font-bold text-gray-800">অগ্রিম জমা হবে: <span className="text-da-textDark">{toBangla(Math.max(0, (parseInt(cashReceived) || 0) - finalTotal))}</span></span>
+                 : <span className="text-sm font-bold text-gray-800">ফেরত দিবেন: <span className="text-da-textDark">{toBangla(Math.max(0, (parseInt(cashReceived) || 0) - finalTotal))}</span></span>}
+               {dueAmount > 0 && <span className="text-red-500 font-bold text-sm">{mode === 'purchase' ? 'বাকি থাকবে' : 'বাকি'}: ৳{formatMoney(dueAmount)}</span>}
             </div>
 
             </>)}
@@ -524,7 +534,12 @@ export default function TransactionEngine({
                 </select>
               )}
 
-              <input type="text" value={partyName} onChange={e => setPartyName(e.target.value)} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
+              <input type="text" value={partyName} onChange={e => { setPartyName(e.target.value); if (isDemoMode && partyId && e.target.value !== parties.find(x => x.id === partyId)?.name) setPartyId(''); }} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
+              {isDemoMode && allowTypedPartyCreate && !depotGoodsReceipt && dueAmount > 0 && !partyId && (mode === 'sale' || mode === 'purchase') && (
+                partyName.trim()
+                  ? <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1.5">বাকি আছে — “{partyName.trim()}” নামে নতুন {partyLabel} তৈরি হয়ে তার হিসাবে বাকি যাবে।</p>
+                  : <p className="text-[11px] font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-2 py-1.5">বাকি আছে — {partyLabel} তালিকা থেকে সিলেক্ট করুন, অথবা নাম লিখুন (নতুন {partyLabel} তৈরি হবে)।</p>
+              )}
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <input type="text" value={partyPhone} onChange={e => setPartyPhone(e.target.value)} placeholder="মোবাইল" className="w-full border rounded-lg p-2 text-sm outline-none" />
                 <input type="text" value={partyAddress} onChange={e => setPartyAddress(e.target.value)} placeholder="ঠিকানা" className="w-full border rounded-lg p-2 text-sm outline-none" />

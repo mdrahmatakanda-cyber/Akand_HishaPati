@@ -1,15 +1,17 @@
 import { useState, useMemo, useEffect } from 'react';
 import { 
   FileText, Search, 
-  ChevronLeft, ChevronRight, Tag, X, Check, Loader2, ReceiptText
+  ChevronLeft, ChevronRight, Tag, X, Check , ReceiptText
 } from 'lucide-react';
 import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
+import { Pagination, EmptyState, usePagination } from '../components/ListHelpers';
+import { queryWithFallbacks } from '../lib/db';
 import { PageHeader } from '../components/ui';
+import { demoPurchases } from '../lib/demoData';
 
 interface PurchaseKhataProps {
   onBack: () => void;
@@ -17,7 +19,7 @@ interface PurchaseKhataProps {
 }
 
 export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataProps) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
 
   const [activeFilter, setActiveFilter] = useState('month');
@@ -31,32 +33,71 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
   const [allCategories, setAllCategories] = useState<string[]>([]);
   const [allCompanies, setAllCompanies] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
   const fetchData = async () => {
     setIsLoading(true);
-    setLoadError(false);
+    setLoadError(null);
+    setLoadWarning(null);
     try {
         if (isDemoMode) {
-          setAllCategories(['মাছের খাদ্য', 'ঔষধ ও ভিটামিন', 'যন্ত্রপাতি']);
-          setAllCompanies(['ভাই ভাই এগ্রো', 'মোল্লা পোল্ট্রি', 'নিউজা']);
-          setPurchases([
-            { id: '1', receiptNo: 'JTMPBC953J7J20P', amount: 1900, itemNames: 'গ্রোয়ার ফিড', category: 'মাছের খাদ্য', company: 'নিউজা', paymentType: 'নগদ ক্যাশ (হাতে টাকা)', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now(), time: '10:56' },
-            { id: '2', receiptNo: 'A64X178X00YJAXZ', amount: 4000, itemNames: 'অক্সিজেন পাম্প', category: 'যন্ত্রপাতি', company: 'মোল্লা পোল্ট্রি', paymentType: 'নগদ ক্যাশ (হাতে টাকা)', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now(), time: '10:55' },
-            { id: '3', receiptNo: 'X0C2J8CJXMBGS17', amount: 280, itemNames: 'ক্যালসিয়াম পাউডার', category: 'ঔষধ ও ভিটামিন', company: 'ভাই ভাই এগ্রো', paymentType: 'বাকি', date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: Date.now(), time: '10:23' },
-          ]);
+          // ডেমো store-এর ক্রয় ledger (দোকানেরগুলো) — নতুন ডেমো
+          // ক্রয়/বাকি পরিশোধ সঙ্গে সঙ্গে খাতায় ওঠে (demoVersion dep)।
+          // company ফিল্ডে আসল মোডের মতোই সাপ্লায়ারের নাম।
+          const mapped = demoPurchases
+            .filter((p: any) => !p.is_depot)
+            .slice()
+            .sort((a: any, b: any) => b.rawDate - a.rawDate)
+            .map((p: any) => ({
+              id: p.id,
+              receiptNo: p.challan_no || p.receipt_no || String(p.id).substring(0, 8).toUpperCase(),
+              amount: Number(p.total_amount) || 0,
+              itemNames: p.itemNames || 'পণ্য নেই',
+              category: p.category || 'সাধারণ',
+              company: p.party_name || 'অজানা সাপ্লায়ার',
+              paymentType: Number(p.due_amount || 0) > 0
+                ? (Number(p.paid_amount || 0) > 0 ? 'আংশিক বাকি' : 'বাকি')
+                : paymentMethodLabel(p.payment_method),
+              date: p.date, rawDate: p.rawDate, time: p.time,
+            }));
+          setPurchases(mapped);
+          setAllCategories(Array.from(new Set(mapped.map(m => m.category).filter(c => c !== 'সাধারণ'))) as string[]);
+          setAllCompanies(Array.from(new Set(mapped.map(m => m.company).filter(c => c !== 'অজানা সাপ্লায়ার'))) as string[]);
         } else {
           if (!activeBusiness?.id) return;
 
-          const { data, error } = await supabase
-            .from('purchases')
-            .select('id, challan_no, total_amount, payment_method, purchase_date, suppliers(name), purchase_items(products(name, categories(name)))')
-            .eq('business_id', activeBusiness.id)
-            .or('is_depot.is.null,is_depot.eq.false')
-            .is('deleted_at', null)
-            .order('purchase_date', { ascending: false });
-
-          if (error) throw error;
+          // join/কলাম (purchase_items সম্পর্ক, is_depot, deleted_at) না
+          // থাকলে সরল query-তে নেমে আসে — খাতা পুরোপুরি বন্ধ নয়।
+          // সব রূপ ব্যর্থ হলে আসল এরর বার্তা দেখায়।
+          const bizId = activeBusiness.id;
+          const { data, usedFallback } = await queryWithFallbacks<any[]>([
+            () => supabase.from('purchases')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, suppliers(name), purchase_items(products(name, categories(name)))')
+              .eq('business_id', bizId)
+              .or('is_depot.is.null,is_depot.eq.false')
+              .is('deleted_at', null)
+              .order('purchase_date', { ascending: false }),
+            () => supabase.from('purchases')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id')
+              .eq('business_id', bizId)
+              .or('is_depot.is.null,is_depot.eq.false')
+              .order('purchase_date', { ascending: false }),
+            () => supabase.from('purchases')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id')
+              .eq('business_id', bizId)
+              .order('purchase_date', { ascending: false }),
+          ]);
+          if (usedFallback) {
+            setLoadWarning('পণ্যের বিবরণসহ পুরো তথ্য আনা যায়নি — সরল তালিকা দেখানো হচ্ছে।');
+            // সাপ্লায়ারের নাম আলাদা query-তে (join ছাড়া)।
+            const supplierIds = [...new Set((data || []).map((x: any) => x.supplier_id).filter(Boolean))];
+            if (supplierIds.length) {
+              const { data: supRows } = await supabase.from('suppliers').select('id, name').in('id', supplierIds);
+              const nameById = new Map((supRows || []).map((x: any) => [x.id, x.name]));
+              (data || []).forEach((x: any) => { x.suppliers = x.supplier_id ? { name: nameById.get(x.supplier_id) } : null; });
+            }
+          }
 
           if (data) {
             const mapped = data.map((p: any) => {
@@ -81,9 +122,9 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
             setAllCompanies(comps as string[]);
           }
         }
-      } catch (error) {
+      } catch (error: any) {
         console.error(error);
-        setLoadError(true);
+        setLoadError(error?.message || String(error));
       } finally {
         setIsLoading(false);
       }
@@ -91,7 +132,7 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   const filteredData = useMemo(() => {
     return purchases.filter(item => {
@@ -133,7 +174,7 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
           </div>
           <div className="text-center mt-2">
             <p className="text-sm font-bold text-blue-100">মোট কেনা</p>
-            <p className="text-2xl font-black mt-1">{formatMoney(totalPurchase)} ৳</p>
+            <p className="text-2xl font-black mt-1">{isLoading ? '...' : `${formatMoney(totalPurchase)} ৳`}</p>
           </div>
         </div>
 
@@ -163,11 +204,22 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
           </button>
         </div>
 
+        {loadWarning && !isLoading && (
+          <div className="mx-2 mt-2 bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+            <p className="text-[11px] font-bold text-amber-800">{loadWarning}</p>
+          </div>
+        )}
         <div className="p-2 flex flex-col gap-2 mt-1">
           {isLoading ? (
-            <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+            <div className="flex flex-col gap-2" aria-label="লোড হচ্ছে">
+              {[0, 1, 2, 3].map(i => <div key={i} className="bg-gray-100 rounded-xl p-3 border border-gray-200 animate-pulse"><div className="h-3.5 w-1/3 bg-gray-300 rounded" /><div className="h-3 w-1/2 bg-gray-200 rounded mt-2" /></div>)}
+            </div>
           ) : loadError ? (
-            <LoadErrorState onRetry={fetchData} />
+            <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col items-center gap-2 text-center">
+              <p className="text-sm font-bold text-red-700">কেনার খাতা লোড করা যায়নি</p>
+              <p className="text-[11px] font-bold text-red-600 break-all">{loadError}</p>
+              <button onClick={fetchData} className="bg-red-600 text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+            </div>
           ) : filteredData.length > 0 ? (
             <>
               {pagedData.map((item) => (

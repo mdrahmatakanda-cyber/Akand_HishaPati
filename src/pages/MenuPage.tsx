@@ -38,6 +38,7 @@ export default function MenuPage({
   const [isRateModalOpen, setIsRateModalOpen] = useState(false);
   const [rating, setRating] = useState(() => Number(localStorage.getItem('appRating') || 0));
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
+  const [shareFallbackUrl, setShareFallbackUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   
   const [confirmModal, setConfirmModal] = useState<{ show: boolean, title: string, message: string, action: () => void }>({ show: false, title: '', message: '', action: () => {} });
@@ -93,12 +94,12 @@ export default function MenuPage({
 
   // 🔄 মোড চেঞ্জ লজিক
   const handleModeChange = async (mode: BusinessMode) => {
+    if (mode === 'shop' && !currentShop) { showToast('কোনো দোকান নেই — আগে দোকান যোগ করুন।', 'error'); return; }
+    if (mode === 'depot' && !currentDepot) { showToast('কোনো ডিপো নেই — আগে ডিপো যোগ করুন।', 'error'); return; }
     setCurrentMode(mode);
-    if (mode === 'shop') {
-      if (currentShop) { await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
-    } else if (mode === 'depot') {
-      if (currentDepot) { await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
-    }
+    if (mode === 'shop' && currentShop) { await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
+    else if (mode === 'depot' && currentDepot) { await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
+    else if (mode === 'general') showToast('সাধারণ মোড সচল!');
   };
 
   // 📸 ইমেজ আপলোড হেল্পার
@@ -234,7 +235,9 @@ export default function MenuPage({
   };
 
   const saveCustomization = () => {
-    setModeConfig(tempConfig); // App.tsx localStorage-এ স্থায়ী করে (M-3)
+    // ডিপো বিভাগে মার্কেট/কোম্পানি — সব মোডেই দরকার, লুকানো যাবে না
+    // (App.tsx লোডের সময়ও এটা নিশ্চিত করে)।
+    setModeConfig({ ...tempConfig, depot: { shop: true, depot: true, general: true } });
     setIsCustomizeModalOpen(false);
     showToast('মোড সেটিংস সেভ হয়েছে — রিলোডেও থাকবে!');
   };
@@ -243,16 +246,22 @@ export default function MenuPage({
   const handleShareApp = async () => {
     const url = window.location.origin + window.location.pathname;
     const text = 'আকন্দ হিসাবপাতি — দোকান ও ডিপোর হিসাব এক জায়গায়';
-    try {
-      if (navigator.share) {
+    if (navigator.share) {
+      try {
         await navigator.share({ title: 'আকন্দ হিসাবপাতি', text, url });
         return;
+      } catch (error: any) {
+        if (error?.name === 'AbortError') return; // ইউজার নিজে বাতিল করেছেন
+        // শেয়ার ব্যর্থ — নিচে ক্লিপবোর্ড/ম্যানুয়াল কপির পথে যাও
       }
+    }
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(url);
       showToast('শেয়ার লিংক কপি হয়েছে!');
-    } catch (error: any) {
-      if (error?.name === 'AbortError') return;
-      showToast('লিংক কপি করা যায়নি — লিংকটি হলো: ' + url, 'error');
+    } catch {
+      // কপিও ব্যর্থ — লিংক দেখিয়ে ম্যানুয়াল কপির সুযোগ দাও
+      setShareFallbackUrl(url);
     }
   };
 
@@ -297,7 +306,7 @@ export default function MenuPage({
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
 
-      <PageHeader title="মেনু ও সেটিংস" onBack={onBack} mode={currentMode === 'depot' ? 'depot' : 'shop'} />
+      <PageHeader title="মেনু ও সেটিংস" onBack={onBack} mode={currentMode} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2 pb-8 scrollbar-hide">
         
@@ -327,18 +336,19 @@ export default function MenuPage({
 
           {/* মোড অনুযায়ী অ্যাক্টিভ কার্ড */}
           <div className="flex flex-col gap-2 mt-1">
-            {currentMode === 'general' && (
-              <>
-                {currentShop && <ActiveCard business={currentShop} onManage={() => setIsShopModalOpen(true)} />}
-                {currentDepot && <ActiveCard business={currentDepot} onManage={() => setIsShopModalOpen(true)} />}
-              </>
-            )}
-            {currentMode === 'shop' && currentShop && (
-              <ActiveCard business={currentShop} onManage={() => setIsShopModalOpen(true)} />
-            )}
-            {currentMode === 'depot' && currentDepot && (
-              <ActiveCard business={currentDepot} onManage={() => setIsShopModalOpen(true)} />
-            )}
+            {(currentMode === 'general'
+              ? [currentShop, currentDepot]
+              : currentMode === 'shop'
+                ? [currentShop || currentDepot]
+                : [currentDepot || currentShop]
+            ).filter(Boolean).map((biz: any) => (
+              <ActiveCard
+                key={biz.id}
+                business={biz}
+                isActive={activeBusiness?.id === biz.id && (currentMode === 'general' || currentMode === biz.type)}
+                onManage={() => setIsShopModalOpen(true)}
+              />
+            ))}
             {!currentShop && !currentDepot && (
               <div className="text-center p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-500 font-bold">
                 কোনো দোকান বা ডিপো নেই! ম্যানেজ করে যোগ করুন।
@@ -461,8 +471,8 @@ export default function MenuPage({
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {businesses.map((biz) => (
-                <div key={biz.id} className={`bg-white border rounded-xl p-3 shadow-sm flex items-center justify-between transition ${activeBusiness?.id === biz.id ? 'border-2 border-da-depotBlue' : 'border-gray-200'}`}>
+              {businesses.map((biz) => { const bizActive = activeBusiness?.id === biz.id && (currentMode === 'general' || currentMode === biz.type); return (
+                <div key={biz.id} className={`bg-white border rounded-xl p-3 shadow-sm flex items-center justify-between transition ${bizActive ? 'border-2 border-da-depotBlue' : 'border-gray-200'}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 bg-gray-100 rounded-xl flex items-center justify-center shrink-0 overflow-hidden border">
                       {biz.logo_url ? <img src={biz.logo_url} className="w-full h-full object-cover" /> : <Store size={20} className="text-gray-400" />}
@@ -470,13 +480,13 @@ export default function MenuPage({
                     <div className="min-w-0">
                       <h3 className="font-bold text-sm text-gray-800 truncate">{cleanBusinessName(biz.name)}</h3>
                       <p className="text-[11px] text-gray-500 mt-0.5 font-bold">{biz.type === 'shop' ? 'রিটেইল দোকান' : biz.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'সাধারণ'}</p>
-                      {activeBusiness?.id === biz.id && <span className="text-[11px] text-green-600 font-bold bg-green-50 px-1.5 py-0.5 rounded mt-1 inline-block">✓ অ্যাক্টিভ</span>}
+                      {bizActive && <span className="text-[11px] text-green-600 font-bold bg-green-50 px-1.5 py-0.5 rounded mt-1 inline-block">✓ অ্যাক্টিভ</span>}
                     </div>
                   </div>
                   
                   <div className="flex flex-col gap-1.5 shrink-0 items-end">
-                    {activeBusiness?.id !== biz.id && (
-                      <button onClick={() => { switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-blue-50 text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
+                    {!bizActive && (
+                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-blue-50 text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
                     )}
                     {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
@@ -486,7 +496,7 @@ export default function MenuPage({
                     )}
                   </div>
                 </div>
-              ))}
+              ); })}
 
               {businesses.length === 0 && (
                 <div className="text-center text-gray-400 text-sm mt-10">আপনার কোনো দোকান নেই। নতুন দোকান যুক্ত করুন।</div>
@@ -607,6 +617,32 @@ export default function MenuPage({
         </Modal>
       )}
 
+      {/* শেয়ার/কপি ব্যর্থ হলে ম্যানুয়াল কপির লিংক */}
+      {shareFallbackUrl && (
+        <Modal title="অ্যাপের লিংক কপি করুন" onClose={() => setShareFallbackUrl('')}>
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-da-textMuted">স্বয়ংক্রিয়ভাবে কপি করা যায়নি। নিচের লিংকটি চেপে ধরে সিলেক্ট করে কপি করুন:</p>
+            <input
+              readOnly
+              autoFocus
+              value={shareFallbackUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              onClick={(e) => e.currentTarget.select()}
+              className="w-full border border-da-cardBorder rounded-lg p-2.5 text-sm bg-da-depotBg outline-none"
+            />
+            <button
+              onClick={async () => {
+                try { await navigator.clipboard.writeText(shareFallbackUrl); showToast('শেয়ার লিংক কপি হয়েছে!'); setShareFallbackUrl(''); }
+                catch { showToast('কপি করা যায়নি — লিংকটি সিলেক্ট করে ম্যানুয়ালি কপি করুন।', 'error'); }
+              }}
+              className="w-full bg-da-depotNavy text-white py-3 rounded-xl font-bold active:scale-95 transition"
+            >
+              আবার কপি করার চেষ্টা করুন
+            </button>
+          </div>
+        </Modal>
+      )}
+
       {/* রেট — ভুয়া স্টোর লিংক নয়: তারা দিয়ে মতামত, চাইলে WhatsApp-এ পাঠানো */}
       {isRateModalOpen && (
         <Modal title="এই অ্যাপ রেট করুন" onClose={() => setIsRateModalOpen(false)}>
@@ -655,7 +691,7 @@ export default function MenuPage({
 }
 
 // 🌟 অ্যাক্টিভ কার্ড কম্পোনেন্ট
-function ActiveCard({ business, onManage }: { business: any, onManage: () => void }) {
+function ActiveCard({ business, isActive, onManage }: { business: any, isActive?: boolean, onManage: () => void }) {
   return (
     <div className="w-full relative overflow-hidden rounded-2xl bg-gradient-to-br from-da-depotBlue to-da-depotNavy p-3.5 shadow-lg text-white">
       <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl -mr-10 -mt-10"></div>
@@ -668,7 +704,9 @@ function ActiveCard({ business, onManage }: { business: any, onManage: () => voi
           </div>
           <div className="min-w-0">
             <p className="text-[11px] font-bold text-blue-100 uppercase tracking-wider">
-              {business.type === 'shop' ? 'অ্যাক্টিভ দোকান' : business.type === 'depot' ? 'অ্যাক্টিভ ডিপো' : 'অ্যাক্টিভ ব্যবসা'}
+              {isActive
+                ? (business.type === 'shop' ? '✓ অ্যাক্টিভ দোকান' : business.type === 'depot' ? '✓ অ্যাক্টিভ ডিপো' : '✓ অ্যাক্টিভ ব্যবসা')
+                : (business.type === 'shop' ? 'দোকান' : business.type === 'depot' ? 'ডিপো' : 'ব্যবসা')}
             </p>
             <h2 className="text-base font-black truncate">{cleanBusinessName(business.name)}</h2>
             <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded-md font-bold inline-block mt-0.5">

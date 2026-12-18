@@ -7,7 +7,7 @@ import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatM
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoShopCashbox, demoDepotCashbox } from '../lib/demoData';
+import { demoCashboxRows, demoRecordCash, demoDeleteCash } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import TransactionDetailsPage from './TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from './ReceiptModal';
@@ -21,7 +21,7 @@ interface Props {
 interface CashTx {
   id: string;
   rawId?: string;
-  source: 'manual' | 'sale' | 'purchase' | 'expense' | 'dealer' | 'company';
+  source: 'manual' | 'sale' | 'purchase' | 'expense' | 'dealer' | 'company' | 'partner' | 'due';
   type: string;
   title: string;
   amount: number;
@@ -32,7 +32,7 @@ interface CashTx {
 }
 
 export default function CashboxPage({ onBack, isDepot = false }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
 
   const [transactions, setTransactions] = useState<CashTx[]>([]);
@@ -60,7 +60,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        setTransactions((isDepot ? demoDepotCashbox : demoShopCashbox) as CashTx[]);
+        // ডেমো store-এর ক্যাশ লেজার — সব ফ্লোর নগদ এখানেই ওঠে।
+        setTransactions(demoCashboxRows(isDepot) as CashTx[]);
         return;
       }
       if (!activeBusiness?.id) {
@@ -190,7 +191,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
   useEffect(() => {
     fetchCashboxData();
-  }, [isDemoMode, activeBusiness?.id, isDepot]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, isDepot]);
 
   const filteredList = useMemo(() => {
     return transactions.filter(tx => {
@@ -224,18 +225,12 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
     try {
       if (isDemoMode) {
-        const newTx: CashTx = {
-          id: Date.now().toString(),
-          source: 'manual',
-          type: isIncome ? 'ক্যাশ ইন' : 'ক্যাশ আউট',
+        demoRecordCash({
+          isDepot, isIncome, amount: amt,
           title: note || (isIncome ? 'নগদ জমা' : 'নগদ উত্তোলন / খরচ'),
-          amount: amt,
-          isIncome,
-          rawDate: Date.now(),
-          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-          note
-        };
-        setTransactions(prev => [newTx, ...prev]);
+          note,
+        });
+        setTransactions(demoCashboxRows(isDepot) as CashTx[]);
       } else if (!activeBusiness?.id) {
         throw new Error('ব্যবসা লোড হয়নি — ক্যাশ এন্ট্রি সেভ করা যাবে না।');
       } else {
@@ -266,7 +261,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
   const handleDeleteManual = async (id: string) => {
     try {
-      if (!isDemoMode) {
+      if (isDemoMode) {
+        demoDeleteCash(isDepot, id);
+      } else {
         const { error } = await supabase.from('cashbox_transactions').update({ deleted_at: new Date().toISOString() }).eq('id', id);
         if (error) throw error;
       }
@@ -279,7 +276,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
   };
 
   const handleTxClick = (tx: CashTx) => {
-    if (tx.source === 'sale') {
+    if (isDemoMode && (tx.source === 'sale' || tx.source === 'purchase')) {
+      setSelectedManualTx(tx);
+    } else if (tx.source === 'sale') {
       setSelectedTx({ id: tx.rawId || tx.id.replace('sale_', ''), type: 'sale' });
     } else if (tx.source === 'purchase') {
       setSelectedTx({ id: tx.rawId || tx.id.replace('pur_', ''), type: 'purchase' });

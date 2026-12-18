@@ -10,11 +10,11 @@ import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, ha
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { fetchProductListData, fetchBusinessRows } from '../../lib/db';
+import { fetchProductListData, queryWithFallbacks } from '../../lib/db';
 import { demoProducts, demoDepotStockHistory } from '../../lib/demoData';
 import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
 import { showAppToast } from '../../components/PremiumToast';
-import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
+import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
 
 interface Props {
   onBack: () => void;
@@ -37,7 +37,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const [categories, setCategories] = useState<any[]>([]);
   const [companies, setCompanies] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [historyWarning, setHistoryWarning] = useState<string | null>(null);
   
   const [isSaving, setIsSaving] = useState(false);
 
@@ -57,16 +58,17 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
   const fetchData = async () => {
     setIsLoading(true);
-    setLoadError(false);
+    setLoadError(null);
+    setHistoryWarning(null);
     try {
       if (isDemoMode) {
         setProducts(demoProducts.map(p => ({
-          ...p, 
-          category: p.category, 
-          company: p.company, 
+          ...p,
+          category: p.category,
+          company: p.company,
           depot_stock_quantity: p.stock,
-          purchase_price: p.purchasePrice, 
-          sale_price: p.salePrice, 
+          purchase_price: p.purchasePrice,
+          sale_price: p.salePrice,
           image_url: p.image_url || '',
           unit: 'বস্তা',
           wholesale_price: p.salePrice - 50,
@@ -80,44 +82,57 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         setHistoryData(demoDepotStockHistory || []);
         setCategories(Array.from(new Set(demoProducts.map(p => p.category))).map(c => ({ id: c, name: c })));
         setCompanies(Array.from(new Set(demoProducts.map(p => p.company))).map(c => ({ id: c, name: c })));
-      } else {
-        if (!activeBusiness?.id) return;
-        
-        // ধাপ ৫: db.ts helper — শূন্য-স্টকের পণ্যও আসে (ফিল্টার নেই),
-        // ডুপ্লিকেট একবার, category/company id canonical-এ মেলানো।
-        const { categories: cats, companies: comps, products: prods } =
-          await fetchProductListData(allBizIds, false, activeBusiness.id);
-        setCategories(cats);
-        setCompanies(comps);
-        setProducts(prods.map((p: any) => ({
-          ...p,
-          category: cats.find((c: any) => c.id === p.category_id)?.name || p.categories?.name || 'আনক্যাটাগরি',
-          company: comps.find((c: any) => c.id === p.company_id)?.name || p.companies?.name || 'আননোন',
-          depot_stock_quantity: Number(p.depot_stock_quantity),
-          purchase_price: Number(p.purchase_price),
-          sale_price: Number(p.sale_price),
-          image_url: p.image_url || ''
-        })));
+        setIsLoading(false);
+        return;
+      }
+      if (!activeBusiness?.id) { setIsLoading(false); return; }
+      const bizId = activeBusiness.id;
 
-        const bizId = activeBusiness.id;
-        const [purRows, saleRows, trnRes, supRes, custRes, bizRes] = await Promise.all([
-          fetchBusinessRows<any>('purchases', bizId, { excludeDeleted: true, orderBy: 'created_at', limit: 50, eq: { is_depot: true } }),
-          fetchBusinessRows<any>('sales', bizId, { excludeDeleted: true, orderBy: 'created_at', limit: 50, eq: { is_depot: true } }),
-          // এই ডিপো থেকে পাঠানো ট্রান্সফারও (from_depot_id) ইতিহাসে আসবে।
-          supabase.from('depot_transfers').select('*').or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`).order('created_at', { ascending: false }).limit(50),
+      // স্টক তালিকা আর ইতিহাস সমান্তরাল — আগে ইতিহাসের query ব্যর্থ
+      // হলে (বা ধীর হলে) তালিকা আটকে থাকত/এরর দেখাত, অথচ মোট আসত।
+      // এখন তালিকা এলেই দেখায়; ইতিহাস ব্যর্থ হলে শুধু সতর্কবার্তা।
+      const historyPromise = (async () => {
+        const [purPart, salePart, trnPart, supRes, custRes, bizRes] = await Promise.all([
+          queryWithFallbacks<any[]>([
+            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, created_at, note')
+              .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
+              .order('created_at', { ascending: false }).limit(50),
+            () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, created_at, note')
+              .eq('business_id', bizId).order('created_at', { ascending: false }).limit(50),
+          ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
+          queryWithFallbacks<any[]>([
+            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, created_at, note')
+              .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
+              .order('created_at', { ascending: false }).limit(50),
+            () => supabase.from('sales').select('id, customer_id, total_amount, receipt_no, created_at, note')
+              .eq('business_id', bizId).order('created_at', { ascending: false }).limit(50),
+          ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
+          // to_depot_id কলাম না থাকলে সরল রূপ (আগে এরর নীরবে গিলে ফেলা হতো)।
+          queryWithFallbacks<any[]>([
+            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, to_depot_id, total_amount, created_at')
+              .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`)
+              .order('created_at', { ascending: false }).limit(50),
+            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, total_amount, created_at')
+              .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`)
+              .order('created_at', { ascending: false }).limit(50),
+          ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
           supabase.from('suppliers').select('id, name').eq('business_id', bizId),
           supabase.from('customers').select('id, name').eq('business_id', bizId),
-          supabase.from('businesses').select('id, name')
+          supabase.from('businesses').select('id, name').in('id', allBizIds.length ? allBizIds : [bizId]),
         ]);
 
+        const failed = [purPart, salePart, trnPart].filter((x: any) => x.error) as any[];
+        if (failed.length) {
+          setHistoryWarning('স্টক ইতিহাসের কিছু অংশ লোড হয়নি: ' + failed.map(x => x.error?.message || x.error).join(' | '));
+        }
         const supMap = new Map((supRes.data || []).map((x: any) => [x.id, x.name]));
         const custMap = new Map((custRes.data || []).map((x: any) => [x.id, x.name]));
         const bizMap = new Map((bizRes.data || []).map((x: any) => [x.id, x.name]));
 
         const combined = [
-          ...purRows.map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.created_at, reference_no: d.challan_no || 'PUR' })),
-          ...saleRows.map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.created_at, reference_no: d.receipt_no || 'INV' })),
-          ...(trnRes.data || []).map((d: any) => {
+          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.created_at, reference_no: d.challan_no || 'PUR' })),
+          ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.created_at, reference_no: d.receipt_no || 'INV' })),
+          ...((trnPart as any).value || []).map((d: any) => {
             const isOut = d.from_depot_id === bizId;
             const otherId = isOut ? (d.destination_depot_id || d.to_depot_id) : d.from_depot_id;
             return { ...d, type: isOut ? 'transfer_out' : 'transfer_in', party_name: bizMap.get(otherId) || 'ডিপো', amount: d.total_amount || 0, date: d.created_at, reference_no: String(d.id).substring(0, 8) };
@@ -125,11 +140,31 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
         setHistoryData(combined);
-      }
-    } catch (error) {
+      })().catch((error: any) => {
+        setHistoryWarning('স্টক ইতিহাস লোড হয়নি: ' + (error?.message || error));
+      });
+
+      // ধাপ ৫: db.ts helper — শূন্য-স্টকের পণ্যও আসে (ফিল্টার নেই),
+      // ডুপ্লিকেট একবার, category/company id canonical-এ মেলানো।
+      const { categories: cats, companies: comps, products: prods } =
+        await fetchProductListData(allBizIds, false, bizId);
+      setCategories(cats);
+      setCompanies(comps);
+      setProducts(prods.map((p: any) => ({
+        ...p,
+        category: cats.find((c: any) => c.id === p.category_id)?.name || p.categories?.name || 'আনক্যাটাগরি',
+        company: comps.find((c: any) => c.id === p.company_id)?.name || p.companies?.name || 'আননোন',
+        depot_stock_quantity: Number(p.depot_stock_quantity) || 0,
+        purchase_price: Number(p.purchase_price) || 0,
+        sale_price: Number(p.sale_price) || 0,
+        image_url: p.image_url || ''
+      })));
+      // তালিকা তৈরি — ইতিহাসের জন্য অপেক্ষা নয়।
+      setIsLoading(false);
+      void historyPromise;
+    } catch (error: any) {
       console.error("Stock fetch error:", error);
-      setLoadError(true);
-    } finally {
+      setLoadError(error?.message || String(error));
       setIsLoading(false);
     }
   };
@@ -595,7 +630,11 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           {isLoading ? (
             <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
           ) : loadError ? (
-            <LoadErrorState onRetry={fetchData} />
+            <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col items-center gap-2 text-center">
+              <p className="text-sm font-bold text-red-700">স্টক লোড করা যায়নি</p>
+              <p className="text-[11px] font-bold text-red-600 break-all">{loadError}</p>
+              <button onClick={fetchData} className="bg-red-600 text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+            </div>
           ) : historyData.length === 0 ? (
             <EmptyState icon={<Clock size={40} />} title="কোনো ইতিহাস পাওয়া যায়নি" />
           ) : (
@@ -696,10 +735,21 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           </div>
         )}
 
+        {historyWarning && !isLoading && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+            <p className="text-[11px] font-bold text-amber-800">{historyWarning}</p>
+          </div>
+        )}
         {isLoading ? (
-          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+          <div className="flex flex-col gap-1.5" aria-label="লোড হচ্ছে">
+            {[0, 1, 2, 3, 4].map(i => <div key={i} className="bg-white px-2.5 py-2.5 rounded-lg border border-da-cardBorder animate-pulse"><div className="h-3.5 w-1/3 bg-gray-200 rounded" /><div className="h-3 w-1/2 bg-gray-100 rounded mt-2" /></div>)}
+          </div>
         ) : loadError ? (
-          <LoadErrorState onRetry={fetchData} />
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex flex-col items-center gap-2 text-center">
+              <p className="text-sm font-bold text-red-700">স্টক লোড করা যায়নি</p>
+              <p className="text-[11px] font-bold text-red-600 break-all">{loadError}</p>
+              <button onClick={fetchData} className="bg-red-600 text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+            </div>
         ) : (
           <>
             {!selectedGroup && viewMode !== 'list' && (

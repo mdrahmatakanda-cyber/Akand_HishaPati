@@ -8,7 +8,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { fetchExpenses as fetchExpensesFromDb, fetchEmployees as fetchEmployeesFromDb, expensesCacheName, isServingStaleCache } from '../../lib/db';
-import { demoDepotExpenses, demoEmployeesList } from '../../lib/demoData';
+import { demoDepotExpenses, demoEmployeesList, demoRecordExpense } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
@@ -26,7 +26,7 @@ interface Props {
 }
 
 export default function DepotExpensePage({ onBack }: Props) {
-  const { isDemoMode } = useAppContext();
+  const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, user } = useAuth();
   const preparedByName = user?.user_metadata?.name || user?.email || 'ইউজার';
 
@@ -64,7 +64,11 @@ export default function DepotExpensePage({ onBack }: Props) {
     setIsStaleData(false);
     try {
       if (isDemoMode) {
-        setExpenses(demoDepotExpenses.map((e: any) => ({ ...e, rawDate: e.rawDate || new Date(e.date).getTime() || Date.now() })));
+        // ডেমো store-এর ডিপো খরচ — নতুন খরচ সঙ্গে সঙ্গে ওঠে
+        // (demoVersion dep)।
+        setExpenses(demoDepotExpenses
+          .map((e: any) => ({ ...e, rawDate: e.rawDate || new Date(e.date).getTime() || Date.now() }))
+          .sort((a: any, b: any) => b.rawDate - a.rawDate));
         setEmployees(demoEmployeesList);
       } else if (activeBusiness?.id) {
         // db.ts হেলপার (Wave 3, 12g) — লাইভ ফেচ ব্যর্থ হলে শেষ ক্যাশ
@@ -92,7 +96,7 @@ export default function DepotExpensePage({ onBack }: Props) {
     }
   };
 
-  useEffect(() => { fetchExpenses(); }, [isDemoMode, activeBusiness?.id]);
+  useEffect(() => { fetchExpenses(); }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
   // ফিল্টারের সংজ্ঞা (Wave 3, 9b) — লেবেলের সাথে মেলে:
   // দিন = আজ (স্থানীয় মধ্যরাত থেকে), মাস = চলতি ক্যালেন্ডার মাস
@@ -212,9 +216,11 @@ export default function DepotExpensePage({ onBack }: Props) {
           : await supabase.from('expenses').insert([payload]);
         if (error) throw error;
         await fetchExpenses();
-      } else {
+      } else if (editingId) {
+        // ডেমো এডিট: store-এ খরচ-এডিট API নেই — আগের মতোই লোকাল
+        // তালিকায় বদলায় (store-এর ক্যাশবক্স এন্ট্রি বদলায় না)।
         const newItem = {
-          id: editingId || Date.now().toString(),
+          id: editingId,
           expense_type: formData.expense_type,
           for_whom: formData.for_whom,
           employee_id: formData.employee_id,
@@ -226,10 +232,22 @@ export default function DepotExpensePage({ onBack }: Props) {
           rawDate: formattedDate.getTime()
         };
         setExpenses(prev =>
-          editingId
-            ? prev.map(e => e.id === editingId ? newItem : e).sort((a, b) => b.rawDate - a.rawDate)
-            : [newItem, ...prev].sort((a, b) => b.rawDate - a.rawDate)
+          prev.map(e => e.id === editingId ? newItem : e).sort((a, b) => b.rawDate - a.rawDate)
         );
+      } else {
+        // নতুন ডেমো খরচ store-এ — ক্যাশবক্স/ড্যাশবোর্ড/রিপোর্টেও
+        // প্রতিফলিত হয়।
+        const row: any = demoRecordExpense({
+          isDepot: true, reason: formData.expense_type, amount: amountNum,
+          date: formData.date, employeeName: empName,
+          forWhom: formData.for_whom, note: formData.note,
+        });
+        if (receiptFile) row.receipt_url = URL.createObjectURL(receiptFile);
+        else if (uploadedUrl) row.receipt_url = uploadedUrl;
+        if (formData.employee_id) row.employee_id = formData.employee_id;
+        setExpenses(demoDepotExpenses
+          .map((e: any) => ({ ...e, rawDate: e.rawDate || Date.now() }))
+          .sort((a: any, b: any) => b.rawDate - a.rawDate));
       }
 
       setIsFormOpen(false);
@@ -299,7 +317,7 @@ export default function DepotExpensePage({ onBack }: Props) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
-      <PageHeader title="ডিপো খরচের খাতা" onBack={onBack} className="print:hidden" onHelp={() => setIsHelpOpen(true)} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition print:hidden"><FileText size={18} /></button>} />
+      <PageHeader title="ডিপো খরচের খাতা" mode="depot" onBack={onBack} className="print:hidden" onHelp={() => setIsHelpOpen(true)} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition print:hidden"><FileText size={18} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24 print:hidden">
         <div className="bg-gradient-to-br from-da-depotNavy to-da-depotBlue rounded-xl p-4 shadow-lg flex flex-col items-center justify-center text-white shrink-0">

@@ -5,7 +5,10 @@ import type { EngineProduct, EngineParty } from '../components/TransactionEngine
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import { dedupeProducts } from '../lib/db';
 import { demoProducts, demoSuppliers } from '../lib/demoData'; // demoSuppliers ইম্পোর্ট করা হলো
+import { showAppToast } from '../components/PremiumToast';
+import { toMoney, clampQty } from '../lib/utils';
 
 interface PurchaseProps {
   onBack: () => void;
@@ -13,7 +16,9 @@ interface PurchaseProps {
 
 export default function PurchasePage({ onBack }: PurchaseProps) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
+  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [products, setProducts] = useState<EngineProduct[]>([]);
@@ -40,12 +45,12 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
           setSuppliers(demoSuppliers);
         } else {
           const [prodRes, supRes] = await Promise.all([
-            supabase.from('products').select('*, categories(name), companies(name)').eq('business_id', bizId),
+            supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds.length ? allBizIds : [bizId]),
             supabase.from('suppliers').select('*').eq('business_id', bizId)
           ]);
 
           if (prodRes.data) {
-            setProducts(prodRes.data.map((p: any) => ({
+            setProducts(dedupeProducts(prodRes.data, bizId).map((p: any) => ({
               id: p.id, 
               name: p.name, 
               category: p.categories?.name || 'আনক্যাটাগরি', 
@@ -75,6 +80,13 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
   }, [isDemoMode, activeBusiness?.id]);
 
   const handleFinalizePurchase = async (data: any) => {
+    // বাকি থাকলে সাপ্লায়ার তালিকা থেকে বাছাই আবশ্যক — নাহলে বাকি
+    // মালিকহীন হয়ে যায়; পুরো নগদ হলে নাম ছাড়াও চলবে।
+    if (Number(data.dueAmount) > 0 && !data.partyId) {
+      showAppToast('বাকি আছে — সাপ্লায়ার তালিকা থেকে সিলেক্ট করুন।', 'error');
+      throw new Error('supplier not selected for due purchase');
+    }
+    if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ক্রয় সেভ করা যাবে না।');
     if (!isDemoMode) {
       let uploadedReceiptUrl = '';
       
@@ -82,41 +94,45 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
         const fileExt = data.receiptImage.name.split('.').pop();
         const fileName = `receipt-${activeBusiness?.id}-${Date.now()}.${fileExt}`;
         const { error: uploadError } = await supabase.storage.from('avatars').upload(fileName, data.receiptImage);
-        if (!uploadError) {
-          const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(fileName);
-          uploadedReceiptUrl = urlData.publicUrl; // এখানে urlData.publicUrl হবে
+        // Step 2 item 4: রিসিপ্ট আপলোড ফেল করলে চুপচাপ এগিয়ে যাওয়া যাবে না —
+        // ক্রয় RPC-এর আগেই থামা হয়, যাতে ছবি ছাড়া ক্রয় সেভ হয়ে সাকসেস না দেখায়।
+        if (uploadError) {
+          showAppToast('রিসিপ্টের ছবি আপলোড হয়নি: ' + uploadError.message, 'error');
+          throw uploadError;
         }
+        const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(fileName);
+        uploadedReceiptUrl = urlData.publicUrl; // এখানে urlData.publicUrl হবে
       }
-      const itemsJson = data.cart.map((item: any) => ({ 
-        product_id: item.id, 
-        quantity: Number(item.quantity) || 0, 
-        rate: Number(item.rate) || 0, 
-        total: (Number(item.quantity) || 0) * (Number(item.rate) || 0) 
-      }));
+      // Step 2 — MONEY: RPC-তে যাওয়ার আগে সব অঙ্ক পূর্ণ টাকায় গোল করা হয়।
+      const itemsJson = data.cart.map((item: any) => {
+        const quantity = clampQty(item.quantity);
+        const rate = toMoney(item.rate);
+        return { product_id: item.id, quantity, rate, total: quantity * rate };
+      });
 
       const { error } = await supabase.rpc('create_purchase', {
         p_business_id: activeBusiness?.id,
-        p_supplier_id: data.partyId,
+        p_supplier_id: data.partyId || null,
         p_challan_no: data.challan,
         p_batch_no: data.batch,
-        p_total_amount: data.finalTotal,
-        p_discount: data.discountVal,
-        p_delivery_charge: data.deliveryVal,
-        p_paid_amount: data.cashReceived,
-        p_due_amount: data.dueAmount > 0 ? data.dueAmount : 0,
-        p_payment_method: 'cash',
+        p_total_amount: toMoney(data.finalTotal),
+        p_discount: toMoney(data.discountVal),
+        p_delivery_charge: toMoney(data.deliveryVal),
+        p_paid_amount: toMoney(data.cashReceived),
+        p_due_amount: toMoney(data.dueAmount > 0 ? data.dueAmount : 0),
+        p_payment_method: data.paymentMethod || 'cash',
         p_note: data.remarks,
         p_receipt_image_url: uploadedReceiptUrl,
         p_items: itemsJson
       });
 
       if (error) {
-        alert("সেভ করতে সমস্যা: " + error.message);
+        showAppToast("সেভ করতে সমস্যা: " + error.message, 'error');
         throw error;
       }
     }
     
-    alert('ক্রয় সফলভাবে সম্পন্ন হয়েছে!');
+    showAppToast(isDemoMode ? 'ক্রয় সম্পন্ন হয়েছে (ডেমো)!' : 'ক্রয় সফলভাবে সম্পন্ন হয়েছে!', 'success');
     onBack();
   };
 

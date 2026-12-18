@@ -1,16 +1,24 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  ArrowLeft, FileText, HelpCircle, Plus, Loader2, X, Edit3,
+  FileText, HelpCircle, Plus, Loader2, X, Edit3,
   Banknote, CalendarDays, Search, Image as ImageIcon, Trash2, ExternalLink
 } from 'lucide-react';
-import { toBangla, numberToWordsBn } from '../../lib/utils';
+import { numberToWordsBn, toMoney, formatMoney, formatDate, moneyInputError } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { fetchExpenses as fetchExpensesFromDb, fetchEmployees as fetchEmployeesFromDb, expensesCacheName, isServingStaleCache } from '../../lib/db';
 import { demoDepotExpenses, demoEmployeesList } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
+import { Pagination, usePagination } from '../../components/ListHelpers';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
+import { PageHeader } from '../../components/ui';
+
+// খরচের ক্যাটাগরি — ফর্মে দেওয়া তালিকাই একমাত্র তালিকা; আলাদা
+// categories টেবিল নেই, তাই নতুন ক্যাটাগরি আবিষ্কার করা হয়নি।
+// রিপোর্টের পরিবহন-মিল ('পরিবহন খরচ') এই তালিকার সাথেই মেলে (Wave 3 যাচাই)।
+export const DEPOT_EXPENSE_CATEGORIES = ['সাধারণ', 'গোডাউন ভাড়া', 'ম্যানেজার বেতন', 'পরিবহন খরচ', 'বিদ্যুৎ বিল', 'অন্যান্য'];
 
 interface Props {
   onBack: () => void;
@@ -47,33 +55,35 @@ export default function DepotExpensePage({ onBack }: Props) {
   const [isGlobalReceiptOpen, setIsGlobalReceiptOpen] = useState(false);
   const [globalReceiptData, setGlobalReceiptData] = useState<ReceiptData | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  // ক্যাশ থেকে পুরনো তথ্য দেখানো হচ্ছে কি না (db.ts, TTL ৭ দিন)।
+  const [isStaleData, setIsStaleData] = useState(false);
+  const [isHelpOpen, setIsHelpOpen] = useState(false);
 
   const fetchExpenses = async () => {
     setIsLoading(true);
+    setIsStaleData(false);
     try {
       if (isDemoMode) {
         setExpenses(demoDepotExpenses.map((e: any) => ({ ...e, rawDate: e.rawDate || new Date(e.date).getTime() || Date.now() })));
         setEmployees(demoEmployeesList);
       } else if (activeBusiness?.id) {
-        const [expRes, empRes] = await Promise.all([
-          supabase.from('expenses').select('*').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).order('date', { ascending: false }),
-          supabase.from('employees').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null)
+        // db.ts হেলপার (Wave 3, 12g) — লাইভ ফেচ ব্যর্থ হলে শেষ ক্যাশ
+        // (৭ দিনের মধ্যে) ফেরে, আর তখন "পুরনো তথ্য" ব্যাজ দেখানো হয়।
+        const [expData, empData] = await Promise.all([
+          fetchExpensesFromDb(activeBusiness.id, false, { isDepot: true }),
+          fetchEmployeesFromDb(activeBusiness.id, false)
         ]);
-
-        if (expRes.error) throw expRes.error;
-        if (empRes.data) setEmployees(empRes.data);
-        if (expRes.data) {
-          const empList = empRes.data || [];
-          setExpenses(expRes.data.map((e: any) => {
-            const d = new Date(e.date);
-            return {
-              ...e,
-              employee_name: empList.find((emp: any) => emp.id === e.employee_id)?.name || '',
-              date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-              rawDate: d.getTime()
-            };
-          }));
-        }
+        setIsStaleData(isServingStaleCache(expensesCacheName({ isDepot: true }), activeBusiness.id));
+        setEmployees(empData as any[]);
+        setExpenses(expData.map((e: any) => {
+          const d = new Date(e.date);
+          return {
+            ...e,
+            employee_name: (empData as any[]).find((emp: any) => emp.id === e.employee_id)?.name || '',
+            date: formatDate(d),
+            rawDate: d.getTime()
+          };
+        }));
       }
     } catch (error: any) {
       showAppToast('খরচ লোড করতে সমস্যা: ' + error.message, 'error');
@@ -84,7 +94,16 @@ export default function DepotExpensePage({ onBack }: Props) {
 
   useEffect(() => { fetchExpenses(); }, [isDemoMode, activeBusiness?.id]);
 
+  // ফিল্টারের সংজ্ঞা (Wave 3, 9b) — লেবেলের সাথে মেলে:
+  // দিন = আজ (স্থানীয় মধ্যরাত থেকে), মাস = চলতি ক্যালেন্ডার মাস
+  // (১ তারিখ থেকে), বছর = চলতি ক্যালেন্ডার বছর (১ জানুয়ারি থেকে)।
+  // কাস্টমে তারিখ না দিলে চুপচাপ সব দেখানো হয় না — তালিকা খালি থাকে
+  // আর তারিখ বাছতে বলা হয়।
   const filteredList = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
     return expenses.filter(item => {
       const q = searchQuery.toLowerCase();
       const matchSearch = !q ||
@@ -93,21 +112,29 @@ export default function DepotExpensePage({ onBack }: Props) {
         (item.note && item.note.toLowerCase().includes(q));
 
       let matchDate = true;
-      const now = Date.now();
-      const oneDay = 24 * 60 * 60 * 1000;
-      const raw = item.rawDate || now;
+      const raw = item.rawDate || 0;
 
-      if (activeFilter === 'day') matchDate = raw >= now - oneDay;
-      else if (activeFilter === 'month') matchDate = raw >= now - 30 * oneDay;
-      else if (activeFilter === 'year') matchDate = raw >= now - 365 * oneDay;
-      else if (activeFilter === 'custom' && startDate && endDate) {
-        matchDate = raw >= new Date(startDate).getTime() && raw <= new Date(endDate).getTime() + oneDay;
+      if (activeFilter === 'day') matchDate = raw >= startOfToday;
+      else if (activeFilter === 'month') matchDate = raw >= startOfMonth;
+      else if (activeFilter === 'year') matchDate = raw >= startOfYear;
+      else if (activeFilter === 'custom') {
+        if (startDate && endDate) {
+          matchDate = raw >= new Date(startDate + 'T00:00:00').getTime() && raw <= new Date(endDate + 'T23:59:59').getTime();
+        } else {
+          matchDate = false;
+        }
       }
       return matchSearch && matchDate;
     });
   }, [expenses, searchQuery, activeFilter, startDate, endDate]);
 
-  const totalExpense = filteredList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+  const { page, setPage, totalPages, pagedItems: pagedExpenses } = usePagination(filteredList, `${searchQuery}|${activeFilter}|${startDate}|${endDate}`);
+
+  // দুটি মোটই সৎভাবে লেবেলসহ দেখানো হয় (9a): সর্বমোট (সব সময়ের)
+  // আর ফিল্টার করা অংশের মোট।
+  const totalExpenseAll = expenses.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+  const totalExpenseFiltered = filteredList.reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+  const filterLabel = activeFilter === 'day' ? 'আজকের খরচ' : activeFilter === 'month' ? 'এই মাসের খরচ' : activeFilter === 'year' ? 'এই বছরের খরচ' : activeFilter === 'custom' ? 'নির্বাচিত সময়ের খরচ' : 'সব সময়ের খরচ';
 
   const openForm = (expense: any = null) => {
     if (expense) {
@@ -148,9 +175,12 @@ export default function DepotExpensePage({ onBack }: Props) {
     if (!formData.expense_type || !formData.amount || Number(formData.amount) <= 0) {
       return showAppToast('সঠিক ক্যাটাগরি এবং টাকার পরিমাণ দিন', 'error');
     }
+    const amtErr = moneyInputError(formData.amount, 'খরচের পরিমাণ');
+    if (amtErr) return showAppToast(amtErr, 'error');
     setIsSaving(true);
     try {
-      const amountNum = Number(formData.amount);
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — খরচ সেভ করা যাবে না।');
+      const amountNum = toMoney(formData.amount);
       const formattedDate = new Date(formData.date);
       const empName = employees.find(e => e.id === formData.employee_id)?.name || '';
       let uploadedUrl = editingId ? (expenses.find(e => e.id === editingId)?.receipt_url || '') : '';
@@ -192,7 +222,7 @@ export default function DepotExpensePage({ onBack }: Props) {
           amount: amountNum,
           note: formData.note,
           receipt_url: receiptFile ? URL.createObjectURL(receiptFile) : uploadedUrl,
-          date: formattedDate.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(formattedDate),
           rawDate: formattedDate.getTime()
         };
         setExpenses(prev =>
@@ -203,7 +233,7 @@ export default function DepotExpensePage({ onBack }: Props) {
       }
 
       setIsFormOpen(false);
-      showAppToast(editingId ? 'খরচ আপডেট হয়েছে!' : 'খরচ সফলভাবে যোগ হয়েছে!', 'success');
+      showAppToast((editingId ? 'খরচ আপডেট হয়েছে!' : 'খরচ সফলভাবে যোগ হয়েছে!') + (isDemoMode ? ' (ডেমো)' : ''), 'success');
     } catch (error: any) {
       showAppToast("সমস্যা: " + error.message, 'error');
     } finally {
@@ -217,7 +247,7 @@ export default function DepotExpensePage({ onBack }: Props) {
       invoiceNo: `EXP-${String(expense.id).slice(-5).toUpperCase()}`,
       date: expense.date,
       status: 'পরিশোধিত',
-      shopName: activeBusiness?.name || 'DREAM AGRO',
+      shopName: activeBusiness?.name || 'আকন্দ হিসাবপাতি',
       shopAddress: (activeBusiness as any)?.address || '',
       shopPhone: (activeBusiness as any)?.phone || '',
       shopEmail: (activeBusiness as any)?.email || '',
@@ -252,6 +282,7 @@ export default function DepotExpensePage({ onBack }: Props) {
     if (!deleteConfirmId) return;
     setIsDeleting(true);
     try {
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
         const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', deleteConfirmId);
         if (error) throw error;
@@ -268,23 +299,14 @@ export default function DepotExpensePage({ onBack }: Props) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
-      <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg">ডিপো খরচের খাতা</h1>
-          </div>
-          <div className="flex gap-2">
-            <button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>
-            <button onClick={() => showAppToast('খরচের কার্ডে ট্যাপ করলে রিসিপ্ট ও প্রিন্ট অপশন পাবেন!', 'success')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
-          </div>
-        </div>
-      </header>
+      <PageHeader title="ডিপো খরচের খাতা" onBack={onBack} className="print:hidden" onHelp={() => setIsHelpOpen(true)} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition print:hidden"><FileText size={18} /></button>} />
 
-      <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
+      <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24 print:hidden">
         <div className="bg-gradient-to-br from-da-depotNavy to-da-depotBlue rounded-xl p-4 shadow-lg flex flex-col items-center justify-center text-white shrink-0">
-          <span className="text-sm font-bold text-blue-100 mb-1">সর্বমোট ডিপো খরচ</span>
-          {isLoading ? <Loader2 className="animate-spin text-white mt-1" size={28} /> : <span className="font-black text-3xl">৳ {toBangla(totalExpense)}</span>}
+          <span className="text-sm font-bold text-blue-100 mb-1">সর্বমোট ডিপো খরচ (সব সময়)</span>
+          {isLoading ? <Loader2 className="animate-spin text-white mt-1" size={28} /> : <span className="font-black text-3xl">৳ {formatMoney(totalExpenseAll)}</span>}
+          <span className="text-xs font-bold text-blue-100 mt-1">{filterLabel}: ৳ {formatMoney(totalExpenseFiltered)}</span>
+          {isStaleData && <span className="text-[11px] font-bold bg-amber-400 text-amber-900 px-2 py-0.5 rounded-full mt-2">পুরনো তথ্য — ইন্টারনেট নেই, শেষ সেভ করা তালিকা দেখানো হচ্ছে</span>}
         </div>
 
         <div className="flex gap-1.5 overflow-x-auto scrollbar-hide py-1 flex-nowrap shrink-0">
@@ -306,19 +328,20 @@ export default function DepotExpensePage({ onBack }: Props) {
         {isLoading ? (
           <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32} /></div>
         ) : filteredList.length > 0 ? (
+          <>
           <div className="flex flex-col gap-1.5 mt-1">
-            {filteredList.map((item) => (
+            {pagedExpenses.map((item) => (
               <div key={item.id} onClick={() => handleOpenGlobalReceipt(item)} className="bg-white rounded-xl p-2.5 border border-da-cardBorder shadow-sm flex flex-col gap-1.5 cursor-pointer active:scale-[0.98] transition-transform">
                 <div className="flex justify-between items-start">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="w-8 h-8 bg-da-depotBg rounded-lg flex items-center justify-center text-da-depotBlue shrink-0"><Banknote size={16} /></div>
                     <div className="min-w-0">
                       <h3 className="font-bold text-[13px] text-da-textDark truncate">{item.expense_type}</h3>
-                      <p className="text-[10px] text-da-textMuted mt-0.5 truncate">{item.date} • {item.note || 'নোট নেই'}</p>
+                      <p className="text-[11px] text-da-textMuted mt-0.5 truncate">{item.date} • {item.note || 'নোট নেই'}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0 pl-2">
-                    <p className="font-black text-[14px] text-da-red mr-1">৳{toBangla(item.amount)}</p>
+                    <p className="font-black text-[14px] text-da-red mr-1">৳{formatMoney(item.amount)}</p>
                     {item.receipt_url && (
                       <button onClick={(e) => { e.stopPropagation(); handleViewReceipt(item.receipt_url); }} disabled={loadingDocKey === item.receipt_url} className="p-1 text-da-depotBlue hover:text-da-green" title="ফাইল দেখুন">
                         {loadingDocKey === item.receipt_url ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
@@ -334,19 +357,68 @@ export default function DepotExpensePage({ onBack }: Props) {
                 </div>
                 {(item.for_whom || item.employee_name) && (
                   <div className="flex flex-wrap gap-1.5 pl-10">
-                    {item.for_whom && <span className="text-[9px] font-bold text-da-textMuted bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">প্রাপক: {item.for_whom}</span>}
-                    {item.employee_name && <span className="text-[9px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-1.5 py-0.5 rounded border border-da-depotBlue/20">এন্ট্রি: {item.employee_name}</span>}
+                    {item.for_whom && <span className="text-[11px] font-bold text-da-textMuted bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">প্রাপক: {item.for_whom}</span>}
+                    {item.employee_name && <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-1.5 py-0.5 rounded border border-da-depotBlue/20">এন্ট্রি: {item.employee_name}</span>}
                   </div>
                 )}
               </div>
             ))}
+          </div>
+          <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          </>
+        ) : activeFilter === 'custom' && (!startDate || !endDate) ? (
+          <div className="flex-1 flex flex-col items-center justify-center text-da-textMuted mt-10 text-center px-6">
+            <CalendarDays size={48} className="mb-2 opacity-50" />
+            <p className="text-sm font-bold">কাস্টম সময়ের জন্য তারিখ বাছুন</p>
+            <p className="text-xs mt-1">শুরু ও শেষ তারিখ না দিলে কোনো খরচ দেখানো হয় না।</p>
+            <button onClick={() => setIsCustomDateOpen(true)} className="mt-3 bg-da-depotBlue text-white px-4 py-2 rounded-xl font-bold text-sm active:scale-95 transition">তারিখ নির্বাচন করুন</button>
           </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-da-textMuted mt-10"><FileText size={48} className="mb-2 opacity-50" /><p className="text-sm font-bold">কোনো খরচের তথ্য পাওয়া যায়নি</p></div>
         )}
       </main>
 
-      <div className="fixed bottom-0 left-0 w-full bg-white border-t border-da-cardBorder p-2.5 z-50">
+      {/* প্রিন্ট ভিউ (9e): হেডারের প্রিন্ট বাটনে শুধু এই তালিকাটাই ছাপা হয়। */}
+      <div className="hidden print:block w-full bg-white text-black font-serif text-[12px] p-6">
+        <div className="text-center border-b-2 border-black pb-2 mb-3">
+          <h1 className="text-xl font-bold uppercase">{activeBusiness?.name || 'আকন্দ হিসাবপাতি'}</h1>
+          <p className="text-sm font-bold">ডিপো খরচের খাতা</p>
+          <p className="text-xs mt-1">সময়কাল: {filterLabel}</p>
+        </div>
+        <table className="w-full border-collapse border border-black mb-4">
+          <thead>
+            <tr>
+              <th className="border border-black p-2 text-left">তারিখ</th>
+              <th className="border border-black p-2 text-left">ক্যাটাগরি</th>
+              <th className="border border-black p-2 text-left">বিবরণ</th>
+              <th className="border border-black p-2 text-right">টাকা</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredList.map((item: any) => (
+              <tr key={item.id}>
+                <td className="border border-black p-2">{item.date}</td>
+                <td className="border border-black p-2">{item.expense_type}</td>
+                <td className="border border-black p-2">{item.note || item.for_whom || ''}</td>
+                <td className="border border-black p-2 text-right">৳ {formatMoney(item.amount)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td colSpan={3} className="border border-black p-2 font-bold">{filterLabel}</td>
+              <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(totalExpenseFiltered)}</td>
+            </tr>
+            <tr>
+              <td colSpan={3} className="border border-black p-2 font-bold">সর্বমোট (সব সময়)</td>
+              <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(totalExpenseAll)}</td>
+            </tr>
+          </tbody>
+        </table>
+        <div className="mt-8 text-center text-[11px] text-gray-600 border-t pt-2">
+          <p>প্রিন্টের সময়: {new Date().toLocaleString('bn-BD')}</p>
+        </div>
+      </div>
+
+      <div className="fixed bottom-0 left-0 w-full bg-white border-t border-da-cardBorder p-2.5 z-50 print:hidden">
         <button onClick={() => openForm()} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-blue-soft flex justify-center items-center gap-2 active:scale-95 transition"><Plus size={18} /> নতুন খরচ যোগ করুন</button>
       </div>
 
@@ -358,7 +430,7 @@ export default function DepotExpensePage({ onBack }: Props) {
               <button onClick={() => setIsFormOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">টাকার পরিমাণ *</label>
                   <input type="number" value={formData.amount} onChange={e => setFormData({ ...formData, amount: e.target.value })} className="w-full border border-da-cardBorder rounded-lg p-2.5 text-lg font-bold text-da-depotBlue outline-none focus:border-da-depotBlue bg-da-depotBg/50" placeholder="৳ 0" />
@@ -376,7 +448,7 @@ export default function DepotExpensePage({ onBack }: Props) {
                   {formData.expense_type && !['সাধারণ', 'গোডাউন ভাড়া', 'ম্যানেজার বেতন', 'পরিবহন খরচ', 'বিদ্যুৎ বিল', 'অন্যান্য'].includes(formData.expense_type) && <option>{formData.expense_type}</option>}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">প্রাপক</label>
                   <input type="text" value={formData.for_whom} onChange={e => setFormData({ ...formData, for_whom: e.target.value })} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" placeholder="যেমন: ড্রাইভার" />
@@ -436,7 +508,7 @@ export default function DepotExpensePage({ onBack }: Props) {
             <div className="p-5 text-center">
               <div className="w-14 h-14 bg-da-red/10 rounded-full flex items-center justify-center mx-auto mb-3"><Trash2 size={26} className="text-da-red" /></div>
               <h3 className="font-bold text-base text-da-textDark mb-1">খরচ ডিলিট করবেন?</h3>
-              <p className="text-xs text-da-textMuted">এই খরচটি রিসাইকেল বিনে জমা হবে এবং ক্যাশবক্স থেকেও সমন্বয় হবে।</p>
+              <p className="text-xs text-da-textMuted">এই খরচটি শুধু খরচের খাতা থেকে মুছে যাবে। ক্যাশবক্স বা অন্য কোনো হিসাবে এর কোনো সমন্বয় হবে না।</p>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
               <button onClick={() => setDeleteConfirmId(null)} disabled={isDeleting} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
@@ -457,6 +529,28 @@ export default function DepotExpensePage({ onBack }: Props) {
         previewOnly={true}
         data={globalReceiptData}
       />
+
+      {/* সাহায্য (9f): এই পাতার আসল ব্যবহারবিধি। */}
+      {isHelpOpen && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm flex items-center gap-2"><HelpCircle size={16} /> ডিপো খরচ — সাহায্য</h2>
+              <button onClick={() => setIsHelpOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 text-[13px] leading-relaxed text-da-textDark flex flex-col gap-2">
+              <p>• <b>দিন / মাস / বছর:</b> আজ, চলতি মাস (১ তারিখ থেকে), চলতি বছর (১ জানুয়ারি থেকে)।</p>
+              <p>• <b>কাস্টম:</b> শুরু ও শেষ তারিখ দিলে শুধু ওই সময়ের খরচ দেখাবে।</p>
+              <p>• <b>খরচের কার্ডে ট্যাপ</b> করলে রিসিপ্ট দেখা ও প্রিন্ট করা যায়।</p>
+              <p>• <b>পেন্সিল</b> চিহ্নে এডিট, <b>ডাস্টবিন</b> চিহ্নে ডিলিট — ডিলিটে শুধু খরচের খাতা থেকেই মুছে যায়।</p>
+              <p>• উপরের কার্ডে <b>সর্বমোট</b> (সব সময়) আর নিচে নির্বাচিত সময়ের মোট দেখানো হয়।</p>
+            </div>
+            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg">
+              <button onClick={() => setIsHelpOpen(false)} className="w-full bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md">বুঝেছি</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,16 @@
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { 
-  ArrowLeft, HelpCircle, Search, RefreshCw, 
-  Map, Table, Users, Shield, X, Eye, EyeOff, 
+  Search, RefreshCw, 
+  Map, Table, Users, Shield, X, 
   ChevronDown, CheckSquare, Square, Navigation, UserPlus
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, toMoney, moneyInputError } from '../lib/utils';
+import { useAppContext } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabase';
+import { demoOfficers } from '../lib/demoData';
+import { showAppToast } from '../components/PremiumToast';
+import { PageHeader } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -19,6 +25,11 @@ const featureList = [
 ];
 
 export default function OfficerPage({ onBack }: Props) {
+  const { isDemoMode } = useAppContext();
+  const { activeBusiness } = useAuth();
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const [activeTab, setActiveTab] = useState<'table' | 'map'>('table');
   
   // ডাটা স্টেট
@@ -34,13 +45,14 @@ export default function OfficerPage({ onBack }: Props) {
   const [roleName, setRoleName] = useState('');
   const [permissions, setPermissions] = useState<Record<string, any>>({});
 
-  // অফিসার ফর্ম স্টেট
+  // অফিসার ফর্ম স্টেট — পাসওয়ার্ড নেই: অফিসার অ্যাপ-লগইন ইউজার নয়,
+  // তাদের অ্যাপ অ্যাক্সেস দিতে হয় AppAccessPage থেকে। তাই এখানে পাসওয়ার্ড
+  // সংগ্রহ/সংরক্ষণ করা হয় না (আগে ফর্মে থাকলেও তা Auth-এ পাঠানো হতো না)।
   const [officerForm, setOfficerForm] = useState({
-    name: '', phone: '', password: '', target: '', 
+    name: '', phone: '', target: '', 
     status: 'Active', commissionRate: '0', commissionType: 'Officer Commission',
     role: 'Default Officer', isAdvanced: false, companyAccess: 'All Companies (Full Access)', marketAccess: 'All Routes & Markets (Full Access)'
   });
-  const [showPassword, setShowPassword] = useState(false);
 
   // সার্চ ও ফিল্টার
   const [searchQuery, setSearchQuery] = useState('');
@@ -57,25 +69,104 @@ export default function OfficerPage({ onBack }: Props) {
     }));
   };
 
+  // আসল ডাটা: অফিসার employees টেবিলে, রোল officer_roles টেবিলে
+  // (ডিপো অফিসার পেজের একই টেবিল — C-1)।
+  const load = useCallback(async () => {
+    setIsLoading(true); setLoadError('');
+    try {
+      if (isDemoMode) {
+        setOfficerList(demoOfficers.map((o: any) => ({
+          id: o.id, name: o.name, phone: o.phone, target: o.target_amount,
+          status: o.status, commissionRate: o.commission_rate,
+          commissionType: o.commission_type, role: o.role,
+        })));
+        setRolesList([]);
+        return;
+      }
+      if (!activeBusiness?.id) { setLoadError('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।'); return; }
+      const [empRes, roleRes] = await Promise.all([
+        supabase.from('employees').select('*').eq('business_id', activeBusiness.id)
+          .is('deleted_at', null).order('created_at', { ascending: false }),
+        supabase.from('officer_roles').select('*').eq('business_id', activeBusiness.id),
+      ]);
+      if (empRes.error) throw empRes.error;
+      setOfficerList((empRes.data || []).map((o: any) => ({
+        id: o.id, name: o.name, phone: o.phone || '', target: o.target_amount ?? '',
+        status: o.status || 'Active', commissionRate: o.commission_rate ?? 0,
+        commissionType: o.commission_type || 'Officer Commission', role: o.role || 'Default Officer',
+        companyAccess: o.company_access || '', marketAccess: o.market_access || '',
+      })));
+      if (!roleRes.error) setRolesList(roleRes.data || []);
+    } catch (err: any) {
+      setLoadError('ডাটা লোড করতে সমস্যা: ' + err.message);
+    } finally { setIsLoading(false); }
+  }, [isDemoMode, activeBusiness?.id]);
+
+  useEffect(() => { load(); }, [load]);
+
   // রোল সেভ
-  const handleSaveRole = () => {
-    if (!roleName) return alert('রোলের নাম আবশ্যক');
-    setRolesList([...rolesList, { id: Date.now(), name: roleName, permissions }]);
-    setIsRoleModalOpen(false);
-    setRoleName('');
-    setPermissions({});
+  const handleSaveRole = async () => {
+    if (!roleName.trim()) return showAppToast('রোলের নাম আবশ্যক', 'error');
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        setRolesList(prev => [...prev, { id: Date.now().toString(), name: roleName.trim(), permissions }]);
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
+        const { error } = await supabase.from('officer_roles').insert([{
+          business_id: activeBusiness.id, name: roleName.trim(), permissions,
+        }]);
+        if (error) throw error;
+        await load();
+      }
+      showAppToast(isDemoMode ? 'রোল তৈরি হয়েছে (ডেমো)!' : 'রোল তৈরি হয়েছে!', 'success');
+      setIsRoleModalOpen(false);
+      setRoleName('');
+      setPermissions({});
+    } catch (err: any) {
+      showAppToast('রোল সেভ করতে সমস্যা: ' + err.message, 'error');
+    } finally { setIsSaving(false); }
   };
 
   // অফিসার সেভ
-  const handleSaveOfficer = () => {
-    if (!officerForm.name || !officerForm.phone || !officerForm.password) return alert('নাম, ফোন এবং পাসওয়ার্ড আবশ্যক');
-    setOfficerList([...officerList, { id: Date.now(), ...officerForm }]);
-    setIsOfficerModalOpen(false);
-    setOfficerForm({
-      name: '', phone: '', password: '', target: '', 
-      status: 'Active', commissionRate: '0', commissionType: 'Officer Commission',
-      role: 'Default Officer', isAdvanced: false, companyAccess: 'All Companies (Full Access)', marketAccess: 'All Routes & Markets (Full Access)'
-    });
+  const handleSaveOfficer = async () => {
+    if (!officerForm.name.trim() || !officerForm.phone.trim()) return showAppToast('নাম এবং ফোন আবশ্যক', 'error');
+    const targetErr = moneyInputError(officerForm.target, 'মাসিক টার্গেট');
+    if (targetErr) return showAppToast(targetErr, 'error');
+    const rate = Number(officerForm.commissionRate);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) return showAppToast('কমিশন রেট ০–১০০-এর মধ্যে দিন', 'error');
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        setOfficerList(prev => [{ id: Date.now().toString(), ...officerForm }, ...prev]);
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
+        const { error } = await supabase.from('employees').insert([{
+          business_id: activeBusiness.id,
+          name: officerForm.name.trim(),
+          phone: officerForm.phone.trim(),
+          target_amount: toMoney(officerForm.target),
+          status: officerForm.status,
+          commission_rate: rate,
+          commission_type: officerForm.commissionType,
+          role: officerForm.role,
+          company_access: officerForm.isAdvanced ? officerForm.companyAccess : null,
+          market_access: officerForm.isAdvanced ? officerForm.marketAccess : null,
+          is_advanced: officerForm.isAdvanced,
+        }]);
+        if (error) throw error;
+        await load();
+      }
+      showAppToast(isDemoMode ? 'অফিসার যোগ হয়েছে (ডেমো)!' : 'অফিসার যোগ হয়েছে!', 'success');
+      setIsOfficerModalOpen(false);
+      setOfficerForm({
+        name: '', phone: '', target: '',
+        status: 'Active', commissionRate: '0', commissionType: 'Officer Commission',
+        role: 'Default Officer', isAdvanced: false, companyAccess: 'All Companies (Full Access)', marketAccess: 'All Routes & Markets (Full Access)'
+      });
+    } catch (err: any) {
+      showAppToast('অফিসার সেভ করতে সমস্যা: ' + err.message, 'error');
+    } finally { setIsSaving(false); }
   };
 
   const filteredOfficerList = officerList.filter(officer => {
@@ -88,29 +179,20 @@ export default function OfficerPage({ onBack }: Props) {
     <div className="h-[100dvh] bg-da-bg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
       {/* হেডার */}
-      <header className="bg-da-greenDeep text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={18} /></button>
-            <div>
-              <h1 className="font-bold text-base leading-tight">অফিসার টিম</h1>
-              <p className="text-[9px] text-green-100">ম্যানেজ অফিসার ও রোল</p>
-            </div>
-          </div>
-          <button onClick={() => alert('সাহায্য')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={16} /></button>
-        </div>
-      </header>
+      <PageHeader title="অফিসার টিম" onBack={onBack} onHelp={() => showAppToast('অফিসার ও তাদের রোল এখানে পরিচালনা করুন।', 'success')} />
 
-      <main className="flex-1 overflow-y-auto p-2 flex flex-col gap-2 pb-6">
+      <main className="flex-1 overflow-y-auto p-3 flex flex-col gap-3 pb-6 max-w-3xl w-full mx-auto">
+        {isLoading && <div className="text-center text-da-textMuted mt-4 text-xs font-bold">লোড হচ্ছে...</div>}
+        {!isLoading && loadError && <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-3 text-xs font-bold">{loadError}</div>}
         
         {/* কন্ট্রোল প্যানেল */}
         <div className="flex flex-col gap-1.5 shrink-0">
           <div className="flex gap-1.5 items-center">
             <div className="flex bg-da-innerBg p-0.5 rounded-lg shrink-0 border border-da-cardBorder">
-              <button onClick={() => setActiveTab('table')} className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold transition ${activeTab === 'table' ? 'bg-white shadow-sm text-da-green' : 'text-da-textMuted'}`}>
+              <button onClick={() => setActiveTab('table')} className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition ${activeTab === 'table' ? 'bg-white shadow-sm text-da-green' : 'text-da-textMuted'}`}>
                 <Table size={12}/> টেবিল
               </button>
-              <button onClick={() => setActiveTab('map')} className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold transition ${activeTab === 'map' ? 'bg-white shadow-sm text-da-green' : 'text-da-textMuted'}`}>
+              <button onClick={() => setActiveTab('map')} className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold transition ${activeTab === 'map' ? 'bg-white shadow-sm text-da-green' : 'text-da-textMuted'}`}>
                 <Map size={12}/> ম্যাপ
               </button>
             </div>
@@ -133,10 +215,10 @@ export default function OfficerPage({ onBack }: Props) {
             
             {/* সামারি স্ট্যাটাস */}
             <div className="bg-white border border-da-cardBorder rounded-lg p-2 shadow-sm flex flex-wrap gap-1.5 shrink-0">
-              <div className="flex items-center gap-1 bg-da-innerBg px-1.5 py-0.5 rounded text-[9px] font-bold text-da-textDark"><Users size={10}/> {toBangla(officerList.length)} মোট</div>
-              <div className="flex items-center gap-1 bg-green-50 px-1.5 py-0.5 rounded text-[9px] font-bold text-green-700"><div className="w-1.5 h-1.5 bg-green-500 rounded-full"></div> {toBangla(0)} অনলাইন</div>
-              <div className="flex items-center gap-1 bg-amber-50 px-1.5 py-0.5 rounded text-[9px] font-bold text-amber-700"><div className="w-1.5 h-1.5 bg-amber-500 rounded-full"></div> {toBangla(0)} আইডল</div>
-              <div className="flex items-center gap-1 bg-gray-100 px-1.5 py-0.5 rounded text-[9px] font-bold text-gray-500"><div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div> {toBangla(0)} অফলাইন</div>
+              <div className="flex items-center gap-1 bg-da-innerBg px-1.5 py-0.5 rounded text-[11px] font-bold text-da-textDark"><Users size={10}/> {toBangla(officerList.length)} মোট</div>
+              <div className="flex items-center gap-1 bg-green-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-green-700"><div className="w-1.5 h-1.5 bg-green-500 rounded-full"></div> {toBangla(officerList.filter(o => o.status === 'Active').length)} সক্রিয়</div>
+              <div className="flex items-center gap-1 bg-amber-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-700"><div className="w-1.5 h-1.5 bg-amber-500 rounded-full"></div> {toBangla(officerList.filter(o => o.status !== 'Active').length)} নিষ্ক্রিয়</div>
+              <div className="flex items-center gap-1 bg-gray-100 px-1.5 py-0.5 rounded text-[11px] font-bold text-gray-500"><div className="w-1.5 h-1.5 bg-gray-400 rounded-full"></div> {toBangla(rolesList.length)} রোল</div>
             </div>
 
             {/* সার্চ ও ফিল্টার */}
@@ -154,7 +236,7 @@ export default function OfficerPage({ onBack }: Props) {
                   </select>
                   <ChevronDown size={14} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-textMuted" />
                 </div>
-                <button className="px-2 bg-white border border-da-cardBorder rounded-md shadow-sm text-da-green"><RefreshCw size={14}/></button>
+                <button onClick={load} className="px-2 bg-white border border-da-cardBorder rounded-md shadow-sm text-da-green" title="রিফ্রেশ"><RefreshCw size={14}/></button>
               </div>
             </div>
 
@@ -175,10 +257,10 @@ export default function OfficerPage({ onBack }: Props) {
                       </div>
                       <div>
                         <h3 className="font-bold text-xs text-da-textDark">{officer.name}</h3>
-                        <p className="text-[10px] text-da-textMuted mt-0.5">{officer.phone} | {officer.role}</p>
+                        <p className="text-[11px] text-da-textMuted mt-0.5">{officer.phone} | {officer.role}</p>
                       </div>
                     </div>
-                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{officer.status}</span>
+                    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{officer.status}</span>
                   </div>
                 ))}
               </div>
@@ -204,7 +286,7 @@ export default function OfficerPage({ onBack }: Props) {
       {/* ================= মডাল: নতুন রোল তৈরি ================= */}
       {isRoleModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[85dvh] sm:h-auto sm:max-h-[85vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[85dvh] sm:h-auto sm:max-h-[85vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-innerBg px-3 py-2 flex justify-between items-center border-b border-da-cardBorder shrink-0">
               <h2 className="font-bold text-sm text-da-textDark">রোল যোগ করুন</h2>
               <button onClick={() => setIsRoleModalOpen(false)} className="p-1 bg-white border border-da-cardBorder rounded-full hover:bg-gray-100"><X size={16}/></button>
@@ -216,13 +298,13 @@ export default function OfficerPage({ onBack }: Props) {
                 <input type="text" placeholder="উদাহরণ: স্টোর ম্যানেজার" value={roleName} onChange={e => setRoleName(e.target.value)} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
               </div>
 
-              <div className="bg-da-blue/5 border border-da-blue/20 rounded-lg p-2 text-[10px] text-da-blue leading-relaxed">
+              <div className="bg-da-blue/5 border border-da-blue/20 rounded-lg p-2 text-[11px] text-da-blue leading-relaxed">
                 এই স্টাফ রোলের জন্য শুধুমাত্র প্রয়োজনীয় অনুমতিগুলো টেবিল থেকে দিন।
               </div>
 
               {/* পারমিশন টেবিল */}
               <div className="border border-da-cardBorder rounded-lg overflow-hidden">
-                <div className="grid grid-cols-12 bg-da-innerBg p-1.5 text-[9px] font-bold text-da-textMuted border-b border-da-cardBorder">
+                <div className="grid grid-cols-12 bg-da-innerBg p-1.5 text-[11px] font-bold text-da-textMuted border-b border-da-cardBorder">
                   <div className="col-span-4">ফিচার</div>
                   <div className="col-span-2 text-center">ভিউ</div>
                   <div className="col-span-2 text-center">সব</div>
@@ -232,7 +314,7 @@ export default function OfficerPage({ onBack }: Props) {
                 
                 <div className="divide-y divide-da-cardBorder/50 max-h-[35vh] overflow-y-auto">
                   {featureList.map(feature => (
-                    <div key={feature} className="grid grid-cols-12 items-center p-1.5 text-[10px] font-bold text-da-textDark hover:bg-da-innerBg/50">
+                    <div key={feature} className="grid grid-cols-12 items-center p-1.5 text-[11px] font-bold text-da-textDark hover:bg-da-innerBg/50">
                       <div className="col-span-4 truncate pr-1">{feature}</div>
                       <div className="col-span-2 flex justify-center">
                         <ToggleSwitch checked={permissions[feature]?.view || false} onChange={() => handlePermissionChange(feature, 'view')} />
@@ -254,7 +336,7 @@ export default function OfficerPage({ onBack }: Props) {
 
             <div className="p-2.5 bg-da-innerBg border-t border-da-cardBorder flex gap-2 shrink-0">
               <button onClick={() => setIsRoleModalOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-lg font-bold text-xs">বাতিল</button>
-              <button onClick={handleSaveRole} className="flex-1 bg-da-blue text-white py-2 rounded-lg font-bold text-xs shadow-md">রোল তৈরি করুন</button>
+              <button onClick={handleSaveRole} disabled={isSaving} className="flex-1 bg-da-blue text-white py-2 rounded-lg font-bold text-xs shadow-md">রোল তৈরি করুন</button>
             </div>
           </div>
         </div>
@@ -263,7 +345,7 @@ export default function OfficerPage({ onBack }: Props) {
       {/* ================= মডাল: নতুন অফিসার তৈরি ================= */}
       {isOfficerModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[85dvh] sm:h-auto sm:max-h-[85vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[85dvh] sm:h-auto sm:max-h-[85vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-innerBg px-3 py-2 flex justify-between items-center border-b border-da-cardBorder shrink-0">
               <h2 className="font-bold text-sm text-da-textDark">নতুন অফিসার তৈরি করুন</h2>
               <button onClick={() => setIsOfficerModalOpen(false)} className="p-1 bg-white border border-da-cardBorder rounded-full hover:bg-gray-100"><X size={16}/></button>
@@ -278,17 +360,8 @@ export default function OfficerPage({ onBack }: Props) {
                 <label className="text-[11px] font-bold text-da-textDark mb-1 block">ফোন <span className="text-da-red">*</span></label>
                 <input type="text" value={officerForm.phone} onChange={e => setOfficerForm({...officerForm, phone: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
               </div>
-              <div>
-                <label className="text-[11px] font-bold text-da-textDark mb-1 block">পাসওয়ার্ড <span className="text-da-red">*</span></label>
-                <div className="relative">
-                  <input type={showPassword ? "text" : "password"} value={officerForm.password} onChange={e => setOfficerForm({...officerForm, password: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 pr-8 text-sm outline-none focus:border-da-green" />
-                  <button onClick={() => setShowPassword(!showPassword)} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-textMuted">
-                    {showPassword ? <EyeOff size={14}/> : <Eye size={14}/>}
-                  </button>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div>
                   <label className="text-[11px] font-bold text-da-textDark mb-1 block">মাসিক টার্গেট</label>
                   <input type="number" value={officerForm.target} onChange={e => setOfficerForm({...officerForm, target: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
@@ -302,7 +375,7 @@ export default function OfficerPage({ onBack }: Props) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div>
                   <label className="text-[11px] font-bold text-da-textDark mb-1 block">কমিশন রেট (%)</label>
                   <input type="number" value={officerForm.commissionRate} onChange={e => setOfficerForm({...officerForm, commissionRate: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
@@ -322,7 +395,7 @@ export default function OfficerPage({ onBack }: Props) {
                   <option>Default Officer</option>
                   {rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
                 </select>
-                <p className="text-[9px] text-da-textMuted mt-1">এই অফিসারের জন্য ডিলার-মালিকানাধীন রোল অ্যাসাইন করুন।</p>
+                <p className="text-[11px] text-da-textMuted mt-1">এই অফিসারের জন্য ডিলার-মালিকানাধীন রোল অ্যাসাইন করুন।</p>
               </div>
 
               {/* অ্যাডভান্সড অপশন */}
@@ -335,7 +408,7 @@ export default function OfficerPage({ onBack }: Props) {
                 {officerForm.isAdvanced && (
                   <div className="mt-2 flex flex-col gap-2 animate-in slide-in-from-top-1 duration-200">
                     <div>
-                      <label className="text-[10px] font-bold text-da-textDark mb-1 block">কোম্পানি অ্যাক্সেস</label>
+                      <label className="text-[11px] font-bold text-da-textDark mb-1 block">কোম্পানি অ্যাক্সেস</label>
                       <div className="relative">
                         <select value={officerForm.companyAccess} onChange={e => setOfficerForm({...officerForm, companyAccess: e.target.value})} className="w-full bg-white border border-da-green/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-green outline-none appearance-none">
                           <option>All Companies (Full Access)</option>
@@ -345,7 +418,7 @@ export default function OfficerPage({ onBack }: Props) {
                       </div>
                     </div>
                     <div>
-                      <label className="text-[10px] font-bold text-da-textDark mb-1 block">রোড ও মার্কেট</label>
+                      <label className="text-[11px] font-bold text-da-textDark mb-1 block">রোড ও মার্কেট</label>
                       <div className="relative">
                         <select value={officerForm.marketAccess} onChange={e => setOfficerForm({...officerForm, marketAccess: e.target.value})} className="w-full bg-white border border-da-green/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-green outline-none appearance-none">
                           <option>All Routes & Markets (Full Access)</option>
@@ -361,7 +434,7 @@ export default function OfficerPage({ onBack }: Props) {
 
             <div className="p-2.5 bg-da-innerBg border-t border-da-cardBorder flex gap-2 shrink-0">
               <button onClick={() => setIsOfficerModalOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-lg font-bold text-xs">বাতিল</button>
-              <button onClick={handleSaveOfficer} className="flex-1 bg-da-green text-white py-2 rounded-lg font-bold text-xs shadow-md">সেভ করুন</button>
+              <button onClick={handleSaveOfficer} disabled={isSaving} className="flex-1 bg-da-green text-white py-2 rounded-lg font-bold text-xs shadow-md">সেভ করুন</button>
             </div>
           </div>
         </div>
@@ -370,7 +443,7 @@ export default function OfficerPage({ onBack }: Props) {
       {/* ================= মডাল: রোল লিস্ট দেখুন ================= */}
       {isViewRolesModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[60dvh] sm:h-auto sm:max-h-[60vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[60dvh] sm:h-auto sm:max-h-[60vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-innerBg px-3 py-2 flex justify-between items-center border-b border-da-cardBorder shrink-0">
               <h2 className="font-bold text-sm text-da-textDark">রোল তালিকা</h2>
               <button onClick={() => setIsViewRolesModalOpen(false)} className="p-1 bg-white border border-da-cardBorder rounded-full hover:bg-gray-100"><X size={16}/></button>

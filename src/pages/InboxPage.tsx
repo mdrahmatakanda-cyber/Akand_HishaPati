@@ -1,9 +1,10 @@
 // src/pages/InboxPage.tsx
 import { useState, useEffect } from 'react';
-import { ArrowLeft, Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2 } from 'lucide-react';
+import { Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import { PageHeader } from '../components/ui';
 
 interface InboxProps {
   onBack: () => void;
@@ -18,7 +19,7 @@ export default function InboxPage({ onBack }: InboxProps) {
 
   // ডেমু মোডের নোটিফিকেশন
   const demoNotifications = [
-    { id: 1, title: "স্বাগতম!", message: "Dream Agro & Fisheries অ্যাপে আপনাকে স্বাগতম।", created_at: new Date().toISOString(), type: 'success', is_read: false },
+    { id: 1, title: "স্বাগতম!", message: "আকন্দ হিসাবপাতি অ্যাপে আপনাকে স্বাগতম।", created_at: new Date().toISOString(), type: 'success', is_read: false },
     { id: 2, title: "স্টক অ্যালার্ট", message: "আপনার কিছু পণ্যের স্টক কমে গেছে। দ্রুত ক্রয় করুন।", created_at: new Date(Date.now() - 3600000).toISOString(), type: 'warning', is_read: false },
     { id: 3, title: "নতুন মেসেজ", message: "আপনার পার্টনার একটি নতুন মেসেজ পাঠিয়েছেন।", created_at: new Date(Date.now() - 7200000).toISOString(), type: 'info', is_read: true },
   ];
@@ -80,23 +81,13 @@ export default function InboxPage({ onBack }: InboxProps) {
   };
 
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full">
-      <header className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shadow-md shrink-0 z-40">
-        <div className="px-4 py-3 flex items-center gap-3">
-          <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition cursor-pointer">
-            <ArrowLeft size={20} />
-          </button>
-          <div className="flex items-center gap-2">
-            <Bell size={20} />
-            <h1 className="font-bold text-lg">ইনবক্স</h1>
-          </div>
-        </div>
-      </header>
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
+      <PageHeader title="ইনবক্স" onBack={onBack} />
 
       <main className="flex-1 overflow-y-auto p-3 flex flex-col gap-2 pb-20">
         {loading ? (
           <div className="flex justify-center items-center h-full">
-            <Loader2 className="animate-spin text-[#0B5C47]" size={32} />
+            <Loader2 className="animate-spin text-da-depotBlue" size={32} />
           </div>
         ) : notifications.length > 0 ? (
           notifications.map((item) => {
@@ -105,15 +96,15 @@ export default function InboxPage({ onBack }: InboxProps) {
               <div 
                 key={item.id} 
                 onClick={() => markAsRead(item.id, item.is_read)}
-                className={`p-3 rounded-xl shadow-sm border flex items-start gap-3 transition cursor-pointer ${item.is_read ? 'bg-gray-50 border-gray-200 opacity-70' : 'bg-white border-[#D3E4DB]'}`}
+                className={`p-3 rounded-xl shadow-sm border flex items-start gap-3 transition cursor-pointer ${item.is_read ? 'bg-gray-50 border-gray-200 opacity-70' : 'bg-white border-da-cardBorder'}`}
               >
                 <div className={`p-2 rounded-full ${bg} shrink-0`}>
                   <Icon size={20} className={color} />
                 </div>
                 <div className="flex-1">
                   <div className="flex justify-between items-center mb-1">
-                    <h3 className={`font-bold text-sm ${item.is_read ? 'text-gray-600' : 'text-[#0F2A3D]'}`}>{item.title}</h3>
-                    <span className="text-[10px] text-gray-500">{timeAgo(item.created_at)}</span>
+                    <h3 className={`font-bold text-sm ${item.is_read ? 'text-gray-600' : 'text-da-textDark'}`}>{item.title}</h3>
+                    <span className="text-[11px] text-gray-500">{timeAgo(item.created_at)}</span>
                   </div>
                   <p className="text-xs text-gray-600 leading-relaxed">{item.message}</p>
                 </div>

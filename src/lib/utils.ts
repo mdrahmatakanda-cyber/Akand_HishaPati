@@ -3,6 +3,128 @@ export function toBangla(num: number | string): string {
   return num.toString().replace(/\d/g, (d) => bnDigits[parseInt(d, 10)]);
 }
 
+// Step 2 — MONEY: সব টাকার অঙ্ক পূর্ণ টাকায় (integer taka) গোল করা হয়, যাতে
+// ভগ্নাংশের পয়সা (float dust, যেমন 100.0000001) ডাটাবেজে না যায়। পয়সায়
+// রূপান্তর (paisa-integer migration) এর আওতার বাইরে — সেটা Hazrat-এর সিদ্ধান্তের বিষয়।
+// toMoney: NaN / Infinity / null / undefined হলে 0 ফেরায়; ঋণাত্মক অঙ্ক 0-তে ক্ল্যাম্প করে।
+export function toMoney(n: number | string | null | undefined): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.round(v));
+}
+
+// সাইনসহ ব্যালেন্স (ধাপ ১, C-4): ধনাত্মক = বাকি, ঋণাত্মক = অগ্রিম।
+// ব্যালেন্স/বাকি পড়া-লেখায় সবসময় এটা — toMoney শুধু টাকার অঙ্কের জন্য,
+// ব্যালেন্সে ব্যবহার করলে অগ্রিম নীরবে মুছে যায়।
+export function toSignedMoney(n: number | string | null | undefined): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 0;
+  return Math.round(v);
+}
+
+// ইনপুট যাচাই (M-22): ঋণাত্মক/ভগ্নাংশ টাকা বা পরিমাণ সেভ হবে না —
+// নীরবে গোল/ক্ল্যাম্প না করে স্পষ্ট এরর। খালি ঘর = 0 (আবশ্যক কিনা
+// কলার ঠিক করবে)। ঠিক থাকলে null, ভুল হলে বাংলা এরর বার্তা।
+export function moneyInputError(raw: string | number | null | undefined, label = 'টাকার পরিমাণ'): string | null {
+  if (raw === '' || raw === null || raw === undefined) return null;
+  const v = Number(raw);
+  if (!Number.isFinite(v)) return `${label} সঠিক সংখ্যায় দিন`;
+  if (v < 0) return `${label} ঋণাত্মক হতে পারবে না`;
+  if (!Number.isInteger(v)) return `${label} পূর্ণ টাকায় দিন (ভগ্নাংশ চলবে না)`;
+  return null;
+}
+export function qtyInputError(raw: string | number | null | undefined, label = 'পরিমাণ'): string | null {
+  if (raw === '' || raw === null || raw === undefined) return null;
+  const v = Number(raw);
+  if (!Number.isFinite(v)) return `${label} সঠিক সংখ্যায় দিন`;
+  if (v < 0) return `${label} ঋণাত্মক হতে পারবে না`;
+  if (!Number.isInteger(v)) return `${label} পূর্ণ সংখ্যায় দিন (ভগ্নাংশ চলবে না)`;
+  return null;
+}
+
+// পেমেন্ট মাধ্যম — ইঞ্জিনের সিলেকশন ও খাতার লেবেল একই তালিকা থেকে আসে,
+// যাতে RPC-তে যাওয়া মান আর খাতায় দেখানো নাম কখনো না মেলে এমন না হয়।
+// শুধু 'cash'-ই আগে কোডে প্রমাণিত ছিল; bkash/nagad/bank নতুন মান —
+// create_sale / create_purchase RPC এগুলো গ্রহণ করে কি না, তা যাচাই হয়নি (RPC সোর্স রিপোতে নেই)।
+export const PAYMENT_METHODS = [
+  { value: 'cash', label: 'নগদ ক্যাশ (হাতে টাকা)' },
+  { value: 'bkash', label: 'বিকাশ' },
+  { value: 'nagad', label: 'নগদ (Nagad অ্যাপ)' },
+  { value: 'bank', label: 'ব্যাংক' },
+];
+
+export function paymentMethodLabel(v: string | null | undefined): string {
+  return PAYMENT_METHODS.find(m => m.value === v)?.label || 'বাকি';
+}
+
+// টাকা: হাজার-বিভাজক (কমা) + বাংলা অঙ্ক — যেমন 15000 → "১৫,০০০"।
+// toMoney (পূর্ণ টাকায় গোল) ও toBangla পুনঃব্যবহার করে; নতুন করে লেখা হয়নি।
+export function formatMoney(n: number | string | null | undefined): string {
+  // ধাপ ২: ঋণাত্মক ব্যালেন্স (অগ্রিম) মাইনাসসহ — আগে toMoney দিয়ে ০ হয়ে যেত।
+  const v = toSignedMoney(n);
+  return `${v < 0 ? '-' : ''}${toBangla(Math.abs(v).toLocaleString('en-US'))}`;
+}
+
+// ফোন নম্বর দেখানো: +৮৮ একবারই (আগে +880 থাকলে দ্বিগুণ হতো)।
+export function formatPhoneBn(raw: string | null | undefined): string {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return 'নম্বর দেওয়া হয়নি';
+  if (digits.startsWith('880')) digits = digits.slice(2);
+  else if (digits.startsWith('88') && digits.length > 11) digits = digits.slice(2);
+  if (!digits.startsWith('0')) digits = '0' + digits;
+  return `+৮৮${toBangla(digits)}`;
+}
+
+// ব্যবসার নামের শেষে থাকা "—1" / "-1" জাতীয় ডুপ্লিকেট-সাফিক্স দেখানোতে বাদ।
+export function cleanBusinessName(name: string | null | undefined): string {
+  return String(name || '').replace(/\s*[—–-]\s*\d+\s*$/, '').trim() || String(name || '');
+}
+
+// কোম্পানি লেজারের কাঁচা ইংরেজি key -> বাংলা লেবেল (সব জায়গায় একই)।
+export const LEDGER_CATEGORY_LABELS: Record<string, string> = {
+  ton_commission: 'টন কমিশন',
+  fixed_commission: 'ফিক্সড কমিশন',
+  commission: 'কমিশন',
+  rent: 'ভাড়া',
+  depot_rent: 'ডিপো ভাড়া',
+  warehouse_rent: 'গুদাম ভাড়া',
+  loading: 'লোডিং',
+  loading_unloading: 'লোডিং-আনলোডিং',
+  manager_salary: 'ম্যানেজার বেতন',
+  damage_return: 'ড্যামেজ ফেরত',
+  delivery: 'ডেলিভারি (মাল পাঠানো)',
+  payment: 'পেমেন্ট',
+  goods_receipt: 'মাল গ্রহণ',
+  bonus: 'বোনাস',
+  transport: 'পরিবহন',
+  other: 'অন্যান্য',
+};
+export function ledgerCategoryLabel(v: string | null | undefined): string {
+  if (!v) return 'অন্যান্য';
+  return LEDGER_CATEGORY_LABELS[v] || v;
+}
+
+// বাংলা তারিখ — যেমন "১০ নভেম্বর ২০২৬"। অবৈধ তারিখ হলে মূল মানটাই ফেরায়
+// (RecycleBinPage-এর স্থানীয় formatDate-এর মতো ফলব্যাক)।
+const BN_MONTHS = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+export function formatDate(val: string | number | Date): string {
+  const d = val instanceof Date ? val : new Date(val);
+  if (isNaN(d.getTime())) return String(val);
+  return `${toBangla(d.getDate())} ${BN_MONTHS[d.getMonth()]} ${toBangla(d.getFullYear())}`;
+}
+
+// পরিমাণ: অন্তত ১, পূর্ণ সংখ্যা (স্টক/কার্ট লাইনে ০ বা ভগ্নাংশ চলে না)।
+export function clampQty(n: number | string | null | undefined): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 1;
+  return Math.max(1, Math.floor(v));
+}
+
+// ডিসকাউন্ট কখনো সাবটোটালের বেশি হতে পারবে না।
+export function clampDiscount(discount: number | string | null | undefined, subtotal: number | string | null | undefined): number {
+  return Math.min(toMoney(discount), toMoney(subtotal));
+}
+
 export function numberToWordsBn(amount: number): string {
   if (amount === 0) return 'শূন্য টাকা মাত্র';
   const words: { [key: number]: string } = {
@@ -28,4 +150,152 @@ export function numberToWordsBn(amount: number): string {
     return str;
   };
   return convert(amount).trim() + ' টাকা মাত্র';
+}
+// WhatsApp নম্বর স্বাভাবিকীকরণ (শেয়ার্ড): 017... → 88017..., +880... → 880...,
+// 10-অঙ্কের 1... → 8801...; ব্যবহারযোগ্য না হলে null। wa.me লিংকে ব্যবহার হয়।
+export function normalizeWaNumber(raw: string | null | undefined): string | null {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('880')) return digits;
+  if (digits.startsWith('0')) return '880' + digits.slice(1);
+  if (digits.length === 10 && digits.startsWith('1')) return '880' + digits;
+  return digits.length >= 11 ? digits : null;
+}
+
+// =====================================================================
+// ধাপ ৩ — সংখ্যার মিল: একটাই সংজ্ঞা সব জায়গায়
+// =====================================================================
+// স্টক মূল্য, বাকি/অগ্রিম, লাভ ও তারিখ-পরিধির সংজ্ঞা এখানেই একবার —
+// ড্যাশবোর্ড/স্টক পেজ/কোম্পানি/রিপোর্ট/খাতা সবাই এগুলোই ব্যবহার করবে,
+// যাতে একই সংখ্যা পেজভেদে আলাদা না হয়।
+
+/** স্টক মূল্য: মোডের স্টক কলাম × ক্রয়মূল্য (purchase_price)।
+ *  ইনপুট হতে হবে dedupeProducts-এর পরের canonical তালিকা (একই
+ *  প্রোডাক্ট দুই ব্যবসায় থাকলে স্টক যোগ, দাম canonical row-র) —
+ *  কাঁচা row যোগ করলে ডুপ্লিকেট row-র আলাদা দামে মোট বদলে যেত
+ *  (ড্যাশবোর্ড -১,৩৩,২০০ বনাম স্টক পেজ ১,০০,৫০০ গরমিলের মূল কারণ)।
+ *  ঋণাত্মক স্টক সৎভাবে ঋণাত্মক মূল্যই দেয় — লুকানো/clamp নয়। */
+export function stockValueOf(
+  products: { stock_quantity?: number | string | null; depot_stock_quantity?: number | string | null; purchase_price?: number | string | null }[],
+  mode: 'shop' | 'depot',
+): number {
+  return (products || []).reduce((sum, p) => {
+    const qty = Number(mode === 'depot' ? p.depot_stock_quantity : p.stock_quantity) || 0;
+    return sum + qty * (Number(p.purchase_price) || 0);
+  }, 0);
+}
+
+/** কোনো প্রোডাক্টে ঋণাত্মক স্টক আছে কি না (সতর্কবার্তার জন্য)। */
+export function hasNegativeStock(
+  products: { stock_quantity?: number | string | null; depot_stock_quantity?: number | string | null }[],
+  mode: 'shop' | 'depot',
+): boolean {
+  return (products || []).some(p => (Number(mode === 'depot' ? p.depot_stock_quantity : p.stock_quantity) || 0) < 0);
+}
+
+/** বাকি/অগ্রিম ভাগ: ধনাত্মক due_balance = বাকি, ঋণাত্মক = অগ্রিম।
+ *  দুটো আলাদা মোট — অগ্রিম বাকির মোটে মেশে না (নেট করা হয় না)।
+ *  মোছা (deleted_at) পার্টি বাদ। */
+export function dueAdvanceTotals(
+  rows: { due_balance?: number | string | null; deleted_at?: string | null }[],
+): { due: number; advance: number } {
+  let due = 0;
+  let advance = 0;
+  for (const r of rows || []) {
+    if (r?.deleted_at) continue;
+    const v = toSignedMoney(r?.due_balance);
+    if (v > 0) due += v;
+    else if (v < 0) advance += -v;
+  }
+  return { due, advance };
+}
+
+/** লাভের একটাই সূত্র: বিক্রয় − ক্রয় − খরচ।
+ *  পরিধি (দোকান/ডিপো/সব ব্যবসা, সময়কাল) কলার ঠিক করে ও লেবেলে
+ *  স্পষ্ট লিখতে হবে — সূত্র সব জায়গায় এক। */
+export function profitOf(totalSales: number, totalPurchases: number, totalExpenses: number): number {
+  return toSignedMoney(totalSales) - toSignedMoney(totalPurchases) - toSignedMoney(totalExpenses);
+}
+
+export type PeriodFilter = 'day' | 'week' | 'month' | 'year' | 'all' | 'custom'
+  | 'TODAY' | 'WEEK' | 'MONTH' | 'YEAR' | 'ALL' | 'CUSTOM';
+
+/** তারিখ-পরিধির একটাই সংজ্ঞা (স্থানীয় তারিখে):
+ *  দিন = আজ, সপ্তাহ = আজসহ ৭ দিন, মাস = চলতি ক্যালেন্ডার মাস,
+ *  বছর = চলতি ক্যালেন্ডার বছর, সব সময় = কোনো সীমা নেই।
+ *  end সবসময় অন্তর্ভুক্তিমূলক (ওই দিনের ২৩:৫৯:৫৯)। */
+export function periodRange(
+  filter: PeriodFilter | string,
+  customStart?: string,
+  customEnd?: string,
+  now: Date = new Date(),
+): { start: Date | null; end: Date | null } {
+  const f = String(filter || 'all').toLowerCase();
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const endOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+  if (f === 'day' || f === 'today') return { start: startOfDay(now), end: endOfDay(now) };
+  if (f === 'week') {
+    const s = startOfDay(now);
+    s.setDate(s.getDate() - 6);
+    return { start: s, end: endOfDay(now) };
+  }
+  if (f === 'month') {
+    return {
+      start: new Date(now.getFullYear(), now.getMonth(), 1),
+      end: endOfDay(new Date(now.getFullYear(), now.getMonth() + 1, 0)),
+    };
+  }
+  if (f === 'year') {
+    return { start: new Date(now.getFullYear(), 0, 1), end: endOfDay(new Date(now.getFullYear(), 11, 31)) };
+  }
+  if (f === 'custom') {
+    if (!customStart || !customEnd) return { start: null, end: null };
+    return {
+      start: new Date(customStart + 'T00:00:00'),
+      end: new Date(customEnd + 'T23:59:59'),
+    };
+  }
+  return { start: null, end: null }; // all
+}
+
+/** কোনো তারিখ নির্বাচিত পরিধিতে পড়ে কি না। কাস্টমে তারিখ না দিলে
+ *  false (চুপচাপ সব দেখানো নয়)। অবৈধ তারিখ false। */
+export function inPeriod(
+  dateValue: string | number | Date | null | undefined,
+  filter: PeriodFilter | string,
+  customStart?: string,
+  customEnd?: string,
+  now: Date = new Date(),
+): boolean {
+  const f = String(filter || 'all').toLowerCase();
+  if (f === 'all') return true;
+  if (f === 'custom' && (!customStart || !customEnd)) return false;
+  const t = dateValue instanceof Date ? dateValue.getTime() : new Date(dateValue ?? NaN).getTime();
+  if (!Number.isFinite(t)) return false;
+  const { start, end } = periodRange(filter, customStart, customEnd, now);
+  if (start && t < start.getTime()) return false;
+  if (end && t > end.getTime()) return false;
+  return true;
+}
+
+/** পরিধির বাংলা লেবেল — যেমন "০১ ডিসেম্বর ২০২৬ - ৩১ ডিসেম্বর ২০২৬"। */
+export function periodRangeLabel(
+  filter: PeriodFilter | string,
+  customStart?: string,
+  customEnd?: string,
+  now: Date = new Date(),
+): string {
+  const f = String(filter || 'all').toLowerCase();
+  if (f === 'all') return 'সব সময়';
+  if (f === 'custom' && (!customStart || !customEnd)) return 'তারিখ নির্বাচন করুন';
+  const { start, end } = periodRange(filter, customStart, customEnd, now);
+  if (!start || !end) return 'সব সময়';
+  if (f === 'day' || f === 'today') return formatDate(start);
+  return `${formatDate(start)} - ${formatDate(end)}`;
+}
+
+/** স্থানীয় তারিখ YYYY-MM-DD (UTC নয় — ঢাকার ভোরে আগের দিন নয়)। */
+export function localDateStr(d: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }

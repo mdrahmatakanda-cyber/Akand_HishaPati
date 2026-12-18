@@ -1,40 +1,124 @@
-import { useState, useEffect, useRef } from 'react';
-import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail } from 'lucide-react';
-import DashboardPage from './pages/DashboardPage';
-import DepotDashboardPage from './pages/depot/DepotDashboardPage';
-import DepotStockPage from './pages/depot/DepotStockPage';
-import DepotDealerPage from './pages/depot/DepotDealerPage';
-import DepotOfficerPage from './pages/depot/DepotOfficerPage';
-import DepotBonusPage from './pages/depot/DepotBonusPage';
-import DepotCompanyPage from './pages/depot/DepotCompanyPage';
-import DepotStockInPage from './pages/depot/DepotStockInPage';
-import DepotExpensePage from './pages/depot/DepotExpensePage';
-import DepotReportsPage from './pages/depot/DepotReportsPage';
-import DepotTransferPage from './pages/depot/DepotTransferPage';
-import DepotSalesKhataPage from './pages/depot/DepotSalesKhataPage';
-import DepotPurchaseKhataPage from './pages/depot/DepotPurchaseKhataPage';
+import { useState, useEffect, useRef, lazy, Suspense, Component, type ReactNode, type ErrorInfo } from 'react';
+import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail,
+  Home, BookOpenText, Boxes, LayoutGrid, Store, Warehouse, ReceiptText, PackagePlus,
+  HandCoins, Banknote, Contact, PackageSearch, ClipboardList, TrendingUp, Truck,
+  Building2, WalletCards, Handshake, Megaphone, KeyRound, Hourglass, ShieldCheck,
+  Printer, Recycle, Calculator, HelpCircle, Inbox, ArrowRightLeft, Gift, Repeat } from 'lucide-react';
 
-import {
-  PurchasePage, SalePage,
-  PurchaseKhataPage, SaleKhataPage, DueKhataPage, ExpenseKhataPage,
-  ContactsPage, ProductListPage, StockPage, ReportsPage,
-  SrPage, MarketPage, CompanyPage,
-  CashboxPage, PartnersPage, MarketingPage, AppAccessPage,
-  ExpiredPage, WarrantyPage, PrinterPage, RecycleBinPage
-} from './pages';
+// পাতাগুলো lazy-load করা: প্রতিটি পাতা আলাদা chunk হিসেবে লোড হয়, প্রথম
+// লোডে শুধু দরকারি কোড আসে। barrel ('./pages') দিয়ে import করা হয়নি —
+// barrel দিয়ে করলে সব পাতা এক chunk-এ জড়ো হয়ে splitting নষ্ট হতো।
+// AuthPage / SetupBusinessPage ইচ্ছাকৃতভাবে eager: এগুলো লগইন/সেটআপের
+// গেট-স্ক্রিন, প্রথম পেইন্টেই লাগে, আর ছোট।
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const DepotDashboardPage = lazy(() => import('./pages/depot/DepotDashboardPage'));
+const DepotStockPage = lazy(() => import('./pages/depot/DepotStockPage'));
+const DepotDealerPage = lazy(() => import('./pages/depot/DepotDealerPage'));
+const DepotOfficerPage = lazy(() => import('./pages/depot/DepotOfficerPage'));
+const DepotBonusPage = lazy(() => import('./pages/depot/DepotBonusPage'));
+const DepotCompanyPage = lazy(() => import('./pages/depot/DepotCompanyPage'));
+const DepotStockInPage = lazy(() => import('./pages/depot/DepotStockInPage'));
+const DepotExpensePage = lazy(() => import('./pages/depot/DepotExpensePage'));
+const DepotReportsPage = lazy(() => import('./pages/depot/DepotReportsPage'));
+const DepotTransferPage = lazy(() => import('./pages/depot/DepotTransferPage'));
+const DepotSalesKhataPage = lazy(() => import('./pages/depot/DepotSalesKhataPage'));
+const DepotPurchaseKhataPage = lazy(() => import('./pages/depot/DepotPurchaseKhataPage'));
 
-import InboxPage from './pages/InboxPage';
-import HelpPage from './pages/HelpPage';
-import MenuPage from './pages/MenuPage';
-import CalculatorPage from './pages/CalculatorPage';
-import TransactionDetailsPage from './pages/TransactionDetailsPage';
-import NewExpensePage from './pages/NewExpensePage';
-import ExpenseHistoryPage from './pages/ExpenseHistoryPage';
+const PurchasePage = lazy(() => import('./pages/PurchasePage'));
+const SalePage = lazy(() => import('./pages/SalePage'));
+const PurchaseKhataPage = lazy(() => import('./pages/PurchaseKhataPage'));
+const SaleKhataPage = lazy(() => import('./pages/SaleKhataPage'));
+const DueKhataPage = lazy(() => import('./pages/DueKhataPage'));
+const ExpenseKhataPage = lazy(() => import('./pages/ExpenseKhataPage'));
+const ContactsPage = lazy(() => import('./pages/ContactsPage'));
+const ProductListPage = lazy(() => import('./pages/ProductListPage'));
+const StockPage = lazy(() => import('./pages/StockPage'));
+const ReportsPage = lazy(() => import('./pages/ReportsPage'));
+const SrPage = lazy(() => import('./pages/SrPage'));
+const MarketPage = lazy(() => import('./pages/MarketPage'));
+const CompanyPage = lazy(() => import('./pages/CompanyPage'));
+const CashboxPage = lazy(() => import('./pages/CashboxPage'));
+const PartnersPage = lazy(() => import('./pages/PartnersPage'));
+const MarketingPage = lazy(() => import('./pages/MarketingPage'));
+const AppAccessPage = lazy(() => import('./pages/AppAccessPage'));
+const ExpiredPage = lazy(() => import('./pages/ExpiredPage'));
+const WarrantyPage = lazy(() => import('./pages/WarrantyPage'));
+const PrinterPage = lazy(() => import('./pages/PrinterPage'));
+const RecycleBinPage = lazy(() => import('./pages/RecycleBinPage'));
+
+const InboxPage = lazy(() => import('./pages/InboxPage'));
+const HelpPage = lazy(() => import('./pages/HelpPage'));
+const MenuPage = lazy(() => import('./pages/MenuPage'));
+const CalculatorPage = lazy(() => import('./pages/CalculatorPage'));
+const TransactionDetailsPage = lazy(() => import('./pages/TransactionDetailsPage'));
+const NewExpensePage = lazy(() => import('./pages/NewExpensePage'));
+const ExpenseHistoryPage = lazy(() => import('./pages/ExpenseHistoryPage'));
 import AuthPage from './pages/AuthPage';
 import SetupBusinessPage from './pages/SetupBusinessPage';
 
-import { AppProvider } from './context/AppContext';
+// Lazy chunk লোড ব্যর্থ হলে (নেটওয়ার্ক সমস্যা / পুরনো ক্যাশ) ফাঁকা স্ক্রিনের
+// বদলে বাংলা ফলব্যাক + আবার চেষ্টা করার বোতাম দেখায়। রিট্রাইয়ে পাতা রিলোড
+// হয়, কারণ ব্যর্থ lazy import-এর promise React ক্যাশ করে রাখে — শুধু
+// state রিসেট করলে একই ব্যর্থতাই আবার ছুড়ে দিত।
+class PageErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('পাতা লোড করতে সমস্যা:', error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center p-6 text-center">
+          <AlertTriangle size={40} className="text-amber-500 mb-4" />
+          <p className="text-base font-bold text-gray-800 mb-1">পাতাটি লোড করা যায়নি</p>
+          <p className="text-sm text-gray-500 mb-5">ইন্টারনেট কানেকশন চেক করে আবার চেষ্টা করুন।</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="bg-da-depotBlue text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition"
+          >
+            আবার চেষ্টা করুন
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// Lazy পাতা লোড হওয়ার সময় দেখানো ফলব্যাক (অ্যাপের লোডিং স্টাইলের সাথে মিলিয়ে)।
+function PageLoadingFallback() {
+  return (
+    <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center">
+      <Loader2 size={40} className="text-da-depotBlue animate-spin mb-4" />
+      <p className="text-sm font-bold text-gray-500">লোড হচ্ছে...</p>
+    </div>
+  );
+}
+
+// ধাপ ১ (M-1): ডেমো মোড চালু থাকলে সব স্ক্রিনে স্পষ্ট ব্যানার —
+// লগইন/অপেক্ষমাণ/সেটআপসহ। এখান থেকে সরাসরি বন্ধও করা যায়।
+function DemoBanner() {
+  const { isDemoMode, toggleDemoMode } = useAppContext();
+  if (!isDemoMode) return null;
+  return (
+    <div className="bg-red-600 text-white text-xs py-2 px-3 flex items-center justify-center gap-2 shadow sticky top-0 z-[200] text-center">
+      <AlertTriangle size={14} className="shrink-0" />
+      <span className="font-bold">ডেমো মোড চালু আছে — এখানে যা সেভ করবেন তা আসল হিসাবে যাবে না।</span>
+      <button onClick={toggleDemoMode} className="bg-white text-red-700 font-bold px-2.5 py-0.5 rounded-lg shrink-0 active:scale-95 transition">ডেমো বন্ধ করুন</button>
+    </div>
+  );
+}
+
+import { AppProvider, useAppContext } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { supabase } from './lib/supabase';
+import { demoStaffMembers, demoRoles } from './lib/demoData';
 import InstallPWA from './components/InstallPWA';
 import { GlobalToast } from './components/PremiumToast';
 
@@ -62,8 +146,127 @@ const defaultModeConfig: ModeConfig = {
   others: { shop: true, depot: true, general: true },
 };
 
+// AppAccessPage-র দায়িত্বের বিভাগ → App.tsx-র স্ক্রিন। ধাপ ৪ (M-29):
+// সব স্ক্রিনই ম্যাপে আছে — reports/cashbox/partners/recycle_bin/app_access
+// সহ কোনো স্ক্রিন রোল-ব্যবস্থার বাইরে খোলা নয়। 'সাধারণ' (ড্যাশবোর্ড/মেনু/
+// সাহায্য) পুরনো রোলে key না থাকলে খোলা থাকে যাতে স্টাফ লগআউটের পথ না
+// হারায়; বাকি বিভাগে key না থাকলে স্টাফের জন্য বন্ধ (fail-closed)।
+// মালিকের জন্য সবসময় সব খোলা — মালিক কখনো আটকাবেন না।
+const ROLE_SCREEN_MAP: Record<string, ScreenKey[]> = {
+  'সাধারণ': ['dashboard', 'menu', 'help', 'inbox', 'calculator'],
+  'কেনা': ['purchase'],
+  'বিক্রি করুন': ['sale'],
+  'কেনার খাতা': ['purchase_khata', 'depot_purchase_khata', 'purchase_details'],
+  'বিক্রির খাতা': ['sale_khata', 'depot_sales_khata', 'sale_details'],
+  'বাকি': ['due_khata'],
+  'খরচ': ['expense_khata', 'new_expense', 'expense_history'],
+  'যোগাযোগ': ['contacts', 'market', 'sr', 'company'],
+  'প্রোডাক্ট লিস্ট': ['product_list'],
+  'স্টকের হিসাব': ['stock', 'depot', 'bonus', 'expired', 'warranty'],
+  'মার্কেটিং': ['marketing'],
+  'রিপোর্ট': ['reports'],
+  'ক্যাশবক্স': ['cashbox'],
+  'পার্টনার': ['partners'],
+  'রিসাইকেল বিন': ['recycle_bin'],
+  'প্রিন্টার': ['printer'],
+  'অ্যাপ অ্যাক্সেস': ['app_access'],
+};
+
+// স্টাফের রোল/পারমিশন পড়া না গেলে সীমিত অবস্থা: শুধু সাধারণ স্ক্রিন।
+const LIMITED_DENIED: ScreenKey[] = Object.entries(ROLE_SCREEN_MAP)
+  .filter(([category]) => category !== 'সাধারণ')
+  .flatMap(([, screens]) => screens);
+
 function AppContent() {
-  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut } = useAuth();
+  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut, isPasswordRecovery, profileLoadError, accessKind, isOwnerOfActiveBusiness, staffRole, canAccessAppAccess, refreshAuth } = useAuth();
+  const { isDemoMode } = useAppContext();
+
+  // রোল-ভিত্তিক বাধা: null = এখনো যাচাই চলছে। ধাপ ৪ (M-29): fail-open
+  // শুধু মালিকের জন্য; স্টাফের ক্ষেত্রে এরর/তথ্য না থাকলে সীমিত।
+  const [deniedScreens, setDeniedScreens] = useState<Set<ScreenKey> | null>(null);
+  const [roleLoading, setRoleLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
+
+  // বর্তমান ইউজারের রোল পড়া: staff_members.role → custom_roles.permissions
+  // (+ settings: 'রিসাইকেল বিন' সেটিং বন্ধ থাকলে ওই স্ক্রিনও বন্ধ)।
+  useEffect(() => {
+    let cancelled = false;
+    const loadRole = async () => {
+      if (!user?.email || !activeBusiness?.id) {
+        if (!cancelled) { setDeniedScreens(null); setRoleLoading(false); }
+        return;
+      }
+      if (!cancelled) setRoleLoading(true);
+      try {
+        // মালিক: সবসময় সব খোলা, কোনো query-ই লাগে না।
+        if (!isDemoMode && isOwnerOfActiveBusiness) {
+          if (!cancelled) { setDeniedScreens(new Set()); setRoleLoading(false); }
+          return;
+        }
+        let roleName: string | null = null;
+        let permissions: Record<string, boolean> | null = null;
+        let settings: Record<string, boolean> | null = null;
+        if (isDemoMode) {
+          const staff = demoStaffMembers.find(s => s.email === user.email);
+          roleName = staff?.role || 'OWNER';
+          if (roleName !== 'OWNER') {
+            const demoRole = demoRoles.find(r => r.name === roleName);
+            permissions = demoRole?.permissions || null;
+            settings = (demoRole as any)?.settings || null;
+          }
+        } else {
+          roleName = staffRole;
+          if (roleName && roleName !== 'OWNER') {
+            // নেট ঝুলে থাকলে স্টাফ অনির্দিষ্টকাল লোডিংয়ে আটকাবে না —
+            // ৮ সেকেন্ডে উত্তর না এলে সীমিত অবস্থা (আবার ঢুকলে যাচাই হবে)।
+            const roleQuery = supabase
+              .from('custom_roles').select('permissions, settings')
+              .eq('business_id', activeBusiness.id).eq('name', roleName).maybeSingle();
+            const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 8000));
+            const result: any = await Promise.race([roleQuery, timeout]);
+            if (result && !result.error && result.data) {
+              permissions = result.data.permissions || null;
+              settings = result.data.settings || null;
+            }
+          }
+        }
+        if (roleName === 'OWNER') {
+          if (!cancelled) { setDeniedScreens(new Set()); setRoleLoading(false); }
+          return;
+        }
+        // স্টাফ কিন্তু রোল/পারমিশন নেই বা পড়া যায়নি → সীমিত (M-29)।
+        if (!roleName || !permissions) {
+          if (!cancelled) { setDeniedScreens(new Set(LIMITED_DENIED)); setRoleLoading(false); }
+          return;
+        }
+        const denied = new Set<ScreenKey>();
+        for (const [category, screens] of Object.entries(ROLE_SCREEN_MAP)) {
+          if (category === 'সাধারণ') {
+            if (permissions[category] === false) screens.forEach(s => denied.add(s));
+          } else if (!permissions[category]) {
+            screens.forEach(s => denied.add(s));
+          }
+        }
+        // roleSettings সত্যিই পড়া হয়: রিসাইকেল বিন সেটিং বন্ধ = স্ক্রিন বন্ধ।
+        if (settings && settings['রিসাইকেল বিন'] === false) denied.add('recycle_bin');
+        // অ্যাপ অ্যাক্সেস রোল-পারমিশন দিয়েও খোলে না — শুধু মালিক/OWNER (C-9)।
+        denied.add('app_access');
+        if (!cancelled) { setDeniedScreens(denied); setRoleLoading(false); }
+      } catch {
+        if (!cancelled) {
+          setDeniedScreens(isOwnerOfActiveBusiness ? new Set() : new Set(LIMITED_DENIED));
+          setRoleLoading(false);
+        }
+      }
+    };
+    loadRole();
+    return () => { cancelled = true; };
+  }, [user?.email, activeBusiness?.id, isDemoMode, isOwnerOfActiveBusiness, staffRole]);
+
+  const handleRetryAuth = async () => {
+    setRetrying(true);
+    try { await refreshAuth(); } finally { setRetrying(false); }
+  };
 
   const [currentScreen, setCurrentScreen] = useState<ScreenKey>(() => {
     const saved = localStorage.getItem('currentScreen');
@@ -86,7 +289,17 @@ function AppContent() {
     localStorage.setItem('appMode', currentMode);
   }, [currentMode]);
 
-  const [modeConfig, setModeConfig] = useState<ModeConfig>(defaultModeConfig);
+  // ধাপ ২ (M-3): মোড সেটিংস localStorage-এ স্থায়ী — রিলোডে আগের অবস্থা নয়।
+  const [modeConfig, setModeConfig] = useState<ModeConfig>(() => {
+    try {
+      const saved = localStorage.getItem('modeConfig');
+      if (saved) return { ...defaultModeConfig, ...JSON.parse(saved) };
+    } catch { /* ignore */ }
+    return defaultModeConfig;
+  });
+  useEffect(() => {
+    try { localStorage.setItem('modeConfig', JSON.stringify(modeConfig)); } catch { /* ignore */ }
+  }, [modeConfig]);
 
   const [selectedTransactionId, setSelectedTransactionId] = useState<string | null>(() => {
     return localStorage.getItem('selectedTransactionId') || null;
@@ -193,34 +406,66 @@ function AppContent() {
 
   if (isLoading) {
     return (
-      <div className="h-[100dvh] bg-[#EFF6F3] flex flex-col items-center justify-center">
-        <Loader2 size={40} className="text-[#1E88E5] animate-spin mb-4" />
+      <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center">
+        <Loader2 size={40} className="text-da-depotBlue animate-spin mb-4" />
         <p className="text-sm font-bold text-gray-500">লোড হচ্ছে...</p>
       </div>
     );
   }
 
-  if (!user) return <AuthPage />;
+  if (isPasswordRecovery) return <><DemoBanner /><AuthPage /><GlobalToast /></>;
 
-  // ✅ Pending স্ক্রিন (ইউজার অ্যাডমিন দ্বারা অনুমোদিত না হলে)
-  if (user && userStatus === 'pending') {
+  if (!user) return <><DemoBanner /><AuthPage /><GlobalToast /></>;
+
+  // ধাপ ৪ (M-27, Minor 15): শুধু approved ইউজারই অ্যাপে ঢুকবে।
+  // pending / rejected / blocked / অজানা স্ট্যাটাস — প্রতিটির স্পষ্ট
+  // স্ক্রিন, আবার-চেষ্টা বোতাম ও লগআউটের পথ আছে; কেউ আটকে থাকবে না।
+  if (user && userStatus !== 'approved') {
     const userName = user.user_metadata?.name || 'ইউজার';
     const userPhone = user.user_metadata?.phone || '';
     const userEmail = user.email || '';
+    const isPending = userStatus === 'pending';
+    const isRejected = userStatus === 'rejected';
+    const isBlocked = userStatus === 'blocked';
 
-    const whatsappMessage = encodeURIComponent(`আসসালামু আলাইকুম, আমি ${userName} (${userPhone})। আমি Hishabpati অ্যাপে রেজিস্ট্রেশন করেছি। অনুগ্রহ করে আমার অ্যাকাউন্টটি অনুমোদন করুন।`);
-    const emailSubject = encodeURIComponent(`Hishabpati Account Approval Request - ${userName}`);
-    const emailBody = encodeURIComponent(`আসসালামু আলাইকুম,\n\nআমি ${userName} (${userPhone})।\nআমার ইমেইল: ${userEmail}\n\nআমি Hishabpati অ্যাপে রেজিস্ট্রেশন করেছি। অনুগ্রহ করে আমার অ্যাকাউন্টটি অনুমোদন করুন।\n\nধন্যবাদ।`);
+    const whatsappMessage = encodeURIComponent(`আসসালামু আলাইকুম, আমি ${userName} (${userPhone})। আমি আকন্দ হিসাবপাতি অ্যাপে রেজিস্ট্রেশন করেছি। অনুগ্রহ করে আমার অ্যাকাউন্টটি অনুমোদন করুন।`);
+    const emailSubject = encodeURIComponent(`Akand HisabPati Account Approval Request - ${userName}`);
+    const emailBody = encodeURIComponent(`আসসালামু আলাইকুম,\n\nআমি ${userName} (${userPhone})।\nআমার ইমেইল: ${userEmail}\n\nআমি আকন্দ হিসাবপাতি অ্যাপে রেজিস্ট্রেশন করেছি। অনুগ্রহ করে আমার অ্যাকাউন্টটি অনুমোদন করুন।\n\nধন্যবাদ।`);
+
+    const title = profileLoadError || userStatus === 'unknown'
+      ? 'তথ্য লোড করা যায়নি'
+      : isPending ? 'অনুমোদনের অপেক্ষায়!'
+      : isRejected ? 'অনুরোধ গ্রহণ করা হয়নি'
+      : isBlocked ? 'অ্যাকাউন্ট বন্ধ আছে'
+      : 'অনুমোদনের অপেক্ষায়!';
+    const message = profileLoadError || userStatus === 'unknown'
+      ? 'ইন্টারনেট বা সার্ভারের সমস্যায় আপনার তথ্য আনা যায়নি। আবার চেষ্টা করুন।'
+      : isPending
+        ? 'আপনার অ্যাকাউন্টটি বর্তমানে অ্যাডমিনের অনুমোদনের জন্য অপেক্ষা করছে। অনুমোদন পেলে নিচের "আবার চেষ্টা করুন" বোতামে চাপ দিন। দ্রুত অনুমোদন পেতে নিচের বাটনগুলো ব্যবহার করে যোগাযোগ করুন।'
+        : isRejected
+          ? 'আপনার অ্যাকাউন্টের অনুরোধটি অ্যাডমিন গ্রহণ করেননি। প্রয়োজনে অ্যাডমিনের সাথে যোগাযোগ করুন।'
+          : isBlocked
+            ? 'আপনার অ্যাকাউন্টটি অ্যাডমিন বন্ধ করে রেখেছেন। প্রয়োজনে অ্যাডমিনের সাথে যোগাযোগ করুন।'
+            : 'আপনার অ্যাকাউন্টের অবস্থা যাচাই করা যাচ্ছে না। আবার চেষ্টা করুন, না হলে অ্যাডমিনের সাথে যোগাযোগ করুন।';
 
     return (
-      <div className="h-[100dvh] flex flex-col items-center justify-center bg-[#EFF6F3] p-5 text-center">
-        <div className="w-20 h-20 bg-[#0B5C47]/10 text-[#0B5C47] rounded-full flex items-center justify-center mb-4">
+      <div className="min-h-[100dvh] flex flex-col bg-da-depotBg text-center">
+        <DemoBanner />
+        <div className="flex-1 flex flex-col items-center justify-center p-5">
+        <div className="w-20 h-20 bg-da-depotBlue/10 text-da-depotBlue rounded-full flex items-center justify-center mb-4">
           <AlertTriangle size={40} />
         </div>
-        <h1 className="text-xl font-bold text-[#0B5C47] mb-2">অনুমোদনের অপেক্ষায়!</h1>
-        <p className="text-gray-600 mb-6 text-sm px-4">আপনার অ্যাকাউন্টটি বর্তমানে অ্যাডমিনের অনুমোদনের জন্য অপেক্ষা করছে। দ্রুত অনুমোদন পেতে নিচের বাটনগুলো ব্যবহার করে যোগাযোগ করুন।</p>
+        <h1 className="text-xl font-bold text-da-depotNavy mb-2">{title}</h1>
+        <p className="text-gray-600 mb-6 text-sm px-4 max-w-md">{message}</p>
 
         <div className="flex flex-col gap-3 w-full max-w-xs mb-6">
+          <button
+            onClick={handleRetryAuth}
+            disabled={retrying}
+            className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition disabled:opacity-60"
+          >
+            {retrying ? <Loader2 size={18} className="animate-spin" /> : null} আবার চেষ্টা করুন
+          </button>
           {/* হোয়াটসঅ্যাপ বাটন */}
           <a
             href={`https://wa.me/8801752005057?text=${whatsappMessage}`}
@@ -234,7 +479,7 @@ function AppContent() {
           {/* ইমেইল বাটন */}
           <a
             href={`mailto:mdrahmatakanda@gmail.com?subject=${emailSubject}&body=${emailBody}`}
-            className="w-full bg-white border-2 border-[#1E88E5] text-[#1E88E5] py-3 rounded-xl font-bold shadow-sm flex justify-center items-center gap-2 active:scale-95 transition"
+            className="w-full bg-white border-2 border-da-depotBlue text-da-depotBlue py-3 rounded-xl font-bold shadow-sm flex justify-center items-center gap-2 active:scale-95 transition"
           >
             <Mail size={18} /> ইমেইল করুন
           </a>
@@ -243,22 +488,76 @@ function AppContent() {
         <button onClick={signOut} className="text-gray-500 font-bold text-sm hover:underline mt-2">
           অথবা লগআউট করুন
         </button>
+        </div>
       </div>
     );
   }
 
-  if (user && !activeBusiness) return <SetupBusinessPage />;
+  // ধাপ ৪ (M-27): স্টাফ হিসেবে যুক্ত কিন্তু ব্যবসা লোড হয়নি — নিজের নতুন
+  // দোকান বানানোর স্ক্রিনে পড়বে না; আবার-চেষ্টা + মালিককে জানানোর পথ।
+  if (user && !activeBusiness && accessKind === 'staff_unlinked') {
+    return (
+      <div className="min-h-[100dvh] flex flex-col bg-da-depotBg text-center">
+        <DemoBanner />
+        <div className="flex-1 flex flex-col items-center justify-center p-5">
+          <div className="w-20 h-20 bg-da-depotBlue/10 text-da-depotBlue rounded-full flex items-center justify-center mb-4">
+            <AlertTriangle size={40} />
+          </div>
+          <h1 className="text-xl font-bold text-da-depotNavy mb-2">ব্যবসার সাথে যুক্ত হওয়া যায়নি</h1>
+          <p className="text-gray-600 mb-6 text-sm px-4 max-w-md">
+            আপনাকে স্টাফ হিসেবে যুক্ত করা হয়েছে, কিন্তু মালিকের ব্যবসার তথ্য এখনো লোড হয়নি।
+            ইন্টারনেট চেক করে আবার চেষ্টা করুন। তবু না হলে মালিককে বলুন অ্যাপ অ্যাক্সেস থেকে
+            আপনার অনুমোদন ও ইমেইল ঠিক আছে কিনা দেখতে।
+          </p>
+          <div className="flex flex-col gap-3 w-full max-w-xs">
+            <button onClick={handleRetryAuth} disabled={retrying} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition disabled:opacity-60">
+              {retrying ? <Loader2 size={18} className="animate-spin" /> : null} আবার চেষ্টা করুন
+            </button>
+            <button onClick={signOut} className="text-gray-500 font-bold text-sm hover:underline">লগআউট করুন</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (user && !activeBusiness) return <><DemoBanner /><SetupBusinessPage /></>;
 
   const renderScreen = () => {
+    // ধাপ ৪ (C-9): অ্যাপ অ্যাক্সেস রুট-স্তরেও শুধু মালিক/OWNER-এর জন্য —
+    // মেনু লুকানো থাকলেও সরাসরি স্ক্রিনে এলেও খুলবে না (ডেমোতে খোলা)।
+    if (currentScreen === 'app_access' && !isDemoMode && !canAccessAppAccess) {
+      return (
+        <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center p-5 text-center">
+          <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mb-4">
+            <AlertTriangle size={32} />
+          </div>
+          <h1 className="text-lg font-bold text-gray-800 mb-2">এই পাতা শুধু মালিকের জন্য</h1>
+          <p className="text-gray-600 mb-6 text-sm">ইউজার ও অ্যাক্সেস ব্যবস্থাপনা শুধু ব্যবসার মালিকই করতে পারেন।</p>
+          <button onClick={goBack} className="bg-da-depotBlue text-white px-6 py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition">ফিরে যান</button>
+        </div>
+      );
+    }
+    // রোল যাচাই চলাকালে স্টাফের স্ক্রিন আগেভাগে খুলে যাবে না।
+    if (roleLoading && !isDemoMode && !isOwnerOfActiveBusiness && currentScreen !== 'dashboard') {
+      return <PageLoadingFallback />;
+    }
+    // রোল-ভিত্তিক বাধা (UI-স্তর): অনুমতি নেই এমন স্ক্রিন খুললে অস্বীকৃতি দেখানো হয়।
+    if (deniedScreens?.has(currentScreen)) {
+      return (
+        <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center p-5 text-center">
+          <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mb-4">
+            <AlertTriangle size={32} />
+          </div>
+          <h1 className="text-lg font-bold text-gray-800 mb-2">এই পাতার অনুমতি আপনার নেই</h1>
+          <p className="text-gray-600 mb-6 text-sm">আপনার পদবীতে এই স্ক্রিনের অনুমতি দেওয়া হয়নি। প্রয়োজন হলে অ্যাডমিনের সাথে যোগাযোগ করুন।</p>
+          <button onClick={goBack} className="bg-da-depotBlue text-white px-6 py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition">ফিরে যান</button>
+        </div>
+      );
+    }
+
     if (currentScreen === 'dashboard') {
       return (
         <>
-          {!isOnline && (
-            <div className="bg-amber-600 text-white text-xs py-1.5 px-4 text-center flex items-center justify-center gap-2 shadow sticky top-0 z-50">
-              <WifiOff size={14} />
-              <span>আপনি বর্তমানে <strong>অফলাইনে</strong> আছেন। সব হিসাব দেখা যাবে, তবে নতুন কোনো তথ্য সেভ হবে না।</span>
-            </div>
-          )}
           {currentMode === 'depot' ? (
             <DepotDashboardPage onNavigate={navigateTo} onToggleMode={handleToggleMode} />
           ) : (
@@ -269,7 +568,7 @@ function AppContent() {
     }
 
     if (currentScreen === 'inbox') return <InboxPage onBack={goBack} />;
-    if (currentScreen === 'help') return <HelpPage onBack={goBack} />;
+    if (currentScreen === 'help') return <HelpPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'menu') {
       return (
         <MenuPage
@@ -311,7 +610,7 @@ function AppContent() {
     if (currentScreen === 'sale_details') return <TransactionDetailsPage onBack={goBack} type="sale" transactionId={selectedTransactionId} />;
 
     if (currentScreen === 'contacts') return <ContactsPage onBack={goBack} />;
-    if (currentScreen === 'product_list') return <ProductListPage onBack={goBack} />;
+    if (currentScreen === 'product_list') return <ProductListPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'stock') {
       return currentMode === 'depot'
         ? <DepotStockPage onBack={goBack} onNavigate={navigateTo} />
@@ -330,7 +629,7 @@ function AppContent() {
     }
 
     if (currentScreen === 'depot') {
-      return <DepotTransferPage onBack={goBack} />;
+      return <DepotTransferPage onBack={goBack} onNavigate={navigateTo} />;
     }
 
     if (currentScreen === 'bonus') return <DepotBonusPage onBack={goBack} />;
@@ -351,15 +650,43 @@ function AppContent() {
     if (currentScreen === 'app_access') return <AppAccessPage onBack={goBack} />;
     if (currentScreen === 'expired') return <ExpiredPage onBack={goBack} />;
     if (currentScreen === 'warranty') return <WarrantyPage onBack={goBack} />;
-    if (currentScreen === 'printer') return <PrinterPage onBack={goBack} />;
+    if (currentScreen === 'printer') return <PrinterPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'recycle_bin') return <RecycleBinPage onBack={goBack} />;
 
     return null;
   };
 
+  // অফলাইন ব্যানার: সব স্ক্রিনের ওপরে একটাই ব্যানার (আগে শুধু ড্যাশবোর্ডে
+  // ছিল)। লগইন/অপেক্ষমাণ/সেটআপ স্ক্রিনে দেখায় না — ওগুলো early return-এর পরে।
   return (
     <>
-      {renderScreen()}
+      <DemoBanner />
+      {!isOnline && (
+        <div className="bg-amber-600 text-white text-xs py-1.5 px-4 text-center flex items-center justify-center gap-2 shadow sticky top-0 z-50">
+          <WifiOff size={14} />
+          <span>ইন্টারনেট নেই — আগের তথ্য দেখানো হচ্ছে। নতুন কিছু সেভ হবে না।</span>
+        </div>
+      )}
+      {/* ধাপ ২: desktop-এ বামে sidebar নেভিগেশন (সব অপশন), মোবাইলে
+          আগের মতো bottom nav (ড্যাশবোর্ডে) — একই অপশন দুই জায়গাতেই। */}
+      <div className="has-sidebar flex h-[100dvh] w-full overflow-hidden bg-da-depotBg">
+        <DesktopSidebar
+          currentScreen={currentScreen}
+          currentMode={currentMode}
+          businessName={activeBusiness?.name || ''}
+          onNavigate={navigateTo}
+          onToggleMode={handleToggleMode}
+          deniedScreens={roleLoading && !isDemoMode && !isOwnerOfActiveBusiness ? new Set(LIMITED_DENIED) : deniedScreens}
+          showAppAccess={isDemoMode || canAccessAppAccess}
+        />
+        <div className="flex-1 min-w-0 h-full">
+          <PageErrorBoundary>
+            <Suspense fallback={<PageLoadingFallback />}>
+              {renderScreen()}
+            </Suspense>
+          </PageErrorBoundary>
+        </div>
+      </div>
 
       <InstallPWA />
       <GlobalToast />
@@ -367,13 +694,13 @@ function AppContent() {
       {showExitModal && (
         <div className="fixed inset-0 bg-black/50 z-[999] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-[#0B5C47] p-4 flex flex-col items-center justify-center relative">
+            <div className="bg-da-depotNavy p-4 flex flex-col items-center justify-center relative">
               <button onClick={() => setShowExitModal(false)} className="absolute top-2 right-2 p-1 bg-white/10 hover:bg-white/20 rounded-full text-white transition"><X size={16} /></button>
               <div className="w-12 h-12 bg-white/10 rounded-full flex items-center justify-center mb-2 border border-white/20"><AlertTriangle size={24} className="text-amber-300" /></div>
               <h2 className="text-white font-bold text-lg text-center">বের হতে চান?</h2>
             </div>
             <div className="p-4 text-center">
-              <p className="text-sm text-gray-600 mb-5">আপনি কি সত্যিই <strong className="text-[#0B5C47]">HishabPati</strong> অ্যাপ থেকে বের হতে চান?</p>
+              <p className="text-sm text-gray-600 mb-5">আপনি কি সত্যিই <strong className="text-da-depotBlue">আকন্দ হিসাবপাতি</strong> অ্যাপ থেকে বের হতে চান?</p>
               <div className="flex gap-2 w-full">
                 <button onClick={() => setShowExitModal(false)} className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold py-2.5 rounded-xl transition active:scale-95 text-sm">থাকুন</button>
                 <button onClick={handleConfirmExit} className="flex-1 bg-red-500 hover:bg-red-600 text-white font-bold py-2.5 rounded-xl transition active:scale-95 flex items-center justify-center gap-1.5 text-sm shadow-md shadow-red-500/30"><LogOut size={16} /> বের হোন</button>
@@ -383,6 +710,89 @@ function AppContent() {
         </div>
       )}
     </>
+  );
+}
+
+
+// Desktop sidebar (lg+): মোবাইলের bottom nav-এর একই অপশন প্রশস্ত
+// layout-এ। মোড অনুযায়ী লেবেল বদলায় (ডিলার/মার্কেট, অফিসার/এসআর)।
+function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, onToggleMode, deniedScreens, showAppAccess }: {
+  currentScreen: ScreenKey;
+  currentMode: BusinessMode;
+  businessName: string;
+  onNavigate: (screen: string) => void;
+  onToggleMode: () => void;
+  deniedScreens: Set<ScreenKey> | null;
+  showAppAccess: boolean;
+}) {
+  const { t } = useAppContext();
+  const isDepot = currentMode === 'depot';
+  const items: { screen: ScreenKey; label: string; icon: any }[] = [
+    { screen: 'dashboard', label: t('home'), icon: Home },
+    { screen: 'sale', label: t('sale'), icon: ReceiptText },
+    { screen: 'purchase', label: isDepot ? t('goods_receipt') : t('purchase'), icon: PackagePlus },
+    { screen: 'sale_khata', label: t('sale_khata'), icon: BookOpenText },
+    { screen: 'purchase_khata', label: t('purchase_khata'), icon: ClipboardList },
+    { screen: 'due_khata', label: t('due_khata'), icon: HandCoins },
+    { screen: 'expense_khata', label: t('expense_khata'), icon: Banknote },
+    { screen: 'contacts', label: t('contacts'), icon: Contact },
+    { screen: 'product_list', label: t('product_list'), icon: PackageSearch },
+    { screen: 'stock', label: t('stock'), icon: Boxes },
+    { screen: 'reports', label: t('reports'), icon: TrendingUp },
+    { screen: 'depot', label: t('transfer'), icon: ArrowRightLeft },
+    { screen: 'market', label: isDepot ? t('dealer') : t('market'), icon: Store },
+    { screen: 'sr', label: isDepot ? t('officer') : t('sr'), icon: Truck },
+    { screen: 'company', label: t('company'), icon: Building2 },
+    { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
+    { screen: 'partners', label: t('partners'), icon: Handshake },
+    ...(isDepot ? [{ screen: 'bonus' as ScreenKey, label: t('bonus'), icon: Gift }] : []),
+    { screen: 'marketing', label: t('marketing'), icon: Megaphone },
+    { screen: 'expired', label: t('expired'), icon: Hourglass },
+    { screen: 'warranty', label: t('warranty'), icon: ShieldCheck },
+    { screen: 'printer', label: t('printer'), icon: Printer },
+    { screen: 'calculator', label: t('calculator'), icon: Calculator },
+    { screen: 'app_access', label: t('app_access'), icon: KeyRound },
+    { screen: 'recycle_bin', label: t('recycle_bin'), icon: Recycle },
+    { screen: 'inbox', label: t('inbox'), icon: Inbox },
+    { screen: 'help', label: t('help'), icon: HelpCircle },
+    { screen: 'menu', label: t('menu'), icon: LayoutGrid },
+  ];
+  // ধাপ ৪: অনুমতি নেই এমন স্ক্রিন মেনুতেও দেখাবে না; অ্যাপ অ্যাক্সেস
+  // শুধু মালিক/OWNER দেখবেন (C-9)।
+  const visibleItems = items.filter(item =>
+    (item.screen !== 'app_access' || showAppAccess) &&
+    !(deniedScreens?.has(item.screen))
+  );
+  return (
+    <aside className="hidden lg:flex w-64 shrink-0 flex-col bg-da-depotNavy text-white h-full">
+      <div className="p-4 border-b border-white/10">
+        <h1 className="font-black text-lg leading-tight">আকন্দ হিসাবপাতি</h1>
+        <p className="text-[11px] text-white/70 truncate mt-0.5">{businessName.replace(/\s*[—–-]\s*\d+\s*$/, '')}</p>
+        <button
+          onClick={onToggleMode}
+          className="mt-3 w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/20 rounded-xl py-2 text-sm font-bold transition"
+        >
+          {isDepot ? <Warehouse size={16} /> : <Store size={16} />}
+          {isDepot ? t('depot') : t('shop')}
+          <Repeat size={14} className="opacity-70" />
+        </button>
+      </div>
+      <nav className="flex-1 overflow-y-auto p-2 flex flex-col gap-0.5">
+        {visibleItems.map(item => {
+          const Icon = item.icon;
+          const active = currentScreen === item.screen;
+          return (
+            <button
+              key={item.screen + item.label}
+              onClick={() => onNavigate(item.screen)}
+              className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-bold text-left transition ${active ? 'bg-da-depotBlue text-white' : 'text-white/85 hover:bg-white/10'}`}
+            >
+              <Icon size={17} className="shrink-0" /> {item.label}
+            </button>
+          );
+        })}
+      </nav>
+    </aside>
   );
 }
 

@@ -28,6 +28,7 @@ export default {
           depotBlue: "#1565C0",
           depotAmber: "#F59E0B",
           depotBg: "#F1F5F9",
+          shopNavy: "#0E3A5D",
         }
       },
       fontFamily: {

@@ -10,10 +10,12 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon/favicon.ico', 'icon/apple-touch-icon.png'],
       manifest: {
-        name: 'Hishabpati ERP',
-        short_name: 'Hishabpati',
-        description: 'Smart Business Management',
-        theme_color: '#0B5C47',
+        name: 'আকন্দ হিসাবপাতি',
+        short_name: 'হিসাবপাতি',
+        description: 'দোকান ও ডিপোর হিসাব এক জায়গায়',
+        // Bengali app, LTR layout — lang 'bn', no dir:'rtl' (UI is NOT RTL).
+        lang: 'bn',
+        theme_color: '#0A2540',
         background_color: '#ffffff',
         display: 'standalone',
         icons: [

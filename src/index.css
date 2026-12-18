@@ -4,8 +4,8 @@
 
 body {
   font-family: 'Noto Serif Bengali', serif;
-  background-color: #EFF6F3;
-  color: #0F2A3D;
+  background-color: #F1F5F9;
+  color: #0B1F33;
   margin: 0;
   padding: 0;
 }
@@ -17,8 +17,19 @@ body {
   }
   
   #printable-receipt,
-  #printable-receipt * {
+  #printable-receipt *,
+  .print-area,
+  .print-area * {
     visibility: visible;
+  }
+
+  /* ধাপ ৫: কোম্পানি রিসিপ্টের মতো ছোট রিসিপ্ট — পুরো পেজ নয়, শুধু রিসিপ্টটুকু */
+  .print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    background-color: white !important;
   }
   
   #printable-receipt {
@@ -32,5 +43,19 @@ body {
     border: none !important;
     box-shadow: none !important;
     background-color: white !important;
+  }
+}
+/* ধাপ ২: desktop (lg+) প্রশস্ত layout — পেজের main মাঝখানে সরু কলাম নয়,
+   সর্বোচ্চ ৮০rem পর্যন্ত প্রশস্ত। মোবাইলে আগের মতোই এক কলাম। */
+@media (min-width: 1024px) {
+  main[class] {
+    max-width: 80rem;
+    margin-inline: auto;
+    width: 100%;
+  }
+  /* desktop sidebar থাকলে নিচের action bar sidebar-এর ওপর উঠবে না */
+  .has-sidebar .fixed.bottom-0.left-0.w-full {
+    left: 16rem;
+    width: calc(100% - 16rem);
   }
 }

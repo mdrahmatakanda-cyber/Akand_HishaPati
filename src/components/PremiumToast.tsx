@@ -39,8 +39,8 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
           <div
             className={`h-1 w-full ${
               isSuccess
-                ? 'bg-gradient-to-r from-[#0B5C47] via-[#10B981] to-[#26C6DA]'
-                : 'bg-gradient-to-r from-[#DC2626] via-[#EF4444] to-[#F59E0B]'
+                ? 'bg-gradient-to-r from-da-depotBlue via-[#10B981] to-[#26C6DA]'
+                : 'bg-gradient-to-r from-da-red via-[#EF4444] to-da-depotAmber'
             }`}
           />
 
@@ -54,8 +54,8 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
               <div
                 className={`w-full h-full rounded-xl flex items-center justify-center text-white shadow-md ${
                   isSuccess
-                    ? 'bg-gradient-to-br from-[#10B981] to-[#0B5C47] shadow-emerald-600/30'
-                    : 'bg-gradient-to-br from-[#EF4444] to-[#B91C1C] shadow-red-600/30'
+                    ? 'bg-gradient-to-br from-[#10B981] to-da-depotBlue shadow-emerald-600/30'
+                    : 'bg-gradient-to-br from-[#EF4444] to-da-red shadow-red-600/30'
                 }`}
               >
                 {isSuccess ? <CheckCircle2 size={20} strokeWidth={2.4} /> : <AlertTriangle size={20} strokeWidth={2.4} />}
@@ -65,13 +65,13 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
             {/* টাইটেল ও মেসেজ */}
             <div className="flex-1 min-w-0">
               <span
-                className={`inline-block text-[10px] font-black tracking-wide px-2 py-0.5 rounded-full mb-1 ${
-                  isSuccess ? 'bg-emerald-100/80 text-[#0B5C47]' : 'bg-red-100/80 text-red-700'
+                className={`inline-block text-[11px] font-black tracking-wide px-2 py-0.5 rounded-full mb-1 ${
+                  isSuccess ? 'bg-emerald-100/80 text-da-depotBlue' : 'bg-red-100/80 text-red-700'
                 }`}
               >
                 {isSuccess ? 'সফল হয়েছে' : 'সতর্কতা / সমস্যা'}
               </span>
-              <p className="font-bold text-[13px] leading-snug text-[#0F2A3D] break-words">
+              <p className="font-bold text-[13px] leading-snug text-da-textDark break-words">
                 {message}
               </p>
             </div>
@@ -93,8 +93,8 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
               key={`${message}-${type}`}
               className={`h-full w-full origin-left ${
                 isSuccess
-                  ? 'bg-gradient-to-r from-[#0B5C47] to-[#10B981]'
-                  : 'bg-gradient-to-r from-[#DC2626] to-[#F59E0B]'
+                  ? 'bg-gradient-to-r from-da-depotBlue to-[#10B981]'
+                  : 'bg-gradient-to-r from-da-red to-da-depotAmber'
               }`}
               style={{ animation: 'toastShrink 3.2s linear forwards' }}
             />

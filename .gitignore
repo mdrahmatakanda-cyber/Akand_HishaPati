@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Environment (M-28): গোপন key যেন ভুলে commit না হয়
+.env
+.env.*
+!.env.example
+
+dream-agro.zip

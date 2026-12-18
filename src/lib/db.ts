@@ -1,0 +1,648 @@
+// src/lib/db.ts — Shared data layer (Dream Agro Step 3)
+//
+// Central place for the most-duplicated Supabase reads. Pages call these
+// helpers instead of inlining `supabase.from(...).select(...)` + demo-mode
+// branches. Demo-mode logic lives HERE, not in pages: when `isDemo` is true
+// the helper returns the matching demoData.ts rows (mapped to the same
+// shape as the live rows) and never touches Supabase.
+//
+// Contract: every helper either resolves with an array (possibly empty) or
+// throws the Supabase error — pages keep their own try/catch + toast.
+// A missing/empty businessId in live mode resolves to [] (same visible
+// result as the old `if (!activeBusiness?.id) return;` guards).
+//
+// LAST-CACHED LISTS (Step 4, minimal offline): every live fetch writes its
+// result to localStorage (`hishabpati:cache:v1:<helper>:<businessId>`). If a
+// live fetch fails (e.g. offline), the helper returns the last cached list
+// instead of throwing — that data is STALE (see getCacheSavedAt /
+// isServingStaleCache, and the offline banner in App.tsx tells the user
+// cached data is being shown). If there is no cached copy, it still throws.
+// Demo mode is never cached (demo data is already local and never fails).
+// This is read-only caching — NO offline write-queue (out of scope).
+//
+// Only table/column names already evidenced in src are used here.
+// Do NOT run/apply SQL from this file — reads only.
+
+import { supabase } from './supabase';
+import {
+  demoProducts,
+  demoCategories,
+  demoCompanies,
+  demoCustomers,
+  demoSuppliers,
+  demoEmployees,
+  demoDealers,
+  demoDepotDealers,
+  demoExpenses,
+  demoDepotExpenses,
+} from './demoData';
+
+// ---------------------------------------------------------------- types ---
+
+export interface Category {
+  id: string;
+  name: string;
+  business_id?: string;
+  // ধাপ ২: একই নামের ক্যাটাগরি অন্য ব্যবসায় থাকলে তার id-গুলো এখানে —
+  // প্রোডাক্টের category_id এই তালিকা দিয়ে canonical id-তে মেলানো হয়।
+  _mergedIds?: string[];
+}
+
+export interface Company {
+  id: string;
+  name: string;
+  business_id?: string;
+  _mergedIds?: string[];
+}
+
+export interface Product {
+  id: string;
+  business_id?: string;
+  // ধাপ ২: একই প্রোডাক্ট দুই ব্যবসায় আলাদা row থাকলে সব row-র id —
+  // দেখানো হয় একবার (স্টক দুই কলামেই যোগ করে), লেখা হয় canonical row-তে।
+  _mergedIds?: string[];
+  name: string;
+  category_id: string;
+  company_id: string;
+  sale_price: number;
+  purchase_price: number;
+  wholesale_price?: number;
+  dealer_price?: number;
+  stock_quantity: number;
+  // ডিপোর আলাদা মজুদ (products.depot_stock_quantity) — ডিপো পাতাগুলো
+  // এই কলামই পড়ে; fetchProductsWithRelations-এও থাকে (select('*'))।
+  depot_stock_quantity?: number;
+  // আপডেট ২ — প্রতি এককে ওজন (কেজি); টন কমিশনের হিসাব এখান থেকে।
+  weight_kg?: number | null;
+  unit?: string;
+  description: string;
+  image_url: string;
+  is_online?: boolean;
+  is_wholesale?: boolean;
+  low_stock_alert?: number;
+  is_vat?: boolean;
+  warranty?: string;
+  discount?: number;
+  // Present only from fetchProductsWithRelations()
+  categories?: { name: string } | null;
+  companies?: { name: string } | null;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone?: string;
+  address?: string;
+  due_balance?: number;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone?: string;
+  address?: string;
+  due_balance?: number;
+}
+
+export interface Dealer {
+  id: string;
+  name: string;
+  phone?: string;
+  area?: string;
+  due_balance?: number;
+  total_paid?: number;
+}
+
+export interface Expense {
+  id: string;
+  reason?: string;
+  expense_type?: string;
+  for_whom?: string;
+  employee_name?: string;
+  amount: number;
+  date?: string;
+  rawDate?: number;
+  note?: string;
+}
+
+export interface Employee {
+  id: string;
+  name: string;
+  phone?: string;
+}
+
+// ------------------------------------------------------- demo mappers -----
+// Demo rows use camelCase / name-as-id; map them to the live row shape so
+// pages cannot tell demo data apart from live data.
+
+function mapDemoProduct(p: (typeof demoProducts)[number]): Product {
+  return {
+    id: p.id.toString(),
+    name: p.name,
+    category_id: p.category,
+    company_id: p.company,
+    sale_price: p.salePrice,
+    purchase_price: p.purchasePrice,
+    stock_quantity: p.stock,
+    depot_stock_quantity: p.stock,
+    unit: 'বস্তা',
+    description: '',
+    image_url: p.image_url || '',
+  };
+}
+
+function mapDemoProductWithRelations(p: (typeof demoProducts)[number]): Product {
+  return {
+    ...mapDemoProduct(p),
+    categories: { name: p.category },
+    companies: { name: p.company },
+  };
+}
+
+function mapDemoCategory(c: (typeof demoCategories)[number]): Category {
+  return { id: c.name, name: c.name };
+}
+
+function mapDemoCompany(c: (typeof demoCompanies)[number]): Company {
+  return { id: c.name, name: c.name };
+}
+
+// ------------------------------------------------- last-cached lists ------
+// Best-effort localStorage cache for live reads. localStorage access is
+// wrapped in try/catch (private mode / quota) so caching can never break a
+// read. Entries are { savedAt, data }; a corrupt entry is treated as absent.
+
+const CACHE_PREFIX = 'hishabpati:cache:v1:';
+
+// ক্যাশের মেয়াদ (TTL): ৭ দিনের পুরনো ক্যাশ আর পরিবেশন করা হয় না —
+// তার চেয়ে পুরনো হলে সেটা অনুপস্থিত ধরা হয়, ফলে লাইভ ফেচ ব্যর্থ হলে
+// এররই দেখাবে (ভুল পুরনো তথ্য নয়)।
+export const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** একটি ক্যাশ এন্ট্রি এখনো মেয়াদের মধ্যে আছে কি না। */
+export function isCacheEntryFresh(savedAt: number | null | undefined): boolean {
+  if (!savedAt) return false;
+  return Date.now() - savedAt <= CACHE_TTL_MS;
+}
+
+/** fetchExpenses-এর ক্যাশ নাম (পাতা থেকে isServingStaleCache-এ ব্যবহারের জন্য)। */
+export function expensesCacheName(options: FetchExpensesOptions = {}): string {
+  return `expenses:${options.isDepot === undefined ? 'all' : options.isDepot ? 'depot' : 'shop'}:${options.includeDeleted ? 'withDeleted' : 'active'}`;
+}
+
+/** fetchDealers-এর ক্যাশ নাম (পাতা থেকে isServingStaleCache-এ ব্যবহারের জন্য)। */
+export const DEALERS_CACHE_NAME = 'dealers';
+
+interface CacheEntry<T> {
+  savedAt: number;
+  data: T;
+}
+
+function cacheKey(name: string, businessId: string | null | undefined): string {
+  return `${CACHE_PREFIX}${name}:${businessId || 'none'}`;
+}
+
+function readCache<T>(key: string): CacheEntry<T> | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CacheEntry<T>>;
+    if (!parsed || typeof parsed.savedAt !== 'number' || !('data' in parsed)) return null;
+    return parsed as CacheEntry<T>;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache<T>(key: string, data: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data } satisfies CacheEntry<T>));
+  } catch {
+    // Quota / private mode — caching is best-effort, never break the read.
+  }
+}
+
+// Keys whose last successful return came from the cache (not a fresh fetch).
+// Cleared for a key as soon as a live fetch for it succeeds again.
+const staleKeys = new Set<string>();
+
+/** When the cached copy for a helper was last saved (ms since epoch), or null if none. */
+export function getCacheSavedAt(cacheName: string, businessId: string | null | undefined): number | null {
+  return readCache(cacheKey(cacheName, businessId))?.savedAt ?? null;
+}
+
+/** True if the last return for this helper came from the (stale) cache. */
+export function isServingStaleCache(cacheName: string, businessId: string | null | undefined): boolean {
+  return staleKeys.has(cacheKey(cacheName, businessId));
+}
+
+/**
+ * Run a live fetch; on success cache the result and return it. On failure
+ * return the last cached result if one exists (marked stale via staleKeys);
+ * otherwise rethrow. Demo mode never reaches here — callers return demo
+ * data before calling this.
+ */
+async function fetchWithCache<T>(
+  cacheName: string,
+  businessId: string | null | undefined,
+  fetcher: () => Promise<T>,
+): Promise<T> {
+  const key = cacheKey(cacheName, businessId);
+  try {
+    const data = await fetcher();
+    writeCache(key, data);
+    staleKeys.delete(key);
+    return data;
+  } catch (err) {
+    const cached = readCache<T>(key);
+    // মেয়াদোত্তীর্ণ (TTL পেরিয়ে যাওয়া) ক্যাশ আর পরিবেশন করা হয় না।
+    if (cached && isCacheEntryFresh(cached.savedAt)) {
+      staleKeys.add(key);
+      console.warn(`[db] ${cacheName}: fetch failed — showing cached data saved at ${new Date(cached.savedAt).toLocaleString('bn-BD')}`);
+      return cached.data;
+    }
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------- products ---
+// ধাপ ২ (Hazrat নির্দেশ): প্রোডাক্ট লিস্ট কমন — মালিকের সব ব্যবসার
+// প্রোডাক্ট এক তালিকায়, দুই মোডেই একই। স্টক আলাদা: দোকান
+// stock_quantity, ডিপো depot_stock_quantity (একই row-র দুই কলাম)।
+// তাই বিদ্যমান ডিপো প্রোডাক্ট দোকানেও দেখাতে ডাটা সরাতে হয় না —
+// কোড-পথই (সব business_id দিয়ে আনা) যথেষ্ট; শুধু RLS policy
+// সক্রিয়-ব্যবসা-ভিত্তিক হলে SQL লাগে (2026-12-18-02 migration)।
+// ক্যাটাগরি/কোম্পানিও কমন, যাতে ফিল্টার না গুলায়।
+
+export function normalizeNameKey(name: string | null | undefined): string {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** একই নামের ক্যাটাগরি/কোম্পানি একবার — সক্রিয় ব্যবসারটাই canonical। */
+export function dedupeNamed<T extends { id: string; name: string; business_id?: string; _mergedIds?: string[] }>(
+  rows: T[],
+  activeBusinessId?: string | null,
+): T[] {
+  const byKey = new Map<string, T>();
+  for (const row of rows || []) {
+    const key = normalizeNameKey(row.name);
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...row, _mergedIds: [row.id] });
+    } else {
+      existing._mergedIds = [...(existing._mergedIds || [existing.id]), row.id];
+      if (activeBusinessId && row.business_id === activeBusinessId && existing.business_id !== activeBusinessId) {
+        byKey.set(key, { ...row, _mergedIds: existing._mergedIds });
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+
+/**
+ * একই প্রোডাক্ট (নাম+কোম্পানি+ক্যাটাগরি+একক) দুই ব্যবসায় থাকলে একবার
+ * দেখানো হয়; দুই স্টক কলামই সব row মিলিয়ে যোগ হয়। canonical row =
+ * সক্রিয় ব্যবসার row (না থাকলে প্রথমটা) — সব লেখা ওই row-তেই যায়।
+ */
+export function dedupeProducts(rows: Product[], activeBusinessId?: string | null): Product[] {
+  const byKey = new Map<string, Product>();
+  for (const row of rows || []) {
+    const key = [
+      normalizeNameKey(row.name),
+      normalizeNameKey(row.companies?.name || row.company_id),
+      normalizeNameKey(row.categories?.name || row.category_id),
+      normalizeNameKey(row.unit),
+    ].join('|');
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...row, _mergedIds: [row.id] });
+      continue;
+    }
+    const merged: Product = {
+      ...existing,
+      stock_quantity: Number(existing.stock_quantity || 0) + Number(row.stock_quantity || 0),
+      depot_stock_quantity: Number(existing.depot_stock_quantity || 0) + Number(row.depot_stock_quantity || 0),
+      _mergedIds: [...(existing._mergedIds || [existing.id]), row.id],
+    };
+    if (activeBusinessId && row.business_id === activeBusinessId && existing.business_id !== activeBusinessId) {
+      byKey.set(key, { ...row, stock_quantity: merged.stock_quantity, depot_stock_quantity: merged.depot_stock_quantity, _mergedIds: merged._mergedIds });
+    } else {
+      byKey.set(key, merged);
+    }
+  }
+  return [...byKey.values()];
+}
+
+function idList(businessId: string | string[] | null | undefined): string[] {
+  if (Array.isArray(businessId)) return [...new Set(businessId.filter(Boolean))];
+  return businessId ? [businessId] : [];
+}
+
+/** মালিকের সব ব্যবসার প্রোডাক্ট (কমন তালিকা), ডুপ্লিকেট একবার। */
+export async function fetchProducts(
+  businessId: string | string[] | null | undefined,
+  isDemo: boolean,
+  activeBusinessId?: string | null,
+): Promise<Product[]> {
+  if (isDemo) return demoProducts.map(mapDemoProductWithRelations);
+  const ids = idList(businessId);
+  if (!ids.length) return [];
+  return fetchWithCache('products', ids.slice().sort().join(','), async () => {
+    const { data, error } = await supabase
+      .from('products')
+      .select('*, categories(name), companies(name)')
+      .in('business_id', ids);
+    if (error) throw error;
+    return dedupeProducts((data || []) as Product[], activeBusinessId || ids[0]);
+  });
+}
+
+/** fetchProducts-এরই relations-সহ রূপ (এখন দুটোই এক নিয়মে — ধাপ ২)। */
+export async function fetchProductsWithRelations(
+  businessId: string | string[] | null | undefined,
+  isDemo: boolean,
+  activeBusinessId?: string | null,
+): Promise<Product[]> {
+  return fetchProducts(businessId, isDemo, activeBusinessId);
+}
+
+/** মালিকের সব ব্যবসার ক্যাটাগরি (কমন), একই নাম একবার। */
+export async function fetchCategories(
+  businessId: string | string[] | null | undefined,
+  isDemo: boolean,
+  activeBusinessId?: string | null,
+): Promise<Category[]> {
+  if (isDemo) return demoCategories.map(mapDemoCategory);
+  const ids = idList(businessId);
+  if (!ids.length) return [];
+  return fetchWithCache('categories', ids.slice().sort().join(','), async () => {
+    const { data, error } = await supabase
+      .from('categories')
+      .select('*')
+      .in('business_id', ids);
+    if (error) throw error;
+    return dedupeNamed((data || []) as Category[], activeBusinessId || ids[0]);
+  });
+}
+
+/** মালিকের সব ব্যবসার কোম্পানি (কমন), একই নাম একবার। */
+export async function fetchCompanies(
+  businessId: string | string[] | null | undefined,
+  isDemo: boolean,
+  activeBusinessId?: string | null,
+): Promise<Company[]> {
+  if (isDemo) return demoCompanies.map(mapDemoCompany);
+  const ids = idList(businessId);
+  if (!ids.length) return [];
+  return fetchWithCache('companies', ids.slice().sort().join(','), async () => {
+    const { data, error } = await supabase
+      .from('companies')
+      .select('*')
+      .in('business_id', ids)
+      .is('deleted_at', null);
+    if (error) {
+      // deleted_at কলাম না থাকলে ফিল্টার ছাড়া আবার চেষ্টা।
+      const retry = await supabase.from('companies').select('*').in('business_id', ids);
+      if (retry.error) throw retry.error;
+      return dedupeNamed((retry.data || []) as Company[], activeBusinessId || ids[0]);
+    }
+    return dedupeNamed((data || []) as Company[], activeBusinessId || ids[0]);
+  });
+}
+
+/**
+ * Combined ProductListPage load: categories + companies + products —
+ * সব ব্যবসা মিলিয়ে কমন তালিকা; প্রোডাক্টের category_id/company_id
+ * canonical (একই নামের) id-তে মেলানো, যাতে ফিল্টার ঠিক কাজ করে।
+ */
+export async function fetchProductListData(
+  businessId: string | string[] | null | undefined,
+  isDemo: boolean,
+  activeBusinessId?: string | null,
+): Promise<{ categories: Category[]; companies: Company[]; products: Product[] }> {
+  const [categories, companies, products] = await Promise.all([
+    fetchCategories(businessId, isDemo, activeBusinessId),
+    fetchCompanies(businessId, isDemo, activeBusinessId),
+    fetchProducts(businessId, isDemo, activeBusinessId),
+  ]);
+  if (isDemo) return { categories, companies, products };
+  const remap = (list: { id: string; _mergedIds?: string[] }[]) => {
+    const map = new Map<string, string>();
+    list.forEach(item => (item._mergedIds || [item.id]).forEach(id => map.set(id, item.id)));
+    return map;
+  };
+  const catMap = remap(categories);
+  const compMap = remap(companies);
+  return {
+    categories,
+    companies,
+    products: products.map(p => ({
+      ...p,
+      category_id: catMap.get(p.category_id) || p.category_id,
+      company_id: compMap.get(p.company_id) || p.company_id,
+    })),
+  };
+}
+
+// ------------------------------------------------------------ contacts ----
+
+export type ContactKind = 'customer' | 'supplier' | 'employee';
+
+/** All customers of a business, newest first. */
+export async function fetchCustomers(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Customer[]> {
+  if (isDemo) return demoCustomers as Customer[];
+  if (!businessId) return [];
+  return fetchWithCache('customers', businessId, async () => {
+    const { data, error } = await supabase
+      .from('customers')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []) as Customer[];
+  });
+}
+
+/** Customers with an outstanding due (`due_balance > 0`) — DueKhata shape. */
+export async function fetchCustomersWithDue(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Customer[]> {
+  if (isDemo) return (demoCustomers as Customer[]).filter((c) => (c.due_balance || 0) > 0);
+  if (!businessId) return [];
+  return fetchWithCache('customersWithDue', businessId, async () => {
+    const { data, error } = await supabase
+      .from('customers')
+      .select('id, name, phone, due_balance')
+      .eq('business_id', businessId)
+      .gt('due_balance', 0);
+    if (error) throw error;
+    return (data || []) as Customer[];
+  });
+}
+
+/** All suppliers of a business, newest first. */
+export async function fetchSuppliers(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Supplier[]> {
+  if (isDemo) return demoSuppliers as Supplier[];
+  if (!businessId) return [];
+  return fetchWithCache('suppliers', businessId, async () => {
+    const { data, error } = await supabase
+      .from('suppliers')
+      .select('*')
+      .eq('business_id', businessId)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []) as Supplier[];
+  });
+}
+
+/** Suppliers with an outstanding due (`due_balance > 0`) — DueKhata shape. */
+export async function fetchSuppliersWithDue(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Supplier[]> {
+  if (isDemo) return (demoSuppliers as Supplier[]).filter((s) => (s.due_balance || 0) > 0);
+  if (!businessId) return [];
+  return fetchWithCache('suppliersWithDue', businessId, async () => {
+    const { data, error } = await supabase
+      .from('suppliers')
+      .select('id, name, phone, due_balance')
+      .eq('business_id', businessId)
+      .gt('due_balance', 0);
+    if (error) throw error;
+    return (data || []) as Supplier[];
+  });
+}
+
+/** All employees of a business (soft-deleted rows excluded), newest first. */
+export async function fetchEmployees(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Employee[]> {
+  if (isDemo) return demoEmployees as Employee[];
+  if (!businessId) return [];
+  return fetchWithCache('employees', businessId, async () => {
+    const { data, error } = await supabase
+      .from('employees')
+      .select('*')
+      .eq('business_id', businessId)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []) as Employee[];
+  });
+}
+
+/**
+ * ContactsPage's tab switch: one call for whichever tab is active.
+ * (The page used to build the table name from the tab and query it inline.)
+ */
+export async function fetchContactsByKind(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+  kind: ContactKind,
+): Promise<(Customer | Supplier | Employee)[]> {
+  if (kind === 'customer') return fetchCustomers(businessId, isDemo);
+  if (kind === 'supplier') return fetchSuppliers(businessId, isDemo);
+  return fetchEmployees(businessId, isDemo);
+}
+
+// ------------------------------------------------------------- dealers ----
+
+/** All dealers of a business, newest first (soft-deleted rows excluded). */
+export async function fetchDealers(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Dealer[]> {
+  if (isDemo) return demoDepotDealers as unknown as Dealer[];
+  if (!businessId) return [];
+  return fetchWithCache(DEALERS_CACHE_NAME, businessId, async () => {
+    const { data, error } = await supabase
+      .from('dealers')
+      .select('*')
+      .eq('business_id', businessId)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    return (data || []) as Dealer[];
+  });
+}
+
+/** Shop-mode dealer list (demoDepotDealers is the depot shape; demoDealers is the shop shape). */
+export async function fetchShopDealers(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+): Promise<Dealer[]> {
+  if (isDemo) return demoDealers as unknown as Dealer[];
+  return fetchDealers(businessId, false);
+}
+
+// ------------------------------------------------------------ expenses ----
+
+export interface FetchExpensesOptions {
+  /** true = depot expenses (`is_depot = true`), false = shop (`is_depot = false`). Omit = both (ExpenseHistoryPage shape). */
+  isDepot?: boolean;
+  /** When true, include soft-deleted rows. Default: excluded. */
+  includeDeleted?: boolean;
+}
+
+/** Expenses of a business, newest first. Demo: demoExpenses / demoDepotExpenses. */
+export async function fetchExpenses(
+  businessId: string | null | undefined,
+  isDemo: boolean,
+  options: FetchExpensesOptions = {},
+): Promise<Expense[]> {
+  if (isDemo) return (options.isDepot ? demoDepotExpenses : demoExpenses) as Expense[];
+  if (!businessId) return [];
+  // Cache key includes the filter options — depot/shop/all + deleted
+  // variants are different lists and must not overwrite each other.
+  const cacheName = expensesCacheName(options);
+  return fetchWithCache(cacheName, businessId, async () => {
+    let query = supabase
+      .from('expenses')
+      .select('*')
+      .eq('business_id', businessId);
+    if (options.isDepot !== undefined) query = query.eq('is_depot', options.isDepot);
+    if (!options.includeDeleted) query = query.is('deleted_at', null);
+    const { data, error } = await query.order('date', { ascending: false });
+    if (error) throw error;
+    return (data || []) as Expense[];
+  });
+}
+
+// ------------------------------------------------- generic row fetch -----
+// ধাপ ৫: পেজে পেজে ছড়ানো একই ধাঁচ — select('*') + business_id ফিল্টার
+// (+ deleted_at বাদ + order/limit/eq) — এক helper-এ। ডেমো শাখা পেজেই
+// থাকে (ডেমো ডাটার আকার পেজভেদে আলাদা); লাইভ পড়াটা এখান থেকে।
+// error হলে throw — পেজের try/catch + toast আগের মতোই।
+export interface FetchBusinessRowsOptions {
+  excludeDeleted?: boolean;
+  orderBy?: string;
+  ascending?: boolean;
+  limit?: number;
+  eq?: Record<string, string | number | boolean>;
+}
+
+export async function fetchBusinessRows<T = Record<string, unknown>>(
+  table: string,
+  businessId: string | string[] | null | undefined,
+  options: FetchBusinessRowsOptions = {},
+): Promise<T[]> {
+  const ids = idList(businessId);
+  if (!ids.length) return [];
+  let query = supabase.from(table).select('*').in('business_id', ids);
+  if (options.excludeDeleted) query = query.is('deleted_at', null);
+  for (const [col, val] of Object.entries(options.eq || {})) query = query.eq(col, val);
+  if (options.orderBy) query = query.order(options.orderBy, { ascending: options.ascending ?? false });
+  if (options.limit) query = query.limit(options.limit);
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data || []) as T[];
+}

@@ -1,19 +1,25 @@
-import { useState, useEffect, useMemo } from 'react';
-import { 
-  ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus, 
-  Check, Calendar, Image as ImageIcon, Save, 
-  ChevronRight, Phone, Loader2, Lock
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus,
+  Check, Calendar, Image as ImageIcon, Save,
+  ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw
 } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
 import { toBangla } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoStaffMembers, demoRoles } from '../lib/demoData';
-import PremiumToast from '../components/PremiumToast';
+import { showAppToast } from '../components/PremiumToast';
+import { MIN_PASSWORD_LENGTH } from './AuthPage';
 
 interface Props { onBack: () => void; }
 
+// ধাপ ৪ (M-29): App.tsx-র ROLE_SCREEN_MAP-এর সাথে হুবহু একই বিভাগ —
+// সব স্ক্রিনই কোনো না কোনো বিভাগে আছে (reports/cashbox/partners/
+// recycle_bin/app_access সহ)। বিভাগের টগল বন্ধ = ওই স্ক্রিনগুলো বন্ধ।
 const featureCategories = [
+  { title: 'সাধারণ', items: ['ড্যাশবোর্ড', 'মেনু', 'সাহায্য', 'ইনবক্স', 'ক্যালকুলেটর'] },
   { title: 'কেনা', items: ['কার্ট এডিট', 'ডিসকাউন্ট', 'ডেলিভারি চার্জ'] },
   { title: 'বিক্রি করুন', items: ['দ্রুত বিক্রি', 'কার্ট এডিট', 'ডিসকাউন্ট', 'ডেলিভারি চার্জ'] },
   { title: 'কেনার খাতা', items: ['এডিট করুন', 'মুছে ফেলুন'] },
@@ -24,138 +30,410 @@ const featureCategories = [
   { title: 'প্রোডাক্ট লিস্ট', items: ['অ্যাড', 'এডিট', 'ডিলিট'] },
   { title: 'স্টকের হিসাব', items: ['স্টক আপডেট', 'স্টক ইতিহাস'] },
   { title: 'মার্কেটিং', items: ['এসএমএস', 'নোটিফিকেশন'] },
+  { title: 'রিপোর্ট', items: ['দোকান রিপোর্ট', 'ডিপো রিপোর্ট'] },
+  { title: 'ক্যাশবক্স', items: ['ক্যাশ ব্যালেন্স', 'ক্যাশ এন্ট্রি'] },
+  { title: 'পার্টনার', items: ['পার্টনার তালিকা', 'লাভের হিসাব'] },
+  { title: 'রিসাইকেল বিন', items: ['মোছা ডাটা ফেরত', 'চিরতরে মোছা'] },
+  { title: 'প্রিন্টার', items: ['প্রিন্টার সেটিংস'] },
+  { title: 'অ্যাপ অ্যাক্সেস', items: ['শুধু মালিক/OWNER — রোল দিয়ে খোলে না'] },
 ];
 const settingItems = ['Shop Reset', 'রিসাইকেল বিন', 'শপ এডিট', 'বিকাশ/নগদ কিউ আর'];
 
+const normEmail = (v: any) => String(v || '').trim().toLowerCase();
+const statusLabel = (s: any) => {
+  const v = String(s || '').trim().toLowerCase();
+  if (v === 'active' || v === 'approved') return 'সক্রিয়';
+  if (v === 'invited') return 'আমন্ত্রিত — রেজিস্টার বাকি';
+  if (v === 'pending') return 'অনুমোদনের অপেক্ষায়';
+  if (v === 'blocked' || v === 'inactive') return 'বন্ধ';
+  if (v === 'rejected') return 'প্রত্যাখ্যাত';
+  return s ? String(s) : 'সক্রিয়';
+};
+
 export default function AppAccessPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { user, activeBusiness, businesses, ownedBusinessIds, canAccessAppAccess } = useAuth();
 
-  const [toast, setToast] = useState<{ show: boolean, message: string, type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => setToast({ show: true, message, type });
+  const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const [view, setView] = useState<'list' | 'add_user' | 'responsibility' | 'add_role'>('list');
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  
+
   const [users, setUsers] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
-  
+  const [loadError, setLoadError] = useState('');
+
+  // অনুমোদনের অপেক্ষায় থাকা ইউজার — শুধু নিজের ব্যবসার পরিধিতে (C-9)
+  const [pendingUsers, setPendingUsers] = useState<any[]>([]);
+  const [pendingRole, setPendingRole] = useState<Record<string, string>>({});
+  const [isApproving, setIsApproving] = useState(false);
+
   const [activeRoleTab, setActiveRoleTab] = useState('OWNER');
+  // ধাপ ৪ (M-26): দুই পথ — 'invite' স্টাফ নিজে রেজিস্টার করে pending হবে;
+  // 'create' দ্বিতীয় Supabase client দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
+  const [addMode, setAddMode] = useState<'invite' | 'create'>('invite');
   const [newUser, setNewUser] = useState({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER' });
   const [newRoleName, setNewRoleName] = useState('');
-  
+
   const [rolePermissions, setRolePermissions] = useState<Record<string, boolean>>({});
   const [roleSettings, setRoleSettings] = useState<Record<string, boolean>>({});
 
-  const fetchData = async () => {
+  const applyRoleData = useCallback((allRoles: any[], roleName: string) => {
+    const currentRole = allRoles.find(r => r.name === roleName);
+    setRolePermissions(currentRole?.permissions || {});
+    setRoleSettings(currentRole?.settings || {});
+  }, []);
+
+  const fetchData = useCallback(async () => {
     setIsLoading(true);
+    setLoadError('');
     try {
       if (isDemoMode) {
         setUsers(demoStaffMembers);
         setRoles(demoRoles);
-        applyRoleData(demoRoles, activeRoleTab);
+        setPendingUsers([]);
+        applyRoleData(demoRoles, 'OWNER');
       } else {
-        if (!activeBusiness?.id) return;
-        
-        const [userRes, roleRes] = await Promise.all([
-          supabase.from('staff_members').select('*').eq('business_id', activeBusiness.id),
-          supabase.from('custom_roles').select('*').eq('business_id', activeBusiness.id)
-        ]);
+        if (!activeBusiness?.id) { setIsLoading(false); return; }
+        const ownedIds = ownedBusinessIds.length > 0 ? ownedBusinessIds : [activeBusiness.id];
 
-        if (userRes.data) setUsers(userRes.data);
-        if (roleRes.data) {
-          setRoles(roleRes.data);
-          applyRoleData(roleRes.data, activeRoleTab);
+        const [userRes, roleRes] = await Promise.all([
+          supabase.from('staff_members').select('*').in('business_id', ownedIds),
+          supabase.from('custom_roles').select('*').eq('business_id', activeBusiness.id),
+        ]);
+        if (userRes.error) throw new Error('স্টাফ তালিকা আনা যায়নি: ' + userRes.error.message);
+        if (roleRes.error) throw new Error('পদবীর তালিকা আনা যায়নি: ' + roleRes.error.message);
+        const staffRows = userRes.data || [];
+        setUsers(staffRows);
+        setRoles(roleRes.data || []);
+        applyRoleData(roleRes.data || [], 'OWNER');
+        setActiveRoleTab('OWNER');
+
+        // ধাপ ৪ (C-9): pending তালিকা শুধু নিজের পরিধিতে —
+        // (ক) প্রোফাইলের business_id নিজের কোনো ব্যবসা, অথবা
+        // (খ) প্রোফাইলের id নিজের স্টাফ তালিকার user_id, অথবা
+        // (গ) প্রোফাইলের ইমেইল নিজের স্টাফ তালিকার ইমেইল (আমন্ত্রিত স্টাফ)।
+        // profiles.email কলাম না থাকলে (04 SQL-এর আগে) ইমেইল-মিল বাদ যাবে,
+        // বাকি দুই পথে তালিকা আসবে — সব ব্যবসার pending আর দেখাবে না।
+        let pending: any[] = [];
+        const withEmail = await supabase
+          .from('profiles')
+          .select('id, name, phone, status, business_id, email')
+          .eq('status', 'pending');
+        if (!withEmail.error && withEmail.data) {
+          pending = withEmail.data;
+        } else {
+          const withoutEmail = await supabase
+            .from('profiles')
+            .select('id, name, phone, status, business_id')
+            .eq('status', 'pending');
+          if (withoutEmail.error) throw new Error('অপেক্ষমাণ তালিকা আনা যায়নি: ' + withoutEmail.error.message);
+          pending = withoutEmail.data || [];
         }
+        const staffUserIds = new Set(staffRows.map(r => r.user_id).filter(Boolean));
+        const staffEmails = new Set(staffRows.map(r => normEmail(r.email)).filter(Boolean));
+        const scoped = pending.filter(p =>
+          p.id !== user?.id && (
+            (p.business_id && ownedIds.includes(p.business_id)) ||
+            staffUserIds.has(p.id) ||
+            (p.email && staffEmails.has(normEmail(p.email)))
+          )
+        );
+        setPendingUsers(scoped);
       }
-    } catch (error) {
-      console.error(error);
+    } catch (error: any) {
+      setLoadError(error.message || 'তথ্য আনা যায়নি');
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [isDemoMode, activeBusiness?.id, ownedBusinessIds.join(','), user?.id, applyRoleData]);
 
-  useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id]);
-
-  const applyRoleData = (allRoles: any[], roleName: string) => {
-    const currentRole = allRoles.find(r => r.name === roleName);
-    if (currentRole) {
-      setRolePermissions(currentRole.permissions || {});
-      setRoleSettings(currentRole.settings || {});
-    }
-  };
+  useEffect(() => { fetchData(); }, [fetchData]);
 
   const handleRoleTabChange = (roleName: string) => {
     setActiveRoleTab(roleName);
     applyRoleData(roles, roleName);
   };
 
+  const openResponsibility = (roleName?: string) => {
+    const target = roleName && roles.some(r => r.name === roleName)
+      ? roleName
+      : (roles.find(r => r.name !== 'OWNER')?.name || roles[0]?.name || 'OWNER');
+    setActiveRoleTab(target);
+    applyRoleData(roles, target);
+    setView('responsibility');
+  };
+
+  const openAddRole = () => {
+    // নতুন রোলের টগল আগের রোল থেকে ধার করা নয় — পরিষ্কার শুরু,
+    // শুধু 'সাধারণ' চালু (M-29: টগল সেভে ফেলে দেওয়া হতো)।
+    setNewRoleName('');
+    setRolePermissions({ 'সাধারণ': true });
+    setRoleSettings({});
+    setView('add_role');
+  };
+
   const handleToggle = (key: string, isSetting = false) => {
     if (isSetting) {
       setRoleSettings(prev => ({ ...prev, [key]: !prev[key] }));
+      if (key === 'রিসাইকেল বিন') {
+        setRolePermissions(prev => ({ ...prev, 'রিসাইকেল বিন': !roleSettings[key] }));
+      }
     } else {
       setRolePermissions(prev => ({ ...prev, [key]: !prev[key] }));
+      if (key === 'রিসাইকেল বিন') {
+        setRoleSettings(prev => ({ ...prev, 'রিসাইকেল বিন': !rolePermissions[key] }));
+      }
     }
   };
 
-  // ✅ নতুন ইউজার অ্যাড করার ফাংশন (ইমেইল ছাড়াও কাজ করবে)
+  // স্টাফ যোগ: OWNER রোল দেওয়া যায় না (C-9) — মালিক নিজেই OWNER।
+  const assignableRoles = roles.filter(r => String(r.name).toUpperCase() !== 'OWNER');
+
   const handleSaveUser = async () => {
-    if (!newUser.name || !newUser.phone) return showToast('নাম এবং মোবাইল নম্বর আবশ্যক', 'error');
+    if (!newUser.name.trim() || !newUser.phone.trim()) return showToast('নাম এবং মোবাইল নম্বর আবশ্যক', 'error');
+    const finalEmail = normEmail(newUser.email);
+    if (!finalEmail || !finalEmail.includes('@')) return showToast('সঠিক ইমেইল আবশ্যক', 'error');
+    if (String(newUser.role).toUpperCase() === 'OWNER') return showToast('OWNER পদবী দেওয়া যায় না — ব্যবসার মালিকই OWNER', 'error');
+    if (addMode === 'create' && (!newUser.password || newUser.password.length < MIN_PASSWORD_LENGTH)) {
+      return showToast(`পাসওয়ার্ড আবশ্যক — কমপক্ষে ${MIN_PASSWORD_LENGTH} অক্ষরের হতে হবে`, 'error');
+    }
+    if (!isDemoMode && users.some(u => normEmail(u.email) === finalEmail && u.business_id === activeBusiness?.id)) {
+      return showToast('এই ইমেইলের স্টাফ এই ব্যবসায় আগেই আছে', 'error');
+    }
     setIsSaving(true);
     try {
-      // ইমেইল না থাকলে ফোন দিয়ে অটো-ইমেইল জেনারেট
-      const finalEmail = newUser.email.trim() || `${newUser.phone.replace(/[^0-9]/g, '')}@hishabpati.staff`;
-      const finalPassword = newUser.password || 'Staff@12345'; // ডিফল্ট পাসওয়ার্ড
-
       if (isDemoMode) {
         const userObj = {
           id: Date.now().toString(),
-          name: newUser.name,
-          phone: newUser.phone,
+          name: newUser.name.trim(),
+          phone: newUser.phone.trim(),
           email: finalEmail,
-          status: 'Active',
+          status: addMode === 'invite' ? 'Invited' : 'Pending',
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
           business_id: activeBusiness?.id
         };
         setUsers([...users, userObj]);
-        showToast('ইউজার সফলভাবে যুক্ত হয়েছে! (ডেমু)', 'success');
-      } else {
-        // রিয়েল মোডে: Auth ইউজার তৈরি হবে
-        const { error } = await supabase.auth.signUp({
+        showToast(addMode === 'invite'
+          ? 'আমন্ত্রণ তৈরি হয়েছে (ডেমো) — স্টাফ নিজে রেজিস্টার করলে অনুমোদনের তালিকায় আসবে।'
+          : 'ইউজার যুক্ত হয়েছে! (ডেমো)', 'success');
+      } else if (addMode === 'invite') {
+        // আমন্ত্রণ-ভিত্তিক: শুধু staff_members এন্ট্রি। স্টাফ নিজে এই
+        // ইমেইল দিয়ে রেজিস্টার করলে pending তালিকায় আসবে, মালিক
+        // অনুমোদন করলেই এই ব্যবসায় যুক্ত হবে। মালিকের সেশন ছোঁয়া হয় না।
+        const { error: staffErr } = await supabase.from('staff_members').insert([{
+          name: newUser.name.trim(),
+          phone: newUser.phone.trim(),
           email: finalEmail,
-          password: finalPassword,
+          join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
+          role: newUser.role,
+          status: 'Invited',
+          business_id: activeBusiness?.id
+        }]);
+        if (staffErr) throw new Error('আমন্ত্রণ সেভ হয়নি: ' + staffErr.message);
+        await fetchData();
+        showToast('আমন্ত্রণ তৈরি হয়েছে। স্টাফকে বলুন এই ইমেইল দিয়ে অ্যাপে রেজিস্টার করতে — তারপর এখান থেকে অনুমোদন করুন।', 'success');
+      } else {
+        // ধাপ ৪ (M-26): মালিকের ক্লায়েন্টে signUp নয় — দ্বিতীয় client
+        // (persistSession বন্ধ) দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
+        const ownerIdBefore = user?.id;
+        const signupClient = createClient(
+          import.meta.env.VITE_SUPABASE_URL,
+          import.meta.env.VITE_SUPABASE_ANON_KEY,
+          { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'hisabpati-staff-signup' } }
+        );
+        const { data: signUpData, error: signUpError } = await signupClient.auth.signUp({
+          email: finalEmail,
+          password: newUser.password,
           options: {
             data: {
-              name: newUser.name,
-              phone: newUser.phone,
+              name: newUser.name.trim(),
+              phone: newUser.phone.trim(),
               role: newUser.role,
               business_id: activeBusiness?.id
             }
           }
         });
+        if (signUpError) throw signUpError;
 
-        if (error) throw error;
+        const identities = (signUpData.user as any)?.identities;
+        const alreadyRegistered = Boolean(signUpData.user && Array.isArray(identities) && identities.length === 0);
+        const newUserId = alreadyRegistered ? null : (signUpData.user?.id || null);
 
-        // staff_members টেবিলে এন্ট্রি
-        await supabase.from('staff_members').insert([{
-          name: newUser.name,
-          phone: newUser.phone,
+        const staffRow: any = {
+          name: newUser.name.trim(),
+          phone: newUser.phone.trim(),
           email: finalEmail,
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
-          status: 'Active',
+          status: alreadyRegistered ? 'Active' : 'Pending',
           business_id: activeBusiness?.id
-        }]);
+        };
+        if (newUserId) staffRow.user_id = newUserId;
+        let { error: staffErr } = await supabase.from('staff_members').insert([staffRow]);
+        if (staffErr && /user_id|column|schema cache/i.test(String(staffErr.message))) {
+          // user_id কলাম এখনো না থাকলে (04 SQL-এর আগে) কলাম ছাড়া সেভ —
+          // ইমেইল দিয়েই যোগসূত্র কাজ করবে।
+          const { user_id: _user_id, ...rest } = staffRow;
+          ({ error: staffErr } = await supabase.from('staff_members').insert([rest]));
+        }
+        if (staffErr) throw new Error('লগইন তৈরি হয়েছে, কিন্তু staff_members-এ এন্ট্রি হয়নি: ' + staffErr.message);
 
-        fetchData();
-        showToast('ইউজার সফলভাবে যুক্ত হয়েছে!', 'success');
+        // মালিকের সেশন সত্যিই অক্ষত কিনা যাচাই
+        const { data: sessionCheck } = await supabase.auth.getSession();
+        if (sessionCheck.session?.user?.id !== ownerIdBefore) {
+          throw new Error('সতর্কতা: মালিকের সেশন বদলে গেছে — লগআউট করে আবার মালিকের অ্যাকাউন্টে লগইন করুন।');
+        }
+
+        if (alreadyRegistered) {
+          showToast('এই ইমেইলে আগেই অ্যাকাউন্ট আছে। স্টাফ তালিকায় যুক্ত করা হয়েছে — তিনি নিজের আগের পাসওয়ার্ড দিয়ে লগইন করবেন।', 'success');
+        } else if (signUpData.session) {
+          // কনফার্মেশন বন্ধ: অ্যাকাউন্ট তৈরি, এখন অনুমোদন বাকি।
+          // মালিক নিজে তৈরি করেছেন বলে সরাসরি অনুমোদনের চেষ্টা; row না
+          // বদলালে সৎভাবে অপেক্ষমাণ তালিকা থেকে অনুমোদন করতে বলা হয়।
+          let approved = false;
+          if (newUserId) {
+            const { data: updated } = await supabase
+              .from('profiles')
+              .update({ status: 'approved', business_id: activeBusiness?.id })
+              .eq('id', newUserId)
+              .select('id');
+            approved = Boolean(updated && updated.length > 0);
+            if (approved) {
+              await supabase.from('staff_members').update({ status: 'Active' })
+                .eq('business_id', activeBusiness?.id).eq('email', finalEmail);
+            }
+          }
+          showToast(approved
+            ? 'স্টাফের অ্যাকাউন্ট তৈরি ও অনুমোদিত হয়েছে — তিনি এই ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করতে পারবেন।'
+            : 'স্টাফের অ্যাকাউন্ট তৈরি হয়েছে। নিচের অনুমোদনের তালিকা থেকে অনুমোদন করলেই তিনি লগইন করে ঢুকতে পারবেন।', 'success');
+        } else {
+          showToast('স্টাফের অ্যাকাউন্ট তৈরি হয়েছে, তবে ইমেইল কনফার্মেশন বাকি — স্টাফকে ইমেইলের লিংকে ক্লিক করতে বলুন। কনফার্মের পর এখান থেকে অনুমোদন করুন।', 'success');
+        }
+        await fetchData();
       }
-      
+
       setView('list');
-      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER' });
+      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: assignableRoles[0]?.name || 'MANAGER' });
+    } catch (error: any) {
+      showToast(error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // ধাপ ৪ (C-9, M-27): অনুমোদন শুধু নিজের পরিধির pending ইউজারকে;
+  // অনুমোদনে প্রোফাইল মালিকের ব্যবসায় যুক্ত হয় ও staff row সক্রিয় হয়।
+  // update সত্যিই row বদলালো কিনা select() দিয়ে যাচাই (Minor 15)।
+  const handleApproveUser = async (target: any) => {
+    if (target.id === user?.id) return showToast('নিজের স্ট্যাটাস এখান থেকে বদলানো যাবে না', 'error');
+    if (!pendingUsers.some(p => p.id === target.id)) return showToast('এই ইউজার আপনার ব্যবসার পরিধিতে নেই — অনুমোদন করা যাবে না', 'error');
+    const matchedStaff = users.find(u =>
+      (u.user_id && u.user_id === target.id) ||
+      (target.email && normEmail(u.email) === normEmail(target.email))
+    );
+    const chosenRole = matchedStaff?.role || pendingRole[target.id] || assignableRoles[0]?.name || 'MANAGER';
+    if (String(chosenRole).toUpperCase() === 'OWNER') return showToast('OWNER পদবী দেওয়া যায় না', 'error');
+    const targetBusinessId = matchedStaff?.business_id || target.business_id || activeBusiness?.id;
+    setIsApproving(true);
+    try {
+      if (isDemoMode) {
+        setPendingUsers(pendingUsers.filter(p => p.id !== target.id));
+        showToast('ইউজার অনুমোদিত হয়েছে! (ডেমো)', 'success');
+        return;
+      }
+      const { data: updated, error } = await supabase
+        .from('profiles')
+        .update({ status: 'approved', business_id: targetBusinessId })
+        .eq('id', target.id)
+        .eq('status', 'pending')
+        .select('id');
+      if (error) throw error;
+      if (!updated || updated.length === 0) {
+        throw new Error('অনুমোদন সেভ হয়নি — ইউজারটি হয়তো আগেই অনুমোদিত/বদলে গেছে, অথবা ডাটাবেসের অনুমতি (RLS) আটকেছে। তালিকা আবার লোড করে দেখুন।');
+      }
+      if (matchedStaff) {
+        const staffUpdate: any = { status: 'Active', user_id: target.id };
+        let { error: staffErr } = await supabase.from('staff_members').update(staffUpdate).eq('id', matchedStaff.id);
+        if (staffErr && /user_id|column|schema cache/i.test(String(staffErr.message))) {
+          ({ error: staffErr } = await supabase.from('staff_members').update({ status: 'Active' }).eq('id', matchedStaff.id));
+        }
+        if (staffErr) throw new Error('অনুমোদন হয়েছে, কিন্তু স্টাফ তালিকা সক্রিয় করা যায়নি: ' + staffErr.message);
+      } else {
+        // প্রোফাইল সরাসরি ব্যবসায় যুক্ত ছিল — স্টাফ তালিকায় এন্ট্রি তৈরি
+        const row: any = {
+          name: target.name || 'নাম নেই',
+          phone: target.phone || '',
+          email: normEmail(target.email),
+          join_date: new Date().toISOString().split('T')[0],
+          role: chosenRole,
+          status: 'Active',
+          business_id: targetBusinessId,
+          user_id: target.id,
+        };
+        let { error: staffErr } = await supabase.from('staff_members').insert([row]);
+        if (staffErr && /user_id|column|schema cache/i.test(String(staffErr.message))) {
+          const { user_id: _user_id, ...rest } = row;
+          ({ error: staffErr } = await supabase.from('staff_members').insert([rest]));
+        }
+        if (staffErr) throw new Error('অনুমোদন হয়েছে, কিন্তু স্টাফ তালিকায় এন্ট্রি হয়নি: ' + staffErr.message);
+      }
+      showToast('ইউজার অনুমোদিত ও আপনার ব্যবসায় যুক্ত হয়েছে!', 'success');
+      await fetchData();
+    } catch (error: any) {
+      showToast(error.message, 'error');
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
+  const handleRejectUser = async (target: any) => {
+    if (target.id === user?.id) return showToast('নিজের স্ট্যাটাস এখান থেকে বদলানো যাবে না', 'error');
+    if (!pendingUsers.some(p => p.id === target.id)) return showToast('এই ইউজার আপনার ব্যবসার পরিধিতে নেই', 'error');
+    setIsApproving(true);
+    try {
+      if (isDemoMode) {
+        setPendingUsers(pendingUsers.filter(p => p.id !== target.id));
+        showToast('অনুরোধ প্রত্যাখ্যান করা হয়েছে (ডেমো)', 'success');
+        return;
+      }
+      const { data: updated, error } = await supabase
+        .from('profiles')
+        .update({ status: 'rejected' })
+        .eq('id', target.id)
+        .eq('status', 'pending')
+        .select('id');
+      if (error) throw error;
+      if (!updated || updated.length === 0) throw new Error('প্রত্যাখ্যান সেভ হয়নি — তালিকা আবার লোড করে দেখুন।');
+      showToast('অনুরোধ প্রত্যাখ্যান করা হয়েছে।', 'success');
+      await fetchData();
+    } catch (error: any) {
+      showToast(error.message, 'error');
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
+  // স্টাফ বন্ধ/চালু: staff_members.status বদলালে ব্যবসার যোগসূত্র কাটে/জোড়ে।
+  const handleToggleStaffBlock = async (staff: any) => {
+    if (String(staff.role || '').toUpperCase() === 'OWNER') return showToast('মালিককে বন্ধ করা যায় না', 'error');
+    const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(staff.status || '').toLowerCase());
+    const nextStatus = isBlocked ? 'Active' : 'Blocked';
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        setUsers(users.map(u => u.id === staff.id ? { ...u, status: nextStatus } : u));
+      } else {
+        const { data: updated, error } = await supabase
+          .from('staff_members').update({ status: nextStatus }).eq('id', staff.id).select('id');
+        if (error) throw error;
+        if (!updated || updated.length === 0) throw new Error('অবস্থা বদলানো যায়নি — ডাটাবেসের অনুমতি (RLS) আটকাতে পারে।');
+        await fetchData();
+      }
+      showToast(isBlocked ? 'স্টাফ আবার সক্রিয় করা হয়েছে।' : 'স্টাফের অ্যাক্সেস বন্ধ করা হয়েছে।', 'success');
     } catch (error: any) {
       showToast(error.message, 'error');
     } finally {
@@ -164,27 +442,33 @@ export default function AppAccessPage({ onBack }: Props) {
   };
 
   const handleSaveRole = async () => {
-    if (!newRoleName) return showToast('পদবীর নাম আবশ্যক', 'error');
-    const upperName = newRoleName.toUpperCase();
-    if (roles.some(r => r.name === upperName)) return showToast('এই পদবী আগে থেকেই আছে', 'error');
-    
+    const upperName = newRoleName.trim().toUpperCase();
+    if (!upperName) return showToast('পদবীর নাম আবশ্যক', 'error');
+    if (upperName === 'OWNER') return showToast('OWNER পদবী তৈরি করা যায় না — ব্যবসার মালিকই OWNER', 'error');
+    if (roles.some(r => String(r.name).toUpperCase() === upperName)) return showToast('এই পদবী আগে থেকেই আছে', 'error');
+
     setIsSaving(true);
     try {
-      const newRole = { id: Date.now().toString(), name: upperName, permissions: {}, settings: {}, business_id: activeBusiness?.id };
-
+      // ধাপ ৪ (M-29): নতুন রোলের টগল সত্যিই সেভ হয় (আগে permissions: {} বসত)।
+      const newRole = {
+        name: upperName,
+        permissions: { ...rolePermissions },
+        settings: { ...roleSettings },
+        business_id: activeBusiness?.id
+      };
       if (isDemoMode) {
-        setRoles([...roles, newRole]);
+        const demoRole = { id: Date.now().toString(), ...newRole };
+        setRoles([...roles, demoRole]);
         setActiveRoleTab(upperName);
-        showToast('নতুন পদবী তৈরি হয়েছে! (ডেমু)', 'success');
+        showToast('নতুন পদবী তৈরি হয়েছে! (ডেমো)', 'success');
       } else {
-        const { error } = await supabase.from('custom_roles').insert([newRole]);
+        const { data: inserted, error } = await supabase.from('custom_roles').insert([newRole]).select('*');
         if (error) throw error;
-        fetchData();
+        if (!inserted || inserted.length === 0) throw new Error('পদবী সেভ হয়নি — ডাটাবেসের অনুমতি (RLS) আটকাতে পারে।');
+        setRoles([...roles, inserted[0]]);
+        setActiveRoleTab(upperName);
         showToast('নতুন পদবী তৈরি হয়েছে!', 'success');
       }
-      
-      setActiveRoleTab(upperName);
-      applyRoleData([...roles, newRole], upperName);
       setView('responsibility');
       setNewRoleName('');
     } catch (error: any) {
@@ -195,14 +479,25 @@ export default function AppAccessPage({ onBack }: Props) {
   };
 
   const handleUpdateRolePermissions = async () => {
+    if (activeRoleTab === 'OWNER') {
+      return showToast('OWNER-এর সব অনুমতি সবসময় চালু থাকে — বদলানোর দরকার নেই', 'error');
+    }
     setIsSaving(true);
     try {
       if (isDemoMode) {
         setRoles(roles.map(r => r.name === activeRoleTab ? { ...r, permissions: rolePermissions, settings: roleSettings } : r));
       } else {
-        const { error } = await supabase.from('custom_roles').update({ permissions: rolePermissions, settings: roleSettings }).eq('name', activeRoleTab).eq('business_id', activeBusiness?.id);
+        const { data: updated, error } = await supabase
+          .from('custom_roles')
+          .update({ permissions: rolePermissions, settings: roleSettings })
+          .eq('name', activeRoleTab)
+          .eq('business_id', activeBusiness?.id)
+          .select('id');
         if (error) throw error;
-        fetchData();
+        if (!updated || updated.length === 0) {
+          throw new Error('দায়িত্ব সেভ হয়নি — পদবীটি পাওয়া যায়নি অথবা ডাটাবেসের অনুমতি (RLS) আটকেছে।');
+        }
+        setRoles(roles.map(r => r.name === activeRoleTab ? { ...r, permissions: rolePermissions, settings: roleSettings } : r));
       }
       showToast('পদবীর দায়িত্ব আপডেট হয়েছে!', 'success');
     } catch (error: any) {
@@ -212,18 +507,70 @@ export default function AppAccessPage({ onBack }: Props) {
     }
   };
 
+  // ইউজার তালিকায় মালিকসহ সবাই; নাম/ফোন null হলেও crash নয়।
+  const allUsers = useMemo(() => {
+    const list = [...users];
+    const ownerEmail = normEmail(user?.email);
+    const ownerInList = list.some(u =>
+      String(u.role || '').toUpperCase() === 'OWNER' ||
+      (ownerEmail && normEmail(u.email) === ownerEmail)
+    );
+    if (!ownerInList && user) {
+      list.unshift({
+        id: `owner-${user.id}`,
+        name: user.user_metadata?.name || 'ব্যবসার মালিক',
+        phone: user.user_metadata?.phone || '',
+        email: user.email || '',
+        role: 'OWNER',
+        status: 'Active',
+        business_id: activeBusiness?.id,
+        isOwnerRow: true,
+      });
+    }
+    return list;
+  }, [users, user, activeBusiness?.id]);
+
   const filteredUsers = useMemo(() => {
-    return users.filter(u => u.name.toLowerCase().includes(searchQuery.toLowerCase()) || (u.phone && u.phone.includes(searchQuery)));
-  }, [users, searchQuery]);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return allUsers;
+    return allUsers.filter(u =>
+      String(u.name || '').toLowerCase().includes(q) ||
+      String(u.phone || '').includes(searchQuery.trim()) ||
+      normEmail(u.email).includes(q) ||
+      String(u.role || '').toLowerCase().includes(q)
+    );
+  }, [allUsers, searchQuery]);
+
+  const businessNameOf = (businessId: string) =>
+    businesses.find(b => b.id === businessId)?.name || '';
+
+  // ধাপ ৪ (C-9): পেজের ভেতরেও রোল-চেক — রুট পেরিয়ে এলেও খুলবে না।
+  if (!isDemoMode && !canAccessAppAccess) {
+    return (
+      <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center p-5 text-center font-serif">
+        <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mb-4">
+          <Lock size={32} />
+        </div>
+        <h1 className="text-lg font-bold text-gray-800 mb-2">এই পাতা শুধু মালিকের জন্য</h1>
+        <p className="text-gray-600 mb-6 text-sm">ইউজার ও অ্যাক্সেস ব্যবস্থাপনা শুধু ব্যবসার মালিকই করতে পারেন।</p>
+        <button onClick={onBack} className="bg-da-depotBlue text-white px-6 py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition">ফিরে যান</button>
+      </div>
+    );
+  }
+
+  const goBackView = () => {
+    if (view === 'list') onBack();
+    else if (view === 'add_role') setView(roles.length > 0 ? 'responsibility' : 'list');
+    else setView('list');
+  };
 
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full relative">
-      <PremiumToast show={toast.show} message={toast.message} type={toast.type} onClose={() => setToast({ show: false, message: '', type: 'success' })} />
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
 
-      <header className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
+      <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
+        <div className="px-3 py-2.5 flex items-center justify-between max-w-5xl mx-auto w-full">
           <div className="flex items-center gap-3">
-            <button onClick={() => view === 'list' ? onBack() : setView(view === 'add_user' ? 'list' : 'responsibility')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition">
+            <button onClick={goBackView} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition">
               <ArrowLeft size={20} />
             </button>
             <h1 className="font-bold text-lg">
@@ -233,73 +580,205 @@ export default function AppAccessPage({ onBack }: Props) {
               {view === 'add_role' && 'নতুন পদবী যোগ করুন'}
             </h1>
           </div>
-          <button onClick={() => showToast('সাহায্য')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
+          <button onClick={() => showToast('স্টাফ আমন্ত্রণ করুন বা অ্যাকাউন্ট তৈরি করুন; অপেক্ষমাণ স্টাফ এখান থেকেই অনুমোদন পাবে। পদবীর দায়িত্ব থেকে কোন স্ক্রিনে অনুমতি থাকবে তা ঠিক করুন।')} aria-label="সাহায্য" className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
         </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24 relative">
-        
+      <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24 relative w-full max-w-5xl mx-auto">
+
+        {loadError && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm text-red-700 font-bold flex items-center justify-between gap-2">
+            <span>{loadError}</span>
+            <button onClick={fetchData} className="bg-red-600 text-white px-3 py-1.5 rounded-lg text-xs shrink-0 active:scale-95 transition">আবার চেষ্টা</button>
+          </div>
+        )}
+
         {isLoading ? (
-          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-[#1E88E5]" size={32}/></div>
+          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
         ) : (
           <>
             {view === 'list' && (
               <div className="flex flex-col gap-3 animate-in fade-in duration-200">
-                <div className="bg-white border border-gray-300 rounded-xl px-3 py-2 flex items-center gap-2 shadow-sm focus-within:border-[#1E88E5]">
+                {/* অনুমোদনের অপেক্ষায় থাকা ইউজার (শুধু নিজের পরিধিতে, রিয়েল মোডে) */}
+                {!isDemoMode && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 shadow-sm">
+                    <h3 className="font-bold text-sm text-amber-800">অনুমোদনের অপেক্ষায় ({toBangla(pendingUsers.length)})</h3>
+                    {pendingUsers.length === 0 ? (
+                      <p className="text-xs text-amber-700 mt-1">আপনার ব্যবসার জন্য কোনো ইউজার অনুমোদনের অপেক্ষায় নেই। স্টাফ আমন্ত্রণ করলে তিনি রেজিস্টার করার পর এখানে আসবেন।</p>
+                    ) : (
+                      <div className="flex flex-col gap-2 mt-2">
+                        {pendingUsers.map(p => {
+                          const matched = users.find(u =>
+                            (u.user_id && u.user_id === p.id) ||
+                            (p.email && normEmail(u.email) === normEmail(p.email))
+                          );
+                          return (
+                            <div key={p.id} className="bg-white border border-amber-200 rounded-lg p-2.5 flex flex-col gap-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-bold text-sm text-gray-800 truncate">{p.name || 'নাম নেই'}</p>
+                                  {p.phone && <p className="text-[11px] text-gray-500">{toBangla(String(p.phone))}</p>}
+                                  {p.email && <p className="text-[11px] text-gray-500 truncate">{p.email}</p>}
+                                  <p className="text-[11px] text-amber-700 font-bold">
+                                    {matched ? `পদবী: ${matched.role || '—'}` : 'সরাসরি রেজিস্টার করেছেন'}
+                                  </p>
+                                </div>
+                              </div>
+                              {!matched && assignableRoles.length > 0 && (
+                                <select
+                                  value={pendingRole[p.id] || assignableRoles[0].name}
+                                  onChange={e => setPendingRole(prev => ({ ...prev, [p.id]: e.target.value }))}
+                                  className="w-full bg-white border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"
+                                >
+                                  {assignableRoles.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
+                                </select>
+                              )}
+                              <div className="flex gap-2">
+                                <button onClick={() => handleApproveUser(p)} disabled={isApproving} className="flex-1 bg-green-600 text-white px-3 py-2 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition disabled:opacity-50">অনুমোদন করুন</button>
+                                <button onClick={() => handleRejectUser(p)} disabled={isApproving} className="flex-1 bg-white border border-red-300 text-red-600 px-3 py-2 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition disabled:opacity-50">প্রত্যাখ্যান</button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-amber-700 mt-2">অনুমোদন করলে ইউজারটি আপনার ব্যবসায় যুক্ত হয়ে অ্যাপে ঢুকতে পারবে। এখানে শুধু আপনার ব্যবসার জন্য অপেক্ষমাণ ইউজারই দেখায়।</p>
+                  </div>
+                )}
+
+                {/* পদবীর দায়িত্বে যাওয়ার পথ (M-29: আগে পৌঁছানো যেত না) */}
+                <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-bold text-sm text-gray-800 flex items-center gap-1.5"><ShieldCheck size={16} className="text-da-depotBlue" /> পদবী ও দায়িত্ব</h3>
+                    <button onClick={() => openResponsibility()} className="bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition shrink-0">দায়িত্ব সেট করুন</button>
+                  </div>
+                  {roles.length === 0 ? (
+                    <p className="text-xs text-gray-500 mt-1.5">এখনো কোনো পদবী তৈরি হয়নি। "দায়িত্ব সেট করুন" থেকে নতুন পদবী যোগ করুন।</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {roles.map(r => (
+                        <button key={r.id} onClick={() => openResponsibility(r.name)} className="px-2.5 py-1 rounded-full bg-da-depotBg border border-gray-200 text-xs font-bold text-gray-700 active:scale-95 transition">
+                          {r.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-white border border-gray-300 rounded-xl px-3 py-2 flex items-center gap-2 shadow-sm focus-within:border-da-depotBlue">
                   <Search size={18} className="text-gray-400" />
                   <input type="text" placeholder="ইউজার খুঁজুন" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full outline-none text-sm bg-transparent" />
                   <div className="h-4 w-[1px] bg-gray-300"></div>
-                  <button className="text-gray-500 font-bold text-xs flex items-center gap-1"><Filter size={14} /> ফিল্টার</button>
+                  <span className="text-gray-500 font-bold text-xs flex items-center gap-1"><Filter size={14} /> ফিল্টার</span>
                 </div>
 
                 <div className="flex justify-between items-center text-xs text-gray-600 font-bold px-1">
                   <span>ব্যবহারকারীর সংখ্যা: {toBangla(filteredUsers.length)}</span>
+                  {activeBusiness?.name && <span className="truncate ml-2">{activeBusiness.name}</span>}
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  {filteredUsers.map(user => (
-                    <div key={user.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-start gap-3 relative cursor-pointer active:scale-[0.98] transition-transform">
-                      <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center shrink-0 border border-gray-200">
-                        <UserPlus size={24} className="text-gray-400" />
-                      </div>
-                      <div className="flex-1">
-                        <h3 className="font-bold text-sm text-gray-800">{user.name}</h3>
-                        <p className="text-[10px] font-bold text-gray-500 uppercase">{user.role}</p>
-                        <div className="flex items-center gap-1 text-[11px] text-gray-600 mt-1">
-                          <Phone size={12} /> {toBangla(user.phone)}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                  {filteredUsers.map(u => {
+                    const isOwner = String(u.role || '').toUpperCase() === 'OWNER';
+                    const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(u.status || '').toLowerCase());
+                    return (
+                      <div key={u.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-start gap-3 relative">
+                        <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center shrink-0 border border-gray-200">
+                          <UserPlus size={24} className="text-gray-400" />
                         </div>
-                        <p className={`text-[10px] font-bold mt-1 ${user.status === 'Active' ? 'text-green-600' : 'text-red-600'}`}>{user.status}</p>
+                        <div className="flex-1 min-w-0">
+                          <h3 className="font-bold text-sm text-gray-800 truncate">{u.name || 'নাম নেই'}{isOwner ? ' (মালিক)' : ''}</h3>
+                          <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role || 'পদবী নেই'}</p>
+                          {u.phone && (
+                            <div className="flex items-center gap-1 text-[11px] text-gray-600 mt-1">
+                              <Phone size={12} /> {toBangla(String(u.phone))}
+                            </div>
+                          )}
+                          {u.email && (
+                            <div className="flex items-center gap-1 text-[11px] text-gray-600 mt-0.5 truncate">
+                              <Mail size={12} className="shrink-0" /> <span className="truncate">{u.email}</span>
+                            </div>
+                          )}
+                          {u.business_id && businessNameOf(u.business_id) && (
+                            <p className="text-[11px] text-gray-500 mt-0.5 truncate">{businessNameOf(u.business_id)}</p>
+                          )}
+                          <p className={`text-[11px] font-bold mt-1 ${isBlocked ? 'text-red-600' : 'text-green-600'}`}>{statusLabel(u.status)}</p>
+                          <div className="flex gap-2 mt-2">
+                            <button onClick={() => openResponsibility(u.role)} className="text-[11px] bg-da-depotBg border border-gray-200 text-da-depotBlue px-2.5 py-1 rounded-lg font-bold active:scale-95 transition">দায়িত্ব দেখুন</button>
+                            {!isOwner && !u.isOwnerRow && (
+                              <button onClick={() => handleToggleStaffBlock(u)} disabled={isSaving} className={`text-[11px] px-2.5 py-1 rounded-lg font-bold border active:scale-95 transition disabled:opacity-50 flex items-center gap-1 ${isBlocked ? 'bg-green-50 border-green-200 text-green-700' : 'bg-red-50 border-red-200 text-red-600'}`}>
+                                {isBlocked ? <RotateCcw size={12} /> : <Ban size={12} />}
+                                {isBlocked ? 'আবার চালু করুন' : 'অ্যাক্সেস বন্ধ করুন'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <ChevronRight size={20} className="text-gray-400 absolute right-3 top-3" />
                       </div>
-                      <ChevronRight size={20} className="text-gray-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
+                {filteredUsers.length === 0 && (
+                  <div className="bg-white border border-gray-200 rounded-xl p-6 text-center shadow-sm">
+                    <p className="font-bold text-sm text-gray-700">{searchQuery ? 'খোঁজে কোনো ইউজার পাওয়া যায়নি' : 'এখনো কোনো ইউজার নেই'}</p>
+                    <p className="text-xs text-gray-500 mt-1">{searchQuery ? 'অন্য নাম বা নম্বর দিয়ে খুঁজুন।' : 'নিচের বোতাম থেকে স্টাফ আমন্ত্রণ করুন বা অ্যাকাউন্ট তৈরি করুন।'}</p>
+                  </div>
+                )}
 
                 <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
-                  <button onClick={() => setView('add_user')} className="w-full bg-[#1E88E5] text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition">
-                    <Plus size={18}/> নতুন ইউজার যুক্ত করুন
-                  </button>
+                  <div className="max-w-5xl mx-auto">
+                    <button onClick={() => setView('add_user')} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex justify-center items-center gap-2 active:scale-95 transition">
+                      <Plus size={18}/> নতুন ইউজার যুক্ত করুন
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
             {view === 'add_user' && (
-              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300">
-                <button onClick={() => showToast('ফোনবুক ইন্টিগ্রেশন শীঘ্রই আসছে')} className="w-full bg-white border border-[#1E88E5] text-[#1E88E5] py-2.5 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
+              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300 max-w-xl w-full mx-auto">
+                {/* ধাপ ৪ (M-26): আমন্ত্রণ (সুপারিশকৃত) অথবা অ্যাকাউন্ট তৈরি */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button onClick={() => setAddMode('invite')} className={`py-2.5 rounded-xl font-bold text-sm border transition active:scale-95 ${addMode === 'invite' ? 'bg-da-depotBlue text-white border-da-depotBlue shadow-md' : 'bg-white text-gray-600 border-gray-300'}`}>
+                    আমন্ত্রণ করুন
+                  </button>
+                  <button onClick={() => setAddMode('create')} className={`py-2.5 rounded-xl font-bold text-sm border transition active:scale-95 ${addMode === 'create' ? 'bg-da-depotBlue text-white border-da-depotBlue shadow-md' : 'bg-white text-gray-600 border-gray-300'}`}>
+                    অ্যাকাউন্ট তৈরি করুন
+                  </button>
+                </div>
+                <p className="text-xs text-gray-600 bg-white border border-gray-200 rounded-xl p-3">
+                  {addMode === 'invite'
+                    ? 'স্টাফ নিজে এই ইমেইল দিয়ে অ্যাপে রেজিস্টার করবেন, তারপর এখান থেকে অনুমোদন করলেই তিনি আপনার ব্যবসায় যুক্ত হবেন। পাসওয়ার্ড তিনি নিজেই ঠিক করবেন — সবচেয়ে নিরাপদ পথ।'
+                    : 'আপনি স্টাফের ইমেইল ও পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করে দেবেন। আপনার নিজের লগইন এতে বদলাবে না। ইমেইল কনফার্মেশন চালু থাকলে স্টাফকে ইমেইলের লিংকে ক্লিক করতে হবে।'}
+                </p>
+
+                <button onClick={async () => {
+                    const nav: any = navigator;
+                    if (nav.contacts?.select) {
+                      try {
+                        const picked = await nav.contacts.select(['name', 'tel', 'email'], { multiple: false });
+                        const c = picked?.[0];
+                        if (c) {
+                          setNewUser(prev => ({ ...prev, name: c.name?.[0] || prev.name, phone: c.tel?.[0] || prev.phone, email: c.email?.[0] || prev.email }));
+                          showToast('ফোনবুক থেকে তথ্য আনা হয়েছে!');
+                        }
+                      } catch { /* ব্যবহারকারী বাতিল করেছেন */ }
+                    } else {
+                      showToast('এই ব্রাউজারে ফোনবুক খোলা যায় না — নাম ও নম্বর হাতে লিখুন।', 'error');
+                    }
+                  }} className="w-full bg-white border border-da-depotBlue text-da-depotBlue py-2.5 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
                   <Phone size={18}/> ফোনবুক থেকে আনুন
                 </button>
 
                 <div className="flex justify-center my-2">
-                  <div className="relative">
-                    <div className="w-20 h-20 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-center">
-                      <ImageIcon size={28} className="text-amber-400" />
-                    </div>
+                  <div className="w-20 h-20 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-center">
+                    <ImageIcon size={28} className="text-amber-400" />
                   </div>
                 </div>
 
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">ব্যবহারকারীর নাম <span className="text-red-500">*</span></label>
-                  <input type="text" value={newUser.name} onChange={e => setNewUser({...newUser, name: e.target.value})} placeholder="ব্যবহারকারীর নাম" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" />
+                  <input type="text" value={newUser.name} onChange={e => setNewUser({...newUser, name: e.target.value})} placeholder="ব্যবহারকারীর নাম" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
 
                 <div>
@@ -313,115 +792,177 @@ export default function AppAccessPage({ onBack }: Props) {
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-gray-700 mb-1 block">ইমেইল (ঐচ্ছিক)</label>
-                  <input type="email" value={newUser.email} onChange={e => setNewUser({...newUser, email: e.target.value})} placeholder="ইমেইল না দিলে অটো তৈরি হবে" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" />
+                  <label className="text-xs font-bold text-gray-700 mb-1 block">ইমেইল <span className="text-red-500">*</span></label>
+                  <input type="email" value={newUser.email} onChange={e => setNewUser({...newUser, email: e.target.value})} placeholder="স্টাফের আসল ইমেইল দিন" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
 
-                <div>
-                  <label className="text-xs font-bold text-gray-700 mb-1 flex items-center gap-1"><Lock size={12}/> পাসওয়ার্ড (ঐচ্ছিক)</label>
-                  <input type="password" value={newUser.password} onChange={e => setNewUser({...newUser, password: e.target.value})} placeholder="না দিলে Staff@12345 হবে" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" />
-                </div>
+                {addMode === 'create' && (
+                  <div>
+                    <label className="text-xs font-bold text-gray-700 mb-1 flex items-center gap-1"><Lock size={12}/> পাসওয়ার্ড <span className="text-red-500">*</span></label>
+                    <input type="password" value={newUser.password} onChange={e => setNewUser({...newUser, password: e.target.value})} placeholder={`কমপক্ষে ${MIN_PASSWORD_LENGTH} অক্ষর`} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+                    <p className="text-[11px] text-gray-500 mt-1">এই পাসওয়ার্ড স্টাফকে জানিয়ে দিন; তিনি পরে "পাসওয়ার্ড ভুলে গেছেন" দিয়ে বদলাতে পারবেন।</p>
+                  </div>
+                )}
 
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">পদবী সিলেক্ট করুন <span className="text-red-500">*</span></label>
-                  <select value={newUser.role} onChange={e => setNewUser({...newUser, role: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]">
-                    {roles.length === 0 ? (
-                      <option value="">কোনো পদবী নেই। আগে পদবী তৈরি করুন</option>
+                  <select value={newUser.role} onChange={e => setNewUser({...newUser, role: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
+                    {assignableRoles.length === 0 ? (
+                      <option value="MANAGER">MANAGER (পদবী তৈরি হলে বদলানো যাবে)</option>
                     ) : (
-                      roles.map(r => <option key={r.id} value={r.name}>{r.name}</option>)
+                      assignableRoles.map(r => <option key={r.id} value={r.name}>{r.name}</option>)
                     )}
                   </select>
+                  <p className="text-[11px] text-gray-500 mt-1">OWNER পদবী দেওয়া যায় না — ব্যবসার মালিকই OWNER।</p>
                 </div>
 
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">যোগদানের তারিখ</label>
                   <div className="relative">
-                    <input type="date" value={newUser.joinDate} onChange={e => setNewUser({...newUser, joinDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47] appearance-none" />
+                    <input type="date" value={newUser.joinDate} onChange={e => setNewUser({...newUser, joinDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue appearance-none" />
                     <Calendar size={18} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
                   </div>
                 </div>
 
                 <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
-                  <button onClick={handleSaveUser} disabled={isSaving} className="w-full bg-[#1E88E5] text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2">
-                    {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} সেভ করুন
-                  </button>
+                  <div className="max-w-5xl mx-auto">
+                    <button onClick={handleSaveUser} disabled={isSaving} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2 disabled:opacity-60">
+                      {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />}
+                      {addMode === 'invite' ? 'আমন্ত্রণ সেভ করুন' : 'অ্যাকাউন্ট তৈরি করুন'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
             {view === 'responsibility' && (
-              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300">
-                <div className="flex justify-end">
-                  <button onClick={() => setView('add_role')} className="flex items-center gap-1 text-sm font-bold text-[#1E88E5]">
+              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300 max-w-3xl w-full mx-auto">
+                <div className="flex justify-between items-center gap-2">
+                  <p className="text-xs text-gray-600">পদবী বেছে কোন স্ক্রিনে অনুমতি থাকবে ঠিক করুন। বন্ধ বিভাগের স্ক্রিন ওই পদবীর স্টাফ দেখতে পাবেন না।</p>
+                  <button onClick={openAddRole} className="flex items-center gap-1 text-sm font-bold text-da-depotBlue shrink-0">
                     <Plus size={16}/> নতুন পদবী যোগ করুন
                   </button>
                 </div>
 
-                <div className="flex overflow-x-auto scrollbar-hide gap-2 pb-1">
-                  {roles.map(role => (
-                    <button 
-                      key={role.id}
-                      onClick={() => handleRoleTabChange(role.name)}
-                      className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap border transition ${activeRoleTab === role.name ? 'bg-[#1E88E5] text-white border-[#1E88E5] shadow-md' : 'bg-white text-gray-600 border-gray-300'}`}
-                    >
-                      {role.name}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm flex flex-col gap-4">
-                  {featureCategories.map((cat, idx) => (
-                    <div key={idx} className="flex flex-col gap-2">
-                      <h3 className="font-bold text-sm text-gray-800 border-b pb-1">{cat.title}</h3>
-                      {cat.items.map(item => (
-                        <label key={item} className="flex items-center gap-2 cursor-pointer" onClick={() => handleToggle(cat.title)}>
-                          <div className={`w-5 h-5 rounded flex items-center justify-center text-white shadow-sm border transition ${rolePermissions[cat.title] ? 'bg-green-500 border-green-500' : 'bg-white border-gray-400'}`}>
-                            {rolePermissions[cat.title] && <Check size={14} strokeWidth={3} />}
-                          </div>
-                          <span className="text-sm font-bold text-gray-700">{item}</span>
-                        </label>
+                {roles.length === 0 ? (
+                  <div className="bg-white border border-gray-200 rounded-xl p-6 text-center shadow-sm">
+                    <p className="font-bold text-sm text-gray-700">এখনো কোনো পদবী নেই</p>
+                    <p className="text-xs text-gray-500 mt-1 mb-3">নতুন পদবী তৈরি করে তার দায়িত্ব ঠিক করুন।</p>
+                    <button onClick={openAddRole} className="bg-da-depotBlue text-white px-4 py-2 rounded-xl font-bold text-sm shadow-md active:scale-95 transition">নতুন পদবী যোগ করুন</button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex overflow-x-auto scrollbar-hide gap-2 pb-1">
+                      {roles.map(role => (
+                        <button
+                          key={role.id}
+                          onClick={() => handleRoleTabChange(role.name)}
+                          className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap border transition ${activeRoleTab === role.name ? 'bg-da-depotBlue text-white border-da-depotBlue shadow-md' : 'bg-white text-gray-600 border-gray-300'}`}
+                        >
+                          {role.name}
+                        </button>
                       ))}
                     </div>
-                  ))}
-                </div>
 
-                <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50 flex gap-2">
-                  <button onClick={handleUpdateRolePermissions} disabled={isSaving} className="w-full bg-[#1E88E5] text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2">
-                    {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} দায়িত্ব সেভ করুন
-                  </button>
-                </div>
+                    {activeRoleTab === 'OWNER' && (
+                      <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                        OWNER (মালিক)-এর সব অনুমতি সবসময় চালু থাকে — এখানে বদলানো যায় না। অন্য পদবীর ট্যাবে গিয়ে দায়িত্ব ঠিক করুন।
+                      </p>
+                    )}
+
+                    <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {featureCategories.map((cat) => {
+                        const isAppAccess = cat.title === 'অ্যাপ অ্যাক্সেস';
+                        const checked = isAppAccess ? false : Boolean(rolePermissions[cat.title]);
+                        const disabled = activeRoleTab === 'OWNER' || isAppAccess;
+                        return (
+                          <div key={cat.title} className="flex flex-col gap-2">
+                            <div className="flex items-center justify-between border-b pb-1">
+                              <h3 className="font-bold text-sm text-gray-800">{cat.title}</h3>
+                              <button
+                                onClick={() => !disabled && handleToggle(cat.title)}
+                                disabled={disabled}
+                                aria-label={`${cat.title} অনুমতি`}
+                                className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${checked ? 'bg-da-depotBlue' : 'bg-gray-300'} ${disabled ? 'opacity-50' : ''}`}
+                              >
+                                <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${checked ? 'left-5' : 'left-0.5'}`}></div>
+                              </button>
+                            </div>
+                            {cat.items.map(item => (
+                              <label key={item} className={`flex items-center gap-2 ${disabled ? '' : 'cursor-pointer'}`} onClick={() => !disabled && handleToggle(cat.title)}>
+                                <div className={`w-5 h-5 rounded flex items-center justify-center text-white shadow-sm border transition shrink-0 ${checked ? 'bg-green-500 border-green-500' : 'bg-white border-gray-400'}`}>
+                                  {checked && <Check size={14} strokeWidth={3} />}
+                                </div>
+                                <span className="text-sm font-bold text-gray-700">{item}</span>
+                              </label>
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="bg-white border border-gray-200 rounded-xl p-4 shadow-sm">
+                      <h3 className="font-bold text-sm text-gray-800 mb-2">সেটিংস</h3>
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                        {settingItems.map(item => (
+                          <label key={item} className={`flex items-center gap-2 ${activeRoleTab === 'OWNER' ? '' : 'cursor-pointer'}`} onClick={() => activeRoleTab !== 'OWNER' && handleToggle(item, true)}>
+                            <div className={`w-5 h-5 border-2 rounded flex items-center justify-center transition shrink-0 ${roleSettings[item] ? 'bg-da-depotBlue border-da-depotBlue' : 'border-gray-400 bg-white'}`}>
+                              {roleSettings[item] && <Check size={14} strokeWidth={3} className="text-white" />}
+                            </div>
+                            <span className="text-xs font-bold text-gray-700">{item}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-gray-500 mt-2">"রিসাইকেল বিন" সেটিং বন্ধ থাকলে ওই পদবীর স্টাফ রিসাইকেল বিন স্ক্রিনে ঢুকতে পারবেন না।</p>
+                    </div>
+
+                    <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
+                      <div className="max-w-5xl mx-auto">
+                        <button onClick={handleUpdateRolePermissions} disabled={isSaving || activeRoleTab === 'OWNER'} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2 disabled:opacity-50">
+                          {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} দায়িত্ব সেভ করুন
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
             {view === 'add_role' && (
-              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300">
+              <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300 max-w-3xl w-full mx-auto">
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">পদবীর নাম <span className="text-red-500">*</span></label>
-                  <input type="text" value={newRoleName} onChange={e => setNewRoleName(e.target.value)} placeholder="পদবীর নাম (যেমন: সেলস ম্যানেজার)" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" />
+                  <input type="text" value={newRoleName} onChange={e => setNewRoleName(e.target.value)} placeholder="পদবীর নাম (যেমন: সেলস ম্যানেজার)" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
 
                 <h3 className="font-bold text-sm text-gray-800 mt-2">এই পদবীর অ্যাপের অনুমতি সেট করুন</h3>
-                
-                <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden flex flex-col">
-                  {featureCategories.slice(0, 10).map((cat, idx) => (
-                    <div key={idx} className="flex justify-between items-center p-3 border-b border-gray-100 last:border-0">
-                      <span className="text-sm font-bold text-gray-700">{cat.title}</span>
-                      <button 
-                        onClick={() => handleToggle(cat.title)} 
-                        className={`w-10 h-5 rounded-full relative transition-colors ${rolePermissions[cat.title] ? 'bg-[#1E88E5]' : 'bg-gray-300'}`}
-                      >
-                        <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${rolePermissions[cat.title] ? 'left-5' : 'left-0.5'}`}></div>
-                      </button>
-                    </div>
-                  ))}
+
+                <div className="bg-white border border-gray-200 rounded-xl shadow-sm overflow-hidden grid grid-cols-1 lg:grid-cols-2">
+                  {featureCategories.map((cat) => {
+                    const isAppAccess = cat.title === 'অ্যাপ অ্যাক্সেস';
+                    const checked = isAppAccess ? false : Boolean(rolePermissions[cat.title]);
+                    return (
+                      <div key={cat.title} className="flex justify-between items-center gap-2 p-3 border-b border-gray-100">
+                        <span className="text-sm font-bold text-gray-700">{cat.title}{isAppAccess ? ' (শুধু মালিক)' : ''}</span>
+                        <button
+                          onClick={() => !isAppAccess && handleToggle(cat.title)}
+                          disabled={isAppAccess}
+                          aria-label={`${cat.title} অনুমতি`}
+                          className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${checked ? 'bg-da-depotBlue' : 'bg-gray-300'} ${isAppAccess ? 'opacity-50' : ''}`}
+                        >
+                          <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${checked ? 'left-5' : 'left-0.5'}`}></div>
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm mt-1">
                   <h3 className="font-bold text-sm text-gray-800 mb-2">সেটিংস</h3>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     {settingItems.map(item => (
                       <label key={item} className="flex items-center gap-2 cursor-pointer" onClick={() => handleToggle(item, true)}>
-                        <div className={`w-5 h-5 border-2 rounded flex items-center justify-center transition ${roleSettings[item] ? 'bg-[#1E88E5] border-[#1E88E5]' : 'border-gray-400 bg-white'}`}>
+                        <div className={`w-5 h-5 border-2 rounded flex items-center justify-center transition shrink-0 ${roleSettings[item] ? 'bg-da-depotBlue border-da-depotBlue' : 'border-gray-400 bg-white'}`}>
                           {roleSettings[item] && <Check size={14} strokeWidth={3} className="text-white" />}
                         </div>
                         <span className="text-xs font-bold text-gray-700">{item}</span>
@@ -431,9 +972,11 @@ export default function AppAccessPage({ onBack }: Props) {
                 </div>
 
                 <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
-                  <button onClick={handleSaveRole} disabled={isSaving} className="w-full bg-[#1E88E5] text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2">
-                    {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} সেভ করুন
-                  </button>
+                  <div className="max-w-5xl mx-auto">
+                    <button onClick={handleSaveRole} disabled={isSaving} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2 disabled:opacity-60">
+                      {isSaving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />} সেভ করুন
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

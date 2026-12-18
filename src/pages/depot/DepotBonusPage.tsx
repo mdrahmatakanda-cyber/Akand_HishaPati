@@ -3,12 +3,14 @@ import {
   ArrowLeft, Plus, Search, Loader2, X, Gift, 
   Trash2, FileText, ArrowDownLeft, ArrowUpRight, ChevronRight
 } from 'lucide-react';
-import { toBangla } from '../../lib/utils';
+import { toBangla, clampQty, qtyInputError } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { dedupeProducts, dedupeNamed } from '../../lib/db';
 import { demoBonusEntries, demoProducts, demoCompaniesList } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
+import { Pagination, usePagination } from '../../components/ListHelpers';
 
 interface Props {
   onBack: () => void;
@@ -72,22 +74,22 @@ export default function DepotBonusPage({ onBack }: Props) {
             .eq('business_id', bizId)
             .is('deleted_at', null)
             .order('date', { ascending: false }),
-          supabase.from('products').select('id, name, depot_stock_quantity, stock_quantity, company_id').in('business_id', allBizIds),
+          supabase.from('products').select('id, name, depot_stock_quantity, stock_quantity, company_id, category_id, unit, business_id, categories(name), companies(name)').in('business_id', allBizIds),
           supabase.from('companies').select('id, name').in('business_id', allBizIds),
           supabase.from('dealers').select('id, name').eq('business_id', bizId).is('deleted_at', null)
         ]);
 
         const compList = compRes.data || [];
         const dealList = dealRes.data || [];
-        if (compRes.data) setCompanies(compList);
+        if (compRes.data) setCompanies(dedupeNamed(compList, bizId));
         if (dealRes.data) setDealers(dealList);
 
         if (prodRes.data) {
-          setProducts(prodRes.data.map((p: any) => ({
+          setProducts(dedupeProducts(prodRes.data as any, bizId).map((p: any) => ({
             id: p.id,
             name: p.name,
             company: compList.find((c: any) => c.id === p.company_id)?.name || 'সাধারণ',
-            stockQty: Number(p.depot_stock_quantity ?? p.stock_quantity ?? 0)
+            stockQty: Number(p.depot_stock_quantity ?? 0)
           })));
         }
 
@@ -135,10 +137,27 @@ export default function DepotBonusPage({ onBack }: Props) {
     if (modalType === 'inward' && !selectedCompany) return showAppToast('কোম্পানি সিলেক্ট করুন', 'error');
     if (modalType === 'outward' && !selectedDealer) return showAppToast('ডিলার সিলেক্ট করুন', 'error');
     if (cart.length === 0) return showAppToast('অন্তত একটি বোনাস পণ্য যোগ করুন', 'error');
+    // M-22: ভগ্নাংশ/ঋণাত্মক পরিমাণ নীরবে clamp নয় — স্পষ্ট এরর।
+    for (const c of cart) {
+      const qe = qtyInputError(c.qty, `${c.name}-এর পরিমাণ`);
+      if (qe || Number(c.qty) < 1) return showAppToast(qe || `${c.name}: পরিমাণ অন্তত ১ হতে হবে`, 'error');
+    }
+    const normCart = cart.map(c => ({ ...c, qty: clampQty(c.qty) }));
 
     setIsSaving(true);
+    // Wave 2 (8c): রোলব্যাকের জন্য তৈরি এন্ট্রি/আইটেম ও আগের স্টক ধরে রাখা হয়।
+    let entryId: string | null = null;
+    const insertedItemIds: string[] = [];
+    const prevStocks = new Map<string, number>();
     try {
       if (isDemoMode) {
+        // Wave 2 (8a): ডেমোতেও বিতরণ স্টকের বেশি হলে ব্লক।
+        if (modalType === 'outward') {
+          for (const item of normCart) {
+            const avail = Number(products.find(p => p.id === item.id)?.stockQty || 0);
+            if (item.qty > avail) return showAppToast(`${item.name}: স্টকে আছে ${toBangla(avail)}টি — ${toBangla(item.qty)}টি দেওয়া যাবে না`, 'error');
+          }
+        }
         const party = modalType === 'inward'
           ? (companies.find(c => c.id === selectedCompany)?.name || 'কোম্পানি')
           : (dealers.find(d => d.id === selectedDealer)?.name || 'ডিলার');
@@ -149,10 +168,25 @@ export default function DepotBonusPage({ onBack }: Props) {
           party_name: party,
           date: new Date(bonusDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
           note: note,
-          items: cart.map(c => ({ product_id: c.id, product_name: c.name, quantity: c.qty }))
+          items: normCart.map(c => ({ product_id: c.id, product_name: c.name, quantity: c.qty }))
         };
         setEntries([newEntry, ...entries]);
+      } else if (!activeBusiness?.id) {
+        throw new Error('ব্যবসা লোড হয়নি — বোনাস সেভ করা যাবে না।');
       } else if (activeBusiness?.id) {
+        // Wave 2 (8d): স্টক DB থেকে তাজা পড়া হয় — লোকাল স্টেট পুরনো হতে পারে।
+        const { data: freshRows } = await supabase.from('products').select('id, depot_stock_quantity').in('id', normCart.map(c => c.id));
+        const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [r.id, Number(r.depot_stock_quantity || 0)]));
+        const freshStockOf = (id: string) => freshMap.has(id) ? (freshMap.get(id) as number) : Number(products.find(p => p.id === id)?.stockQty || 0);
+
+        // Wave 2 (8a): বিতরণ স্টকের বেশি হলে ব্লক — চুপচাপ ০-তে ক্ল্যাম্প নয়।
+        if (modalType === 'outward') {
+          for (const item of normCart) {
+            const avail = freshStockOf(item.id);
+            if (item.qty > avail) throw new Error(`${item.name}: স্টকে আছে ${toBangla(avail)}টি — ${toBangla(item.qty)}টি দেওয়া যাবে না`);
+          }
+        }
+
         // ১. bonus_entries টেবিলে এন্ট্রি তৈরি
         const { data: newEntry, error: entryErr } = await supabase.from('bonus_entries').insert([{
           business_id: activeBusiness.id,
@@ -164,22 +198,25 @@ export default function DepotBonusPage({ onBack }: Props) {
         }]).select().single();
 
         if (entryErr) throw entryErr;
+        entryId = (newEntry as any)?.id ?? null;
 
-        // ২. bonus_items ও ডিপো স্টক আপডেট
-        for (const item of cart) {
-          await supabase.from('bonus_items').insert([{
-            bonus_entry_id: newEntry.id,
+        // ২. bonus_items ও ডিপো স্টক আপডেট (প্রতিটি ধাপের error চেক করা হয়;
+        // আগে items insert ও স্টক update-এর error দেখা হতো না)।
+        for (const item of normCart) {
+          const { data: itData, error: itErr } = await supabase.from('bonus_items').insert([{
+            bonus_entry_id: entryId,
             product_id: item.id,
             quantity: item.qty
-          }]);
+          }]).select('id').single();
+          if (itErr) throw itErr;
+          if ((itData as any)?.id) insertedItemIds.push((itData as any).id);
 
           // ✅ কোম্পানি থেকে পেলে ডিপো স্টক বাড়বে (+), ডিলারকে দিলে ডিপো স্টক কমবে (-)
-          const qtyDiff = modalType === 'inward' ? Number(item.qty) : -Number(item.qty);
-          const currentProd = products.find(p => p.id === item.id);
-          const currentStock = Number(currentProd?.stockQty || 0);
-          const nextStock = Math.max(0, currentStock + qtyDiff);
-
-          await supabase.from('products').update({ depot_stock_quantity: nextStock }).eq('id', item.id);
+          const prevStock = freshStockOf(item.id);
+          prevStocks.set(item.id, prevStock);
+          const nextStock = modalType === 'inward' ? prevStock + item.qty : prevStock - item.qty;
+          const { error: pErr } = await supabase.from('products').update({ depot_stock_quantity: nextStock }).eq('id', item.id);
+          if (pErr) throw pErr;
         }
 
         await fetchData();
@@ -194,6 +231,14 @@ export default function DepotBonusPage({ onBack }: Props) {
       setProductSearchQuery('');
       setBonusDate(new Date().toISOString().split('T')[0]);
     } catch (error: any) {
+      // Wave 2 (8c): মাঝপথে ফেল করলে ক্ষতিপূরণমূলক রোলব্যাক — আইটেম ও
+      // এন্ট্রি মুছে স্টক আগের মানে ফেরত; সাকসেস দেখানো হয় না।
+      for (const id of insertedItemIds) await supabase.from('bonus_items').delete().eq('id', id);
+      if (entryId) await supabase.from('bonus_entries').delete().eq('id', entryId);
+      for (const [prodId, prev] of prevStocks) {
+        await supabase.from('products').update({ depot_stock_quantity: prev }).eq('id', prodId);
+      }
+      if (!isDemoMode && activeBusiness?.id) await fetchData();
       showAppToast("সমস্যা: " + error.message, 'error');
     } finally {
       setIsSaving(false);
@@ -202,19 +247,36 @@ export default function DepotBonusPage({ onBack }: Props) {
 
   const handleDeleteEntry = async () => {
     if (!deleteConfirmId) return;
+    // Wave 2 (8c/8d): স্টক ফেরতের আগে তাজা স্টক পড়া হয়; সফট-ডিলিট ফেল
+    // করলে ফেরত দেওয়া স্টক আগের মানে ফিরিয়ে নেওয়া হয়।
+    const reversed: { id: string; prev: number }[] = [];
     try {
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode) {
         const entry = entries.find(e => e.id === deleteConfirmId);
         // রিভার্স স্টক সমন্বয়
         if (entry?.items) {
+          const { data: freshRows } = await supabase.from('products').select('id, depot_stock_quantity').in('id', entry.items.map((it: any) => it.product_id));
+          const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [r.id, Number(r.depot_stock_quantity || 0)]));
+          // বোনাসের মাল বিক্রি হয়ে গেলে ডিলিটে স্টক ঋণাত্মক হতো —
+          // clamp করে লুকানো নয়, ডিলিট আটকে স্পষ্ট জানানো হয়।
           for (const it of entry.items) {
-            const currentProd = products.find(p => p.id === it.product_id);
-            const curStock = Number(currentProd?.stockQty || 0);
+            const curStock = freshMap.has(it.product_id) ? (freshMap.get(it.product_id) as number) : Number(products.find(p => p.id === it.product_id)?.stockQty || 0);
             const reverseQty = entry.entry_type === 'inward' ? -Number(it.quantity) : Number(it.quantity);
-            await supabase.from('products').update({ depot_stock_quantity: Math.max(0, curStock + reverseQty) }).eq('id', it.product_id);
+            if (curStock + reverseQty < 0) {
+              throw new Error(`এই বোনাসের মালের অংশ বিক্রি/ব্যবহার হয়ে গেছে (বর্তমান স্টক ${curStock}, ফেরত দিতে হবে ${-reverseQty}) — স্টক ঋণাত্মক হবে বলে ডিলিট করা যাবে না।`);
+            }
+          }
+          for (const it of entry.items) {
+            const curStock = freshMap.has(it.product_id) ? (freshMap.get(it.product_id) as number) : Number(products.find(p => p.id === it.product_id)?.stockQty || 0);
+            const reverseQty = entry.entry_type === 'inward' ? -Number(it.quantity) : Number(it.quantity);
+            const { error: pErr } = await supabase.from('products').update({ depot_stock_quantity: curStock + reverseQty }).eq('id', it.product_id);
+            if (pErr) throw pErr;
+            reversed.push({ id: it.product_id, prev: curStock });
           }
         }
-        await supabase.from('bonus_entries').update({ deleted_at: new Date().toISOString() }).eq('id', deleteConfirmId);
+        const { error: delErr } = await supabase.from('bonus_entries').update({ deleted_at: new Date().toISOString() }).eq('id', deleteConfirmId);
+        if (delErr) throw delErr;
         await fetchData();
       } else {
         setEntries(prev => prev.filter(e => e.id !== deleteConfirmId));
@@ -223,6 +285,10 @@ export default function DepotBonusPage({ onBack }: Props) {
       setDeleteConfirmId(null);
       setIsDetailModalOpen(false);
     } catch (err: any) {
+      for (const r of reversed) {
+        await supabase.from('products').update({ depot_stock_quantity: r.prev }).eq('id', r.id);
+      }
+      if (!isDemoMode && activeBusiness?.id) await fetchData();
       showAppToast('ডিলিট করতে সমস্যা: ' + err.message, 'error');
     }
   };
@@ -237,6 +303,9 @@ export default function DepotBonusPage({ onBack }: Props) {
     const matchSearch = !q || (e.party_name && e.party_name.toLowerCase().includes(q)) || (e.note && e.note.toLowerCase().includes(q));
     return matchTab && matchSearch;
   });
+
+  // Wave 2 (8f) — এন্ট্রি তালিকায় পেজিনেশন (২০টি করে)।
+  const { page, setPage, totalPages, pagedItems: pagedEntries } = usePagination(filteredEntries, `${activeTab}|${searchQuery}`);
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
@@ -276,17 +345,17 @@ export default function DepotBonusPage({ onBack }: Props) {
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
         {/* ৩টি সামারি কার্ড */}
-        <div className="grid grid-cols-3 gap-1.5 shrink-0">
+        <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 shrink-0">
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2 flex flex-col items-center text-center">
-            <span className="text-[9px] font-bold text-emerald-800">মোট প্রাপ্ত বোনাস</span>
+            <span className="text-[11px] font-bold text-emerald-800">মোট প্রাপ্ত বোনাস</span>
             <span className="font-black text-sm text-emerald-700 mt-0.5">+{toBangla(totalInwardBags)} পিস</span>
           </div>
           <div className="bg-red-50 border border-red-200 rounded-xl p-2 flex flex-col items-center text-center">
-            <span className="text-[9px] font-bold text-red-800">মোট বিতরণ বোনাস</span>
+            <span className="text-[11px] font-bold text-red-800">মোট বিতরণ বোনাস</span>
             <span className="font-black text-sm text-red-600 mt-0.5">-{toBangla(totalOutwardBags)} পিস</span>
           </div>
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-2 flex flex-col items-center text-center">
-            <span className="text-[9px] font-bold text-blue-800">ডিপোর নিট লাভ</span>
+            <span className="text-[11px] font-bold text-blue-800">অবশিষ্ট বোনাস</span>
             <span className="font-black text-sm text-da-depotBlue mt-0.5">{toBangla(surplusBags)} পিস</span>
           </div>
         </div>
@@ -309,8 +378,9 @@ export default function DepotBonusPage({ onBack }: Props) {
             {activeTab === 'inward' ? 'কোম্পানি থেকে কোনো বোনাস এন্ট্রি পাওয়া যায়নি' : 'ডিলারদের কোনো বোনাস বিতরণের তথ্য পাওয়া যায়নি'}
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
-            {filteredEntries.map(entry => {
+          <>
+            <div className="flex flex-col gap-2 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:items-start">
+              {pagedEntries.map(entry => {
               const totalQty = entry.items.reduce((s: number, i: any) => s + Number(i.quantity || 0), 0);
               return (
                 <div 
@@ -325,11 +395,11 @@ export default function DepotBonusPage({ onBack }: Props) {
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <h3 className="font-bold text-[13px] text-da-textDark truncate">{entry.party_name}</h3>
-                        <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${entry.entry_type === 'inward' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                        <span className={`text-[11px] font-bold px-1.5 py-0.2 rounded ${entry.entry_type === 'inward' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                           {entry.entry_type === 'inward' ? 'প্রাপ্তি (+)' : 'বিতরণ (-)'}
                         </span>
                       </div>
-                      <p className="text-[10px] text-da-textMuted mt-0.5">{entry.date} {entry.note ? `• ${entry.note}` : ''}</p>
+                      <p className="text-[11px] text-da-textMuted mt-0.5">{entry.date} {entry.note ? `• ${entry.note}` : ''}</p>
                     </div>
                   </div>
                   <div className="text-right shrink-0 pl-2 flex items-center gap-1.5">
@@ -337,14 +407,16 @@ export default function DepotBonusPage({ onBack }: Props) {
                       <p className={`font-black text-[13px] ${entry.entry_type === 'inward' ? 'text-emerald-700' : 'text-red-600'}`}>
                         {entry.entry_type === 'inward' ? '+' : '-'}{toBangla(totalQty)} পিস
                       </p>
-                      <span className="text-[9px] text-da-textMuted">{entry.items.length}টি পণ্য</span>
+                      <span className="text-[11px] text-da-textMuted">{entry.items.length}টি পণ্য</span>
                     </div>
                     <ChevronRight size={14} className="text-gray-400" />
                   </div>
                 </div>
               );
             })}
-          </div>
+            </div>
+            <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+          </>
         )}
       </main>
 
@@ -360,11 +432,11 @@ export default function DepotBonusPage({ onBack }: Props) {
           
           <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
             {/* ইনওয়ার্ড বনাম আউটওয়ার্ড নির্বাচন */}
-            <div className="grid grid-cols-2 gap-2 bg-white p-1 rounded-xl border border-da-cardBorder">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 bg-white p-1 rounded-xl border border-da-cardBorder">
               <button
                 type="button"
                 onClick={() => setModalType('inward')}
-                className={`py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${modalType === 'inward' ? 'bg-[#0B5C47] text-white shadow-sm' : 'text-gray-600'}`}
+                className={`py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1 ${modalType === 'inward' ? 'bg-da-depotBlue text-white shadow-sm' : 'text-gray-600'}`}
               >
                 <ArrowDownLeft size={15} /> কোম্পানি থেকে প্রাপ্তি (+)
               </button>
@@ -377,7 +449,7 @@ export default function DepotBonusPage({ onBack }: Props) {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
               {modalType === 'inward' ? (
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">কোম্পানি নির্বাচন *</label>
@@ -404,7 +476,7 @@ export default function DepotBonusPage({ onBack }: Props) {
             <div>
               <div className="flex justify-between items-center mb-1">
                 <label className="text-[11px] font-bold text-da-textMuted">বোনাস পণ্য নির্বাচন করুন (সেন্ট্রাল লিস্ট)</label>
-                <span className="text-[10px] text-da-depotBlue font-bold">{modalType === 'inward' ? 'ডিপো স্টক বাড়বে (+)' : 'ডিপো স্টক কমবে (-)'}</span>
+                <span className="text-[11px] text-da-depotBlue font-bold">{modalType === 'inward' ? 'ডিপো স্টক বাড়বে (+)' : 'ডিপো স্টক কমবে (-)'}</span>
               </div>
               
               <div className="bg-white border border-da-cardBorder rounded-lg px-2.5 py-2 flex items-center gap-2 shadow-sm focus-within:border-da-depotBlue mb-2">
@@ -412,15 +484,15 @@ export default function DepotBonusPage({ onBack }: Props) {
                 <input type="text" placeholder="পণ্যের নাম বা কোম্পানি খুঁজুন..." value={productSearchQuery} onChange={e => setProductSearchQuery(e.target.value)} className="w-full outline-none text-xs bg-transparent" />
               </div>
 
-              <div className="grid grid-cols-2 gap-2 p-1 max-h-52 overflow-y-auto">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 p-1 max-h-52 overflow-y-auto">
                 {products
                   .filter(p => p.name.toLowerCase().includes(productSearchQuery.toLowerCase()) || (p.company && p.company.toLowerCase().includes(productSearchQuery.toLowerCase())))
                   .map(p => (
                     <div key={p.id} onClick={() => handleAddToCart(p)} className="bg-white border border-da-cardBorder rounded-lg p-2 flex items-center justify-between cursor-pointer active:scale-95 transition shadow-sm">
                       <div className="min-w-0 pr-1">
                         <h4 className="text-[11px] font-bold text-da-textDark truncate">{p.name}</h4>
-                        <p className="text-[9px] font-bold text-[#0D3B80] truncate">{p.company || 'সাধারণ'}</p>
-                        <span className="text-[9px] text-da-textMuted">ডিপো স্টক: {toBangla(p.stockQty)}</span>
+                        <p className="text-[11px] font-bold text-da-textDark truncate">{p.company || 'সাধারণ'}</p>
+                        <span className="text-[11px] text-da-textMuted">ডিপো স্টক: {toBangla(p.stockQty)}</span>
                       </div>
                       <span className="text-[11px] bg-da-depotBlue/10 text-da-depotBlue px-2 py-1 rounded font-bold shrink-0">+</span>
                     </div>
@@ -430,15 +502,15 @@ export default function DepotBonusPage({ onBack }: Props) {
 
             {cart.length > 0 && (
               <div className="border border-da-cardBorder rounded-lg overflow-hidden bg-white mt-2">
-                <div className="bg-da-depotBg p-2 text-[10px] font-bold text-da-textMuted border-b border-da-cardBorder">সিলেক্টেড বোনাস পণ্য ও পরিমাণ</div>
+                <div className="bg-da-depotBg p-2 text-[11px] font-bold text-da-textMuted border-b border-da-cardBorder">সিলেক্টেড বোনাস পণ্য ও পরিমাণ</div>
                 {cart.map((item, idx) => (
                   <div key={idx} className="flex justify-between items-center p-2 border-b border-da-cardBorder last:border-0 text-xs">
                     <div className="min-w-0 pr-2">
                       <span className="font-bold text-da-textDark truncate block">{item.name}</span>
-                      <span className="text-[9px] text-da-textMuted">{item.company}</span>
+                      <span className="text-[11px] text-da-textMuted">{item.company}</span>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <input type="number" min="1" value={item.qty} onChange={e => setCart(cart.map(c => c.id === item.id ? { ...c, qty: parseInt(e.target.value) || 1 } : c))} className="w-14 text-center border border-da-cardBorder rounded py-1 font-bold text-da-depotBlue outline-none" />
+                      <input type="number" min="1" value={item.qty} onChange={e => setCart(cart.map(c => c.id === item.id ? { ...c, qty: clampQty(e.target.value) } : c))} className="w-14 text-center border border-da-cardBorder rounded py-1 font-bold text-da-depotBlue outline-none" />
                       <button onClick={() => setCart(cart.filter(c => c.id !== item.id))} className="text-da-red"><Trash2 size={15}/></button>
                     </div>
                   </div>
@@ -473,18 +545,18 @@ export default function DepotBonusPage({ onBack }: Props) {
             <div className="p-4 flex flex-col gap-2 overflow-y-auto">
               <div className="bg-da-depotBg p-3 rounded-lg border border-da-cardBorder">
                 <div className="flex justify-between items-center mb-1">
-                  <p className="text-[10px] font-bold text-da-textMuted">{selectedEntry.entry_type === 'inward' ? 'কোম্পানি' : 'ডিলার'}</p>
-                  <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${selectedEntry.entry_type === 'inward' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                  <p className="text-[11px] font-bold text-da-textMuted">{selectedEntry.entry_type === 'inward' ? 'কোম্পানি' : 'ডিলার'}</p>
+                  <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${selectedEntry.entry_type === 'inward' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
                     {selectedEntry.entry_type === 'inward' ? 'কোম্পানি থেকে প্রাপ্ত' : 'ডিলারকে বিতরণ'}
                   </span>
                 </div>
                 <p className="font-bold text-sm text-da-textDark">{selectedEntry.party_name}</p>
-                <p className="text-[10px] text-da-textMuted mt-1">তারিখ: {selectedEntry.date}</p>
+                <p className="text-[11px] text-da-textMuted mt-1">তারিখ: {selectedEntry.date}</p>
                 {selectedEntry.note && <p className="text-xs text-da-textDark mt-1 border-t border-da-cardBorder pt-1">নোট: {selectedEntry.note}</p>}
               </div>
               
               <div className="flex flex-col gap-1.5 mt-1">
-                <p className="text-[10px] font-bold text-da-textMuted">বোনাস পণ্যের লিস্ট</p>
+                <p className="text-[11px] font-bold text-da-textMuted">বোনাস পণ্যের লিস্ট</p>
                 {selectedEntry.items.map((item: any, idx: number) => (
                   <div key={idx} className="flex justify-between items-center bg-white p-2.5 rounded-lg border border-da-cardBorder">
                     <span className="font-bold text-xs text-da-textDark">{item.product_name}</span>

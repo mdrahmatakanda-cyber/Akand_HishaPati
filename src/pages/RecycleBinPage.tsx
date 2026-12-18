@@ -1,16 +1,17 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
-  ArrowLeft, HelpCircle, Search, Trash2,
+  Search, Trash2,
   RotateCcw, AlertTriangle, FileText, ShoppingBag,
   Package, Users, Truck, ChevronDown, Loader2,
   Banknote, X, ArrowRightLeft, RefreshCw, Info, Building2,
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, formatMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoDeletedItems } from '../lib/demoData';
-import PremiumToast from '../components/PremiumToast';
+import { showAppToast } from '../components/PremiumToast';
+import { PageHeader } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -93,11 +94,10 @@ const TRANSFER_TABLES: Record<string, TransferCfg> = {
 
 export default function RecycleBinPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
-  const [toast, setToast] = useState<{ show: boolean; message: string; type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
-  const showToast = (message: string, type: 'success' | 'error' = 'success') =>
-    setToast({ show: true, message, type });
+  const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const [items, setItems] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -125,7 +125,7 @@ export default function RecycleBinPage({ onBack }: Props) {
       } else {
         if (!activeBusiness?.id) { setItems([]); return; }
         const bizId = activeBusiness.id;
-        const simpleTypes = Object.entries(RECYCLE_TYPES).filter(([_, c]) => c.table);
+        const simpleTypes = Object.entries(RECYCLE_TYPES).filter(([, c]) => c.table);
 
         const results = await Promise.all([
           ...simpleTypes.map(async ([type, cfg]) => {
@@ -133,14 +133,14 @@ export default function RecycleBinPage({ onBack }: Props) {
               const { data, error } = await supabase
                 .from(cfg.table)
                 .select('*')
-                .eq('business_id', bizId)
+                .in('business_id', allBizIds.length ? allBizIds : [bizId])
                 .not('deleted_at', 'is', null);
               if (error) return [];
               return (data || []).map((row: any) => ({
                 id: row.id,
                 type,
                 sourceTable: cfg.table,
-                name: row[cfg.nameField] || row.id,
+                name: row[cfg.nameField] || row.name || row.title || row.invoice_no || row.receipt_no || `${cfg.label} (নাম দেওয়া হয়নি)`,
                 amount: cfg.amountField ? Number(row[cfg.amountField] || 0) : 0,
                 deletedAt: row.deleted_at,
                 rawDeletedAt: new Date(row.deleted_at).getTime(),
@@ -210,6 +210,9 @@ export default function RecycleBinPage({ onBack }: Props) {
     if (!selectedItem) return;
     setIsProcessing(true);
     try {
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
         const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
         if (table) {
@@ -218,18 +221,20 @@ export default function RecycleBinPage({ onBack }: Props) {
 
           // যদি টাইপ 'Partner' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
           if (selectedItem.type === 'Partner') {
-            await supabase
+            const { error: childErr } = await supabase
               .from('partner_transactions')
               .update({ deleted_at: null })
               .eq('partner_id', selectedItem.id);
+            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু পার্টনার লেনদেন ফেরেনি: ' + childErr.message);
           }
 
           // ✅ যদি টাইপ 'Officer' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
           if (selectedItem.type === 'Officer') {
-            await supabase
+            const { error: childErr } = await supabase
               .from('officer_transactions')
               .update({ deleted_at: null })
               .eq('employee_id', selectedItem.id);
+            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু অফিসার লেনদেন ফেরেনি: ' + childErr.message);
           }
         }
       }
@@ -253,18 +258,20 @@ export default function RecycleBinPage({ onBack }: Props) {
         if (table) {
           // যদি পার্টনার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
           if (selectedItem.type === 'Partner') {
-            await supabase
+            const { error: childErr } = await supabase
               .from('partner_transactions')
               .delete()
               .eq('partner_id', selectedItem.id);
+            if (childErr) throw childErr;
           }
 
           // ✅ যদি অফিসার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
           if (selectedItem.type === 'Officer') {
-            await supabase
+            const { error: childErr } = await supabase
               .from('officer_transactions')
               .delete()
               .eq('employee_id', selectedItem.id);
+            if (childErr) throw childErr;
           }
 
           const { error } = await supabase.from(table).delete().eq('id', selectedItem.id);
@@ -291,10 +298,15 @@ export default function RecycleBinPage({ onBack }: Props) {
           if (t) (acc[t] = acc[t] || []).push(it.id);
           return acc;
         }, {});
+        let deletedCount = 0;
         for (const [table, ids] of Object.entries(groups)) {
           if (!ids.length) continue;
           const { error } = await supabase.from(table).delete().in('id', ids);
-          if (error) throw error;
+          if (error) {
+            await fetchDeletedItems();
+            throw new Error(`আংশিক মুছেছে (${deletedCount}টি), বাকিগুলো রয়ে গেছে: ${error.message}`);
+          }
+          deletedCount += ids.length;
         }
       }
       setItems([]);
@@ -309,34 +321,15 @@ export default function RecycleBinPage({ onBack }: Props) {
 
   /* ============== RENDER ============== */
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full relative">
-      <PremiumToast
-        show={toast.show}
-        message={toast.message}
-        type={toast.type}
-        onClose={() => setToast({ show: false, message: '', type: 'success' })}
-      />
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
 
       {/* হেডার */}
-      <header className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg">রিসাইকেল বিন</h1>
-          </div>
-          <div className="flex gap-1.5">
-            <button onClick={fetchDeletedItems} disabled={isLoading} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition disabled:opacity-50">
-              <RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} />
-            </button>
-            <button onClick={() => setIsHelpOpen(true)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
-          </div>
-        </div>
-      </header>
+      <PageHeader title="রিসাইকেল বিন" onBack={onBack} onHelp={() => setIsHelpOpen(true)} right={<button onClick={fetchDeletedItems} disabled={isLoading} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition disabled:opacity-50"><RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-8">
         {/* কন্ট্রোল প্যানেল */}
         <div className="bg-white border border-gray-200 rounded-xl p-2.5 shadow-sm flex flex-col gap-2 shrink-0">
-          <div className="flex items-center bg-[#F3F4F6] border border-gray-300 rounded-lg px-3 py-2">
+          <div className="flex items-center bg-gray-100 border border-gray-300 rounded-lg px-3 py-2">
             <Search size={18} className="text-gray-400 mr-2" />
             <input
               type="text"
@@ -355,7 +348,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               <select
                 value={filterType}
                 onChange={(e) => setFilterType(e.target.value)}
-                className="w-full bg-[#F3F4F6] border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none appearance-none font-bold text-gray-700 pr-8"
+                className="w-full bg-gray-100 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none appearance-none font-bold text-gray-700 pr-8"
               >
                 <option value="All">সব ডাটা ({toBangla(items.length)})</option>
                 {Object.entries(RECYCLE_TYPES).map(([key, cfg]) => (
@@ -382,14 +375,14 @@ export default function RecycleBinPage({ onBack }: Props) {
         <div className="flex justify-between items-center px-1 text-xs font-bold text-gray-500">
           <span>দেখানো হচ্ছে: {toBangla(filteredItems.length)} / {toBangla(items.length)} টি</span>
           {filterType !== 'All' && (
-            <button onClick={() => setFilterType('All')} className="text-[#1E88E5] underline text-[11px]">ফিল্টার রিসেট</button>
+            <button onClick={() => setFilterType('All')} className="text-da-depotBlue underline text-[11px]">ফিল্টার রিসেট</button>
           )}
         </div>
 
         {/* লিস্ট */}
         {isLoading ? (
           <div className="flex flex-col items-center justify-center mt-16 text-gray-400">
-            <Loader2 size={32} className="animate-spin text-[#0B5C47]" />
+            <Loader2 size={32} className="animate-spin text-da-depotBlue" />
             <p className="text-xs font-bold mt-2">লোড হচ্ছে...</p>
           </div>
         ) : filteredItems.length === 0 ? (
@@ -407,7 +400,7 @@ export default function RecycleBinPage({ onBack }: Props) {
             </p>
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:items-start">
             {filteredItems.map((item) => {
               const cfg = RECYCLE_TYPES[item.type];
               const Icon = cfg?.icon || FileText;
@@ -420,28 +413,28 @@ export default function RecycleBinPage({ onBack }: Props) {
                       </div>
                       <div className="min-w-0">
                         <h3 className="font-bold text-sm text-gray-800 truncate">{item.name}</h3>
-                        <p className="text-[10px] font-bold text-gray-500 mt-0.5 uppercase tracking-wide">
+                        <p className="text-[11px] font-bold text-gray-500 mt-0.5 uppercase tracking-wide">
                           {cfg?.label || item.type}
                         </p>
                       </div>
                     </div>
                     {item.amount > 0 && (
-                      <span className="font-bold text-sm text-gray-700 shrink-0 pl-2">৳ {toBangla(item.amount)}</span>
+                      <span className="font-bold text-sm text-gray-700 shrink-0 pl-2">৳{formatMoney(item.amount)}</span>
                     )}
                   </div>
 
                   <div className="flex items-center justify-between border-t border-gray-100 pt-2">
-                    <span className="text-[10px] text-gray-500 font-medium">ডিলিট: {formatDate(item.deletedAt)}</span>
+                    <span className="text-[11px] text-gray-500 font-medium">ডিলিট: {formatDate(item.deletedAt)}</span>
                     <div className="flex gap-1.5">
                       <button
                         onClick={() => { setSelectedItem(item); setIsRestoreModalOpen(true); }}
-                        className="bg-[#EFF6FF] text-[#1E88E5] border border-[#1E88E5] px-2.5 py-1 rounded text-[10px] font-bold flex items-center gap-1 active:scale-95 transition"
+                        className="bg-blue-50 text-da-depotBlue border border-da-depotBlue px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
                       >
                         <RotateCcw size={12} /> পুনরুদ্ধার
                       </button>
                       <button
                         onClick={() => { setSelectedItem(item); setIsDeleteModalOpen(true); }}
-                        className="bg-red-50 text-red-600 border border-red-200 px-2.5 py-1 rounded text-[10px] font-bold flex items-center gap-1 active:scale-95 transition"
+                        className="bg-red-50 text-red-600 border border-red-200 px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
                       >
                         <Trash2 size={12} /> মুছুন
                       </button>
@@ -458,7 +451,7 @@ export default function RecycleBinPage({ onBack }: Props) {
       {isHelpOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] p-3 flex justify-between items-center text-white">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
               <h2 className="font-bold text-sm flex items-center gap-2"><Info size={16} /> রিসাইকেল বিন — সাহায্য</h2>
               <button onClick={() => setIsHelpOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
@@ -470,7 +463,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               <p className="text-[11px] text-gray-500 italic">টিপস: সার্চ ও ফিল্টার দিয়ে দ্রুত নির্দিষ্ট ডাটা খুঁজে বের করুন।</p>
             </div>
             <div className="p-3 border-t bg-gray-50">
-              <button onClick={() => setIsHelpOpen(false)} className="w-full bg-[#0B5C47] text-white py-2 rounded-xl font-bold text-sm">বুঝেছি</button>
+              <button onClick={() => setIsHelpOpen(false)} className="w-full bg-da-depotBlue text-white py-2 rounded-xl font-bold text-sm">বুঝেছি</button>
             </div>
           </div>
         </div>
@@ -498,7 +491,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               <button
                 onClick={handleRestore}
                 disabled={isProcessing}
-                className="flex-1 bg-[#1E88E5] text-white py-2 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1.5 disabled:opacity-60"
+                className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1.5 disabled:opacity-60"
               >
                 {isProcessing ? <Loader2 size={14} className="animate-spin" /> : <RotateCcw size={14} />} হ্যাঁ, করুন
               </button>

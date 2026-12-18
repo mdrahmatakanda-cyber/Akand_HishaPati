@@ -1,29 +1,72 @@
-import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { supabase } from '../lib/supabase';
 
 interface Business {
   id: string;
   name: string;
   type: 'shop' | 'depot' | 'general';
+  owner_id?: string;
   owner_name?: string;
   address?: string;
   logo_url?: string;
 }
 
+// ধাপ ৪: ইউজারের ব্যবসার সাথে সম্পর্ক —
+//  owner: নিজের ব্যবসা আছে; staff: staff_members দিয়ে মালিকের ব্যবসায় যুক্ত;
+//  staff_unlinked: স্টাফ হিসেবে যুক্ত/প্রোফাইলে ব্যবসা আছে কিন্তু ব্যবসা লোড হয়নি
+//  (নতুন দোকান বানানোর স্ক্রিনে পাঠানো যাবে না); none: একেবারে নতুন ইউজার।
+export type AccessKind = 'owner' | 'staff' | 'staff_unlinked' | 'none';
+
 interface AuthContextType {
   user: any | null;
   userStatus: string | null;
-  businesses: Business[]; 
-  activeBusiness: Business | null; 
-  business: Business | null; 
+  businesses: Business[];
+  activeBusiness: Business | null;
+  business: Business | null;
   isLoading: boolean;
+  isPasswordRecovery: boolean;
+  clearPasswordRecovery: () => void;
+  // ধাপ ৪ (M-24): মেয়াদোত্তীর্ণ/ভুল লিংকের error hash থেকে পড়া বাংলা বার্তা
+  authLinkError: string | null;
+  clearAuthLinkError: () => void;
+  // ধাপ ৪ (Minor 15): প্রোফাইল/ব্যবসা লোডে এরর হলে আবার চেষ্টার পথ
+  profileLoadError: boolean;
+  accessKind: AccessKind;
+  ownedBusinessIds: string[];
+  staffRole: string | null;
+  isOwnerOfActiveBusiness: boolean;
+  canAccessAppAccess: boolean;
   refreshBusinesses: () => Promise<void>;
-  refreshBusiness: () => Promise<void>; 
+  refreshBusiness: () => Promise<void>;
+  refreshAuth: () => Promise<void>;
   switchBusiness: (id: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+// URL hash থেকে auth error / recovery তথ্য পড়া। Supabase মেয়াদোত্তীর্ণ
+// লিংকে #error=access_denied&error_code=otp_expired&error_description=...
+// পাঠায় — আগে কেউ এটা পড়ত না, ইউজার নীরবে লগইন পেজে পড়ত (M-24)।
+function parseAuthHash(): { error: string | null; recovery: boolean } {
+  if (typeof window === 'undefined') return { error: null, recovery: false };
+  const hash = window.location.hash.replace(/^#/, '');
+  if (!hash) return { error: null, recovery: false };
+  const params = new URLSearchParams(hash);
+  const errorCode = params.get('error_code') || '';
+  const error = params.get('error') || '';
+  const description = params.get('error_description') || '';
+  if (error || errorCode) {
+    const text = `${errorCode} ${error} ${description}`.toLowerCase();
+    const message = text.includes('expired') || text.includes('otp')
+      ? 'এই লিংকটির মেয়াদ শেষ হয়ে গেছে। নিচে থেকে নতুন রিসেট লিংক চান।'
+      : 'লিংকটি কাজ করেনি — হয়তো আগেই ব্যবহার হয়েছে বা ভুল লিংক। নিচে থেকে নতুন রিসেট লিংক চান।';
+    return { error: message, recovery: false };
+  }
+  return { error: null, recovery: params.get('type') === 'recovery' };
+}
+
+const ACTIVE_STAFF_STATUSES = ['active', 'approved', ''];
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<any | null>(null);
@@ -31,77 +74,181 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [activeBusiness, setActiveBusiness] = useState<Business | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [profileLoadError, setProfileLoadError] = useState(false);
+  const [accessKind, setAccessKind] = useState<AccessKind>('none');
+  const [ownedBusinessIds, setOwnedBusinessIds] = useState<string[]>([]);
+  const [staffRole, setStaffRole] = useState<string | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => parseAuthHash().recovery);
+  const [authLinkError, setAuthLinkError] = useState<string | null>(() => parseAuthHash().error);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      
+
       if (!session?.user) {
         setUser(null);
         setUserStatus(null);
         setBusinesses([]);
         setActiveBusiness(null);
+        setOwnedBusinessIds([]);
+        setStaffRole(null);
+        setAccessKind('none');
+        setProfileLoadError(false);
         setIsLoading(false);
         return;
       }
 
       setUser(session.user);
+      const email = (session.user.email || '').trim().toLowerCase();
 
-      // প্রোফাইল থেকে স্ট্যাটাস এবং কারেন্ট বিজনেস বের করা
-      const { data: profile } = await supabase
+      // প্রোফাইল: maybeSingle — row না থাকা আর query এরর আলাদা করা যায়।
+      // এরর হলে আগের স্ট্যাটাস মুছে 'pending' ধরা হয় না (Minor 15):
+      // অনুমোদিত ইউজার নেট এররে pending স্ক্রিনে আটকাবে না, বরং
+      // profileLoadError স্ক্রিনে আবার-চেষ্টা বোতাম পাবে।
+      const { data: profile, error: profileError } = await supabase
         .from('profiles')
         .select('business_id, status')
         .eq('id', session.user.id)
-        .single();
+        .maybeSingle();
 
-      setUserStatus(profile?.status || 'pending'); 
-
-      // সব দোকান লোড করা
-      const { data: allBiz } = await supabase
+      // নিজের ব্যবসা (মালিক)
+      const { data: ownedBiz, error: ownedError } = await supabase
         .from('businesses')
         .select('*')
         .eq('owner_id', session.user.id)
         .order('created_at', { ascending: true });
 
-      setBusinesses(allBiz || []);
-
-      if (profile?.business_id && allBiz) {
-        const active = allBiz.find(b => b.id === profile.business_id);
-        if (active) {
-          setActiveBusiness(active);
-        } else if (allBiz.length > 0) {
-          setActiveBusiness(allBiz[0]);
-          await supabase.from('profiles').update({ business_id: allBiz[0].id }).eq('id', session.user.id);
-        } else {
-          setActiveBusiness(null);
+      // ধাপ ৪ (M-27): staff_members যোগসূত্রে মালিকের ব্যবসা।
+      // user_id কলাম থাকলে তা দিয়েও, না থাকলে শুধু ইমেইল দিয়ে খোঁজা হয়
+      // (কলামটি 2026-12-18-04 SQL-এ যোগের প্রস্তাব আছে)।
+      let staffRows: any[] = [];
+      let staffQueryError = false;
+      const staffByUser = await supabase
+        .from('staff_members')
+        .select('business_id, role, status, email, user_id')
+        .eq('user_id', session.user.id);
+      if (!staffByUser.error && staffByUser.data) staffRows = staffByUser.data;
+      if (email) {
+        // ইমেইল-মিল case-insensitive (পুরনো row-তে বড় হাতের অক্ষর থাকতে পারে)
+        const escaped = email.replace(/[%_\\]/g, '\\$&');
+        const staffByEmail = await supabase
+          .from('staff_members')
+          .select('business_id, role, status, email')
+          .ilike('email', escaped);
+        if (!staffByEmail.error && staffByEmail.data) {
+          for (const row of staffByEmail.data) {
+            if (!staffRows.some(r => r.business_id === row.business_id)) staffRows.push(row);
+          }
+        } else if (staffRows.length === 0) {
+          staffQueryError = true;
         }
-      } else if (allBiz && allBiz.length > 0) {
-        setActiveBusiness(allBiz[0]);
-        await supabase.from('profiles').update({ business_id: allBiz[0].id }).eq('id', session.user.id);
-      } else {
-        setActiveBusiness(null);
+      }
+      const activeStaffRows = staffRows.filter(
+        r => r.business_id && ACTIVE_STAFF_STATUSES.includes(String(r.status || '').trim().toLowerCase())
+      );
+      const staffBusinessIds = [...new Set(activeStaffRows.map(r => r.business_id as string))];
+
+      let staffBiz: Business[] = [];
+      if (staffBusinessIds.length > 0) {
+        const { data, error } = await supabase
+          .from('businesses')
+          .select('*')
+          .in('id', staffBusinessIds)
+          .order('created_at', { ascending: true });
+        if (!error && data) staffBiz = data;
       }
 
+      const owned = (ownedBiz || []) as Business[];
+      const merged: Business[] = [];
+      for (const b of [...owned, ...staffBiz]) {
+        if (!merged.some(x => x.id === b.id)) merged.push(b);
+      }
+      setBusinesses(merged);
+      setOwnedBusinessIds(owned.map(b => b.id));
+
+      const loadFailed = Boolean(profileError || ownedError || staffQueryError);
+      setProfileLoadError(loadFailed && merged.length === 0 && !profile);
+
+      // স্ট্যাটাস: মালিকের নিজের ব্যবসা থাকলে তিনি মালিকই — প্রোফাইলের
+      // status pending/খালি হলেও আটকাবেন না (মালিক কখনো লক হবে না);
+      // তবে rejected/blocked হলে গেট কার্যকর থাকবে।
+      const rawStatus = String(profile?.status || '').trim().toLowerCase();
+      let status: string;
+      if (rawStatus === 'rejected' || rawStatus === 'blocked') status = rawStatus;
+      else if (owned.length > 0 || staffBiz.length > 0) status = 'approved';
+      else if (profileError) status = 'unknown';
+      else status = rawStatus || 'pending';
+      setUserStatus(status);
+
+      // সক্রিয় ব্যবসা: প্রোফাইলের পছন্দ (মালিকের হোক বা স্টাফ-যুক্ত),
+      // না মিললে প্রথম ব্যবসা। স্টাফের প্রোফাইল ব্যবসা মালিকের তালিকায়
+      // না থাকায় আগের কোড তা মুছে নিজের দোকান বানাতে পাঠাত (M-27)।
+      let active: Business | null = null;
+      if (profile?.business_id) active = merged.find(b => b.id === profile.business_id) || null;
+      if (!active && merged.length > 0) active = merged[0];
+      setActiveBusiness(active);
+      if (active && profile && profile.business_id !== active.id) {
+        await supabase.from('profiles').update({ business_id: active.id }).eq('id', session.user.id);
+      }
+
+      const roleRow = active
+        ? activeStaffRows.find(r => r.business_id === active.id)
+        : activeStaffRows[0];
+      setStaffRole(roleRow?.role ? String(roleRow.role).trim().toUpperCase() : null);
+
+      if (owned.length > 0) setAccessKind('owner');
+      else if (staffBiz.length > 0) setAccessKind('staff');
+      else if (staffRows.length > 0 || profile?.business_id || loadFailed) setAccessKind('staff_unlinked');
+      else setAccessKind('none');
     } catch (error) {
       console.error("Auth Error:", error);
+      setProfileLoadError(true);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
+    // error hash থাকলে বার্তা দেখিয়ে hash পরিষ্কার করা — রিলোডে আবার
+    // একই জালে ফিরবে না (M-24)।
+    if (parseAuthHash().error) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     fetchData();
     const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthLinkError(null);
+        setIsPasswordRecovery(true);
+      }
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') fetchData();
     });
-    return () => authListener.subscription.unsubscribe();
-  }, []);
+    // একই ট্যাবে রিসেট লিংক খুললে (hash বদল, রিলোড ছাড়া) ফর্ম ঠিক আসা (M-25)
+    const onHashChange = () => {
+      const parsed = parseAuthHash();
+      if (parsed.error) {
+        setAuthLinkError(parsed.error);
+        setIsPasswordRecovery(false);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } else if (parsed.recovery) {
+        setAuthLinkError(null);
+        setIsPasswordRecovery(true);
+        fetchData();
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => {
+      authListener.subscription.unsubscribe();
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, [fetchData]);
 
   const switchBusiness = async (id: string) => {
     const target = businesses.find(b => b.id === id);
     if (!target || !user) return;
     setActiveBusiness(target);
+    // স্টাফের রোল সক্রিয় ব্যবসা অনুযায়ী বদলায় — আবার লোড করে মেলানো হয়।
     await supabase.from('profiles').update({ business_id: id }).eq('id', user.id);
+    await fetchData();
   };
 
   const refreshBusinesses = async () => {
@@ -109,17 +256,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    // ধাপ ১ (M-1): লগআউটে ডেমো মোড বন্ধ + লোকাল ক্যাশ পরিষ্কার, যাতে
+    // পরের ইউজার আগের জনের ডেমো/ক্যাশ করা তথ্য না দেখে।
     localStorage.removeItem('currentScreen');
     localStorage.removeItem('appMode');
     localStorage.removeItem('selectedTransactionId');
+    localStorage.setItem('isDemoMode', 'false');
+    try {
+      Object.keys(localStorage)
+        .filter(k => k.startsWith('hishabpati:cache:'))
+        .forEach(k => localStorage.removeItem(k));
+    } catch { /* ignore */ }
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map(k => caches.delete(k)));
+      }
+    } catch { /* ignore */ }
+    window.dispatchEvent(new Event('hisabpati:logout'));
+    setIsPasswordRecovery(false);
+    setAuthLinkError(null);
     await supabase.auth.signOut();
   };
 
+  const isOwnerOfActiveBusiness = Boolean(
+    activeBusiness && ownedBusinessIds.includes(activeBusiness.id)
+  );
+  // ধাপ ৪ (C-9): অ্যাপ অ্যাক্সেস শুধু ব্যবসার মালিক অথবা OWNER রোলের স্টাফ।
+  const canAccessAppAccess = isOwnerOfActiveBusiness || staffRole === 'OWNER';
+
   return (
-    <AuthContext.Provider value={{ 
-      user, userStatus, businesses, activeBusiness, business: activeBusiness, 
-      isLoading, refreshBusinesses, refreshBusiness: refreshBusinesses, 
-      switchBusiness, signOut 
+    <AuthContext.Provider value={{
+      user, userStatus, businesses, activeBusiness, business: activeBusiness,
+      isLoading, isPasswordRecovery, clearPasswordRecovery: () => setIsPasswordRecovery(false),
+      authLinkError, clearAuthLinkError: () => setAuthLinkError(null),
+      profileLoadError, accessKind, ownedBusinessIds, staffRole,
+      isOwnerOfActiveBusiness, canAccessAppAccess,
+      refreshBusinesses, refreshBusiness: refreshBusinesses, refreshAuth: fetchData,
+      switchBusiness, signOut
     }}>
       {children}
     </AuthContext.Provider>

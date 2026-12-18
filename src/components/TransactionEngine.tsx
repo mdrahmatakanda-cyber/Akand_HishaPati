@@ -4,15 +4,16 @@ import {
   CheckCircle, Truck, X, 
   Filter, Tag, ShoppingBag, ChevronRight, Plus, Image as ImageIcon
 } from 'lucide-react';
-import { toBangla, numberToWordsBn } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { showAppToast } from './PremiumToast';
 import { supabase } from '../lib/supabase';
+import { dedupeProducts, dedupeNamed } from '../lib/db';
 import { ReceiptModal, getMergedReceiptSettings, formatReceiptNumber, type ReceiptData, type ReceiptTypeKey } from '../pages/ReceiptModal';
 
-export interface EngineProduct { id: string | number; name: string; category: string; company: string; stockQty: number; rate: number; unit: string; image_url?: string; }
+export interface EngineProduct { id: string | number; name: string; category: string; company: string; stockQty: number; rate: number; unit: string; image_url?: string; weightKg?: number; }
 export interface EngineParty { id: string; name: string; phone: string; address: string; }
-export interface TransferItem { id: string | number; name: string; category?: string; company?: string; quantity: number; rate: number; unit: string; }
+export interface TransferItem { id: string | number; name: string; category?: string; company?: string; quantity: number | ''; rate: number | ''; unit: string; weightKg?: number; } // quantity/rate খালি ঘরে '' থাকতে পারে
 
 export async function fetchEngineData(
   businessId: string,
@@ -24,7 +25,9 @@ export async function fetchEngineData(
   const prodBizIds = allBusinessIds && allBusinessIds.length > 0 ? allBusinessIds : [businessId];
   const [prodRes, catRes, compRes, partyRes] = await Promise.all([
     supabase.from('products').select('*').in('business_id', prodBizIds),
-    supabase.from('categories').select('*'),
+    // ধাপ ২: ক্যাটাগরিও কমন (সব ব্যবসা) — নাম দিয়ে মেলানো হয়,
+    // তাই ফিল্টার গুলায় না।
+    supabase.from('categories').select('*').in('business_id', prodBizIds),
     supabase.from('companies').select('*').in('business_id', prodBizIds),
     partyTable === 'companies' ? Promise.resolve({ data: null }) : supabase.from(partyTable).select('*').eq('business_id', businessId),
   ]);
@@ -32,11 +35,17 @@ export async function fetchEngineData(
   const cats = catRes.data || [];
   const comps = compRes.data || [];
   const rawParties = partyTable === 'companies'
-    ? comps.filter((c: any) => c.business_id === businessId)
+    ? dedupeNamed(comps, businessId)
     : (partyRes.data || []);
 
+  // ধাপ ২: একই প্রোডাক্ট দুই ব্যবসায় থাকলে একবার (স্টক মোডের কলামে যোগ)।
+  const deduped = dedupeProducts((prodRes.data || []).map((p: any) => ({
+    ...p,
+    categories: { name: cats.find((c: any) => c.id === p.category_id)?.name || 'সাধারণ' },
+    companies: { name: comps.find((c: any) => c.id === p.company_id)?.name || 'সাধারণ' },
+  })), businessId);
   return {
-    products: (prodRes.data || []).map((p: any) => ({
+    products: deduped.map((p: any) => ({
       id: p.id,
       name: p.name,
       category: cats.find((c: any) => c.id === p.category_id)?.name || 'সাধারণ',
@@ -45,6 +54,7 @@ export async function fetchEngineData(
       rate: p[priceField] || 0,
       unit: p.unit || 'পিস',
       image_url: p.image_url,
+      weightKg: Number(p.weight_kg || 0),
     })),
     parties: rawParties.map((c: any) => ({
       id: c.id,
@@ -64,11 +74,20 @@ interface TransactionEngineProps {
   parties: EngineParty[];
   onBack: () => void;
   onNavigate?: (screen: string) => void;
-  onFinalize: (data: any) => void;
+  onFinalize: (data: any) => void | Promise<void>;
+  // Wave 2 (7k): কোম্পানি/সাপ্লায়ার প্রোফাইল থেকে "মাল গ্রহণ"-এ এলে
+  // পার্টি আগে থেকে সিলেক্ট থাকে / কোম্পানি ফিল্টার লাগানো থাকে।
+  initialPartyId?: string;
+  initialCompanyFilter?: string;
+  // আপডেট ২ — ডিপো মাল গ্রহণ variant: তৃতীয় ধাপে গাড়ির নম্বর/ড্রাইভার/
+  // টাকা দেওয়ার প্রশ্ন থাকে না (পুরো টাকাই বাকি হিসাবে যায়); shop
+  // purchase ও অন্য mode অপরিবর্তিত।
+  depotGoodsReceipt?: boolean;
 }
 
 export default function TransactionEngine({ 
-  mode, title, partyLabel, products, parties, onBack, onNavigate, onFinalize 
+  mode, title, partyLabel, products, parties, onBack, onNavigate, onFinalize,
+  initialPartyId, initialCompanyFilter, depotGoodsReceipt
 }: TransactionEngineProps) {
   const { user, activeBusiness } = useAuth();
 
@@ -86,6 +105,7 @@ export default function TransactionEngine({
   const [deliveryCharge, setDeliveryCharge] = useState('');
   
   const [cashReceived, setCashReceived] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash');
   const [remarks, setRemarks] = useState('');
   
   const [partyId, setPartyId] = useState('');
@@ -117,6 +137,14 @@ export default function TransactionEngine({
     }
   }, [partyId, parties]);
 
+  // Wave 2 (7k): প্রোফাইল থেকে আসা পার্টি/কোম্পানি আগে থেকে বসানো হয়।
+  useEffect(() => {
+    if (initialPartyId && parties.some(x => x.id === initialPartyId)) setPartyId(initialPartyId);
+  }, [initialPartyId, parties]);
+  useEffect(() => {
+    if (initialCompanyFilter && products.some(p => p.company === initialCompanyFilter)) setSelectedCompany(initialCompanyFilter);
+  }, [initialCompanyFilter, products]);
+
   const allCategories = useMemo(() => ['সব পণ্য', ...Array.from(new Set(products.map(p => p.category)))], [products]);
   const allCompanies = useMemo(() => ['সব কোম্পানি', ...Array.from(new Set(products.map(p => p.company)))], [products]);
   const filteredProducts = useMemo(() => products.filter(p => 
@@ -127,19 +155,40 @@ export default function TransactionEngine({
 
   const addToCart = (product: EngineProduct) => {
     const existing = cart.find(item => item.id === product.id);
-    if (existing) setCart(cart.map(item => item.id === product.id ? { ...item, quantity: item.quantity + 1 } : item));
+    const nextQty = (Number(existing?.quantity) || 0) + 1;
+    // ক্রয় ছাড়া অন্য মোডে স্টকের বেশি নেওয়া যাবে না (ক্রয়ে স্টক বাড়ে, তাই ক্যাপ নেই)
+    if (mode !== 'purchase' && nextQty > product.stockQty) {
+      return showAppToast(`${product.name}: স্টকে আছে ${toBangla(product.stockQty)}টি`, 'error');
+    }
+    if (existing) setCart(cart.map(item => item.id === product.id ? { ...item, quantity: (Number(item.quantity) || 0) + 1 } : item));
     else setCart([...cart, { ...product, quantity: 1 }]);
   };
 
-  const updateQty = (id: any, val: any) => setCart(cart.map(item => item.id === id ? { ...item, quantity: val === '' ? '' as any : Number(val) } : item));
-  const updateRate = (id: any, val: any) => setCart(cart.map(item => item.id === id ? { ...item, rate: val === '' ? '' as any : Number(val) } : item));
-  const removeFromCart = (id: any) => setCart(cart.filter(item => item.id !== id));
+  const updateQty = (id: string | number, val: string) => {
+    if (val === '') return setCart(cart.map(item => item.id === id ? { ...item, quantity: '' } : item));
+    const num = Number(val);
+    if (Number.isNaN(num)) return;
+    // M-22: ভগ্নাংশ/ঋণাত্মক নীরবে বদলানো নয় — কাঁচা মান থাকে, finalize-এ স্পষ্ট এরর।
+    let qty = num;
+    const product = products.find(p => p.id === id);
+    if (mode !== 'purchase' && product && qty > product.stockQty) {
+      qty = product.stockQty;
+      showAppToast(`${product.name}: স্টকে আছে ${toBangla(product.stockQty)}টি`, 'error');
+    }
+    setCart(cart.map(item => item.id === id ? { ...item, quantity: qty } : item));
+  };
+  const updateRate = (id: string | number, val: string) => setCart(cart.map(item => item.id === id ? { ...item, rate: val === '' ? '' : Number(val) } : item));
+  const removeFromCart = (id: string | number) => setCart(cart.filter(item => item.id !== id));
 
-  const subTotal = cart.reduce((acc, item) => acc + ((Number(item.quantity) || 0) * (Number(item.rate) || 0)), 0);
-  const discountVal = hasDiscount ? (Number(discountAmount) || 0) : 0;
-  const deliveryVal = hasDelivery ? (Number(deliveryCharge) || 0) : 0;
+  // Step 2 — MONEY: সেভের আগেই সব অঙ্ক পূর্ণ টাকায় গোল করা হয়; ডিসকাউন্ট সাবটোটালের বেশি নয়।
+  const subTotal = toMoney(cart.reduce((acc, item) => acc + ((Number(item.quantity) || 0) * (Number(item.rate) || 0)), 0));
+  const discountVal = hasDiscount ? clampDiscount(discountAmount, subTotal) : 0;
+  const deliveryVal = hasDelivery ? toMoney(deliveryCharge) : 0;
   const finalTotal = Math.max(0, subTotal - discountVal);
-  const dueAmount = finalTotal - (Number(cashReceived) || 0);
+  const dueAmount = depotGoodsReceipt ? finalTotal : finalTotal - toMoney(cashReceived);
+  // আপডেট ২ — মাল গ্রহণে মোট ওজন (কেজি) ও টন সরাসরি দেখানো হয়।
+  const totalWeightKg = cart.reduce((acc, item) => acc + (Number(item.quantity) || 0) * (Number(item.weightKg) || 0), 0);
+  const totalTon = totalWeightKg / 1000;
 
   const handleProceedToGatePass = () => {
     if (!partyName.trim()) return showAppToast(`${partyLabel}-এর নাম আবশ্যক!`, 'error');
@@ -165,39 +214,83 @@ export default function TransactionEngine({
     };
   }, [activeBusiness, receiptType, isGatePassReady]);
 
-  const handleFinalize = () => {
+  const handleFinalize = async () => {
+    if (cart.length === 0 || cart.every(item => (Number(item.quantity) || 0) <= 0)) {
+      showAppToast('কার্ট খালি! প্রথমে পণ্য যোগ করুন।', 'error');
+      return;
+    }
+    // M-22: ঋণাত্মক/ভগ্নাংশ পরিমাণ-দর-টাকা নীরবে গোল/clamp না করে স্পষ্ট এরর।
+    for (const item of cart) {
+      const qe = qtyInputError(item.quantity, `${item.name}-এর পরিমাণ`);
+      if (qe || Number(item.quantity) < 1) { showAppToast(qe || `${item.name}: পরিমাণ অন্তত ১ হতে হবে।`, 'error'); return; }
+      const re2 = moneyInputError(item.rate, `${item.name}-এর দর`);
+      if (re2) { showAppToast(re2, 'error'); return; }
+    }
+    if (hasDiscount) {
+      const de = moneyInputError(discountAmount, 'ডিসকাউন্ট');
+      if (de) { showAppToast(de, 'error'); return; }
+      if (Number(discountAmount || 0) > subTotal) { showAppToast('ডিসকাউন্ট মোট বিলের বেশি হতে পারে না।', 'error'); return; }
+    }
+    if (hasDelivery) {
+      const de = moneyInputError(deliveryCharge, 'ডেলিভারি/ভাড়া');
+      if (de) { showAppToast(de, 'error'); return; }
+    }
+    if (!depotGoodsReceipt) {
+      const ce = moneyInputError(cashReceived, 'নগদ গ্রহণ');
+      if (ce) { showAppToast(ce, 'error'); return; }
+    }
     setIsSaving(true);
-    setTimeout(() => {
-      localStorage.setItem(seqStorageKey, String(nextSeq));
-      onFinalize({ 
-        mode, 
-        cart, 
-        partyId, 
-        cashReceived: Number(cashReceived) || 0, 
-        subTotal, 
-        discountVal, 
+    try {
+      // Step 2 — MONEY: onFinalize-এ যাওয়ার আগেই কার্টের প্রতিটি লাইন স্যানিটাইজ করা হয়
+      // (পরিমাণ >= ১, দর >= ০ পূর্ণ টাকা), যাতে RPC/সেভে ভগ্নাংশ না যায়।
+      const cleanCart = cart.map((item) => ({
+        ...item,
+        quantity: clampQty(item.quantity),
+        rate: toMoney(item.rate),
+      }));
+      await onFinalize({
+        mode,
+        cart: cleanCart,
+        partyId,
+        paymentMethod,
+        cashReceived: depotGoodsReceipt ? 0 : toMoney(cashReceived),
+        totalWeightKg,
+        totalTon,
+        subTotal,
+        discountVal,
         deliveryVal,
         transportPaidBy: hasDelivery ? (mode === 'purchase' ? 'company' : 'depot') : 'receiver',
-        finalTotal, 
-        dueAmount, 
+        finalTotal,
+        dueAmount,
         remarks,
         batch,
         challan,
-        receiptImage
+        receiptImage,
+        // Wave 3 (12a): প্রিন্ট হওয়া রিসিপ্ট নম্বর — সেভের সময় DB-র
+        // রেকর্ডে (ডিপো বিক্রিতে sales.receipt_no) এই নম্বরই লেখা হয়,
+        // যাতে প্রিন্ট করা নম্বর আর সেভ করা রেকর্ড এক হয়। দোকানের
+        // বিক্রি/ক্রয় RPC-তে receipt_no প্যারামিটার নেই (যাচাই হয়নি),
+        // তাই সেখানে নম্বরটি এখনো শুধু প্রিন্টেই থাকে — SQL draft দেখুন।
+        receiptNo: formattedNo
       });
-      setIsSaving(false);
+      // সফল হলেই রিসিপ্ট নম্বর এগোবে, কার্ট পরিষ্কার হবে
+      localStorage.setItem(seqStorageKey, String(nextSeq));
       setStep(1); setCart([]); setPartyId(''); setPartyName(''); setPartyPhone(''); setPartyAddress('');
-      setCashReceived(''); setRemarks(''); setHasDiscount(false); setHasDelivery(false); setDeliveryCharge(''); setDiscountAmount('');
+      setCashReceived(''); setPaymentMethod('cash'); setRemarks(''); setHasDiscount(false); setHasDelivery(false); setDeliveryCharge(''); setDiscountAmount('');
       setBatch(''); setChallan(''); setReceiptImage(null);
       setIsGatePassReady(false);
-    }, 1000);
+    } catch (err) {
+      showAppToast('সেভ করতে সমস্যা: ' + (err instanceof Error ? err.message : 'আবার চেষ্টা করুন'), 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const receiptData: ReceiptData = useMemo(() => {
     const totalQty = cart.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0);
     const totalBags = cart.filter(i => i.unit?.includes('বস্তা') || i.unit?.toLowerCase().includes('bag')).reduce((a, i) => a + (Number(i.quantity) || 0), 0);
     const totalPieces = totalQty - totalBags;
-    const paid = Number(cashReceived) || 0;
+    const paid = depotGoodsReceipt ? 0 : (Number(cashReceived) || 0);
 
     return {
       type: receiptType,
@@ -206,10 +299,10 @@ export default function TransactionEngine({
       date: currentDate,
       receiptTime: currentTime,
       status: dueAmount <= 0 ? 'পরিশোধিত' : paid > 0 ? 'আংশিক জমা' : 'বাকি',
-      shopName: activeBusiness?.name || 'DREAM AGRO & FISHERIES',
-      shopAddress: (activeBusiness as any)?.address || '',
-      shopPhone: (activeBusiness as any)?.phone || '',
-      shopEmail: (activeBusiness as any)?.email || '',
+      shopName: activeBusiness?.name || 'আকন্দ হিসাবপাতি',
+      shopAddress: activeBusiness?.address || '',
+      shopPhone: (activeBusiness as { phone?: string } | null)?.phone || '',
+      shopEmail: (activeBusiness as { email?: string } | null)?.email || '',
       customerName: partyName || 'N/A',
       proprietor: 'N/A',
       customerPhone: partyPhone || 'N/A',
@@ -218,9 +311,9 @@ export default function TransactionEngine({
       officerName: user?.user_metadata?.name || user?.email || 'অফিসার',
       officerPhone: user?.user_metadata?.phone || 'N/A',
       officerEmail: user?.email || 'N/A',
-      vehicleNo,
-      driverName: vDriverName,
-      driverPhone: vDriverPhone,
+      vehicleNo: depotGoodsReceipt ? '' : vehicleNo,
+      driverName: depotGoodsReceipt ? '' : vDriverName,
+      driverPhone: depotGoodsReceipt ? '' : vDriverPhone,
       transportRent: deliveryVal,
       deliveryCharge: 0,
       items: cart.map((item, idx) => ({
@@ -245,13 +338,13 @@ export default function TransactionEngine({
       batch,
       challan,
     };
-  }, [activeBusiness, receiptType, partyLabel, formattedNo, currentDate, currentTime, dueAmount, cashReceived, partyName, partyPhone, partyAddress, user, vehicleNo, vDriverName, vDriverPhone, deliveryVal, cart, subTotal, discountVal, finalTotal, remarks, batch, challan]);
+  }, [activeBusiness, receiptType, partyLabel, formattedNo, currentDate, currentTime, dueAmount, cashReceived, partyName, partyPhone, partyAddress, user, vehicleNo, vDriverName, vDriverPhone, deliveryVal, cart, subTotal, discountVal, finalTotal, remarks, batch, challan, depotGoodsReceipt]);
 
 
   return (
-    <div className="min-h-screen bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col">
+    <div className="min-h-screen bg-da-depotBg text-da-textDark font-serif flex flex-col">
 
-      <header className="bg-gradient-to-r from-[#1B5E20] via-[#00796B] to-[#0D3B80] text-white shadow-md sticky top-0 z-40 print:hidden">
+      <header className="bg-da-depotNavy text-white shadow-md sticky top-0 z-40 print:hidden">
         <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button onClick={() => { if (isGatePassReady) setIsGatePassReady(false); else if (step > 1) setStep(step - 1); else onBack(); }} className="p-1.5 bg-white/10 rounded-xl hover:bg-white/20 transition">
@@ -259,7 +352,7 @@ export default function TransactionEngine({
             </button>
             <div>
               <h2 className="font-bold text-base sm:text-lg">{isGatePassReady ? "রিসিপ্ট প্রিভিউ" : `${title} - ধাপ ${toBangla(step)}`}</h2>
-              <p className="text-[10px] text-cyan-200">DREAM AGRO & FISHERIES</p>
+              <p className="text-[11px] text-cyan-200">আকন্দ হিসাবপাতি</p>
             </div>
           </div>
           
@@ -283,28 +376,28 @@ export default function TransactionEngine({
               </div>
             </div>
             <div className="flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
-              {allCategories.map(cat => <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${selectedCategory === cat ? 'bg-[#1B5E20] text-white' : 'bg-white text-gray-500'}`}>{cat}</button>)}
+              {allCategories.map(cat => <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-2 py-1 rounded-md text-[11px] font-bold border ${selectedCategory === cat ? 'bg-da-depotBlue text-white' : 'bg-white text-gray-500'}`}>{cat}</button>)}
             </div>
             <div className="flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
-              {allCompanies.map(comp => <button key={comp} onClick={() => setSelectedCompany(comp)} className={`px-2 py-1 rounded-md text-[10px] font-bold border ${selectedCompany === comp ? 'bg-[#0D3B80] text-white' : 'bg-white text-gray-500'}`}>{comp}</button>)}
+              {allCompanies.map(comp => <button key={comp} onClick={() => setSelectedCompany(comp)} className={`px-2 py-1 rounded-md text-[11px] font-bold border ${selectedCompany === comp ? 'bg-da-depotNavy text-white' : 'bg-white text-gray-500'}`}>{comp}</button>)}
             </div>
-            <div className="grid grid-cols-2 gap-1.5 mt-1">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-1.5 mt-1">
               {filteredProducts.map(prod => {
                 const cartItem = cart.find(c => c.id === prod.id);
                 return (
                   <div key={prod.id} onClick={() => addToCart(prod)} className="relative bg-white p-1.5 rounded-lg border border-gray-300 shadow-sm flex items-center gap-2 cursor-pointer min-h-[72px]">
-                    {cartItem && <div className="absolute -top-1.5 -right-1.5 bg-red-500 text-white text-[10px] font-bold w-5 h-5 flex items-center justify-center rounded-full border-2 border-white">{toBangla(cartItem.quantity)}</div>}
+                    {cartItem && <div className="absolute -top-1.5 -right-1.5 bg-red-500 text-white text-[11px] font-bold w-5 h-5 flex items-center justify-center rounded-full border-2 border-white">{toBangla(cartItem.quantity)}</div>}
                     <div className="w-12 h-12 bg-gray-100 rounded flex items-center justify-center text-gray-400 shrink-0">
                       {prod.image_url ? <img src={prod.image_url} alt={prod.name} className="w-full h-full object-cover rounded" /> : <ShoppingBag size={20} />}
                     </div>
                     <div className="flex-1 min-w-0 flex flex-col justify-between h-full py-0.5">
                       <div>
                         <h3 className="font-bold text-[11px] text-gray-800 line-clamp-1 leading-tight">{prod.name}</h3>
-                        <p className="text-[9px] font-bold text-[#0D3B80] truncate mt-0.5">{prod.company || 'সাধারণ'}</p>
+                        <p className="text-[11px] font-bold text-da-textDark truncate mt-0.5">{prod.company || 'সাধারণ'}</p>
                       </div>
                       <div className="flex justify-between items-end mt-1">
-                        <span className="text-[9px] text-gray-500 font-bold">স্টক: {toBangla(prod.stockQty)}</span>
-                        <span className="text-[11px] font-black text-[#1B5E20]">৳{toBangla(prod.rate)}</span>
+                        <span className="text-[11px] text-gray-500 font-bold">স্টক: {toBangla(prod.stockQty)}</span>
+                        <span className="text-[11px] font-black text-da-depotBlue">৳{toBangla(prod.rate)}</span>
                       </div>
                     </div>
                   </div>
@@ -318,8 +411,8 @@ export default function TransactionEngine({
         {step === 2 && !isGatePassReady && (
           <>
             <div className="bg-white rounded-xl border border-gray-300 shadow-sm overflow-hidden mt-1 shrink-0">
-              <div className="bg-gray-100 py-1.5 text-[11px] font-bold text-[#0D3B80] text-center border-b border-gray-300">আইটেম {toBangla(cart.length)}টি | মোট পণ্য {toBangla(cart.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0))}টি</div>
-              <div className="grid grid-cols-[1fr_55px_65px_75px] gap-1 bg-[#0D3B80] p-2 text-[11px] font-bold text-white text-center">
+              <div className="bg-gray-100 py-1.5 text-[11px] font-bold text-da-textDark text-center border-b border-gray-300">আইটেম {toBangla(cart.length)}টি | মোট পণ্য {toBangla(cart.reduce((acc, item) => acc + (Number(item.quantity) || 0), 0))}টি</div>
+              <div className="grid grid-cols-[1fr_55px_65px_75px] gap-1 bg-da-depotNavy p-2 text-[11px] font-bold text-white text-center">
                 <div className="text-left pl-1">পণ্য</div><div>পরিমাণ</div><div>দর</div><div className="text-right pr-1">মোট</div>
               </div>
               {cart.map((item, idx) => (
@@ -329,23 +422,23 @@ export default function TransactionEngine({
                       <button onClick={() => removeFromCart(item.id)} className="text-red-500 p-1 bg-red-50 rounded shrink-0"><Trash2 size={14}/></button>
                       <div className="min-w-0">
                         <p className="text-[11px] font-bold text-gray-800 truncate">{item.name}</p>
-                        {item.company && <p className="text-[9px] font-bold text-[#0D3B80] truncate">{item.company}</p>}
+                        {item.company && <p className="text-[11px] font-bold text-da-textDark truncate">{item.company}</p>}
                       </div>
                     </div>
                     <input type="number" value={item.quantity} onChange={(e) => updateQty(item.id, e.target.value)} className="w-full text-center border rounded py-1 text-[11px] font-bold" />
-                    <input type="number" value={item.rate} onChange={(e) => updateRate(item.id, e.target.value)} className="w-full text-center border rounded py-1 text-[11px] font-bold text-[#0D3B80]" />
+                    <input type="number" value={item.rate} onChange={(e) => updateRate(item.id, e.target.value)} className="w-full text-center border rounded py-1 text-[11px] font-bold text-da-textDark" />
                     <div className="text-right pr-1 font-bold text-xs">৳ {toBangla((Number(item.quantity) || 0) * (Number(item.rate) || 0))}</div>
                   </div>
                 </div>
               ))}
             </div>
             <div className="bg-white rounded-xl border border-gray-300 shadow-sm p-2.5 mt-1 shrink-0">
-              <div className="flex justify-between font-bold text-base text-gray-800 mb-2"><span>সাব টোটাল</span><span>৳ {toBangla(subTotal)}</span></div>
+              <div className="flex justify-between font-bold text-base text-gray-800 mb-2"><span>সাব টোটাল</span><span>৳{formatMoney(subTotal)}</span></div>
               <div className="flex flex-col gap-2">
                 <div className="bg-gray-50 p-2 rounded-lg border border-gray-200">
                   <div className="flex justify-between items-center cursor-pointer" onClick={() => setHasDiscount(!hasDiscount)}>
                     <span className="font-bold text-xs flex items-center gap-1">ডিসকাউন্ট <Tag size={12}/></span>
-                    <div className={`w-10 h-5 rounded-full relative ${hasDiscount ? 'bg-[#1B5E20]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all ${hasDiscount ? 'translate-x-5' : 'translate-x-0.5'}`}></div></div>
+                    <div className={`w-10 h-5 rounded-full relative ${hasDiscount ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all ${hasDiscount ? 'translate-x-5' : 'translate-x-0.5'}`}></div></div>
                   </div>
                   {hasDiscount && <input type="number" placeholder="পরিমাণ" value={discountAmount} onChange={e => setDiscountAmount(e.target.value)} className="mt-1.5 w-full border rounded p-2 text-sm" />}
                 </div>
@@ -354,23 +447,29 @@ export default function TransactionEngine({
                     <span className="font-bold text-xs flex items-center gap-1">
                       {mode === 'purchase' ? 'কোম্পানি গাড়ি ভাড়া দিয়েছে?' : 'গাড়ি ভাড়া ডিপো দিচ্ছে?'} <Truck size={12}/>
                     </span>
-                    <div className={`w-10 h-5 rounded-full relative ${hasDelivery ? 'bg-[#1B5E20]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all ${hasDelivery ? 'translate-x-5' : 'translate-x-0.5'}`}></div></div>
+                    <div className={`w-10 h-5 rounded-full relative ${hasDelivery ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all ${hasDelivery ? 'translate-x-5' : 'translate-x-0.5'}`}></div></div>
                   </div>
                   {hasDelivery ? (
                     <div className="mt-1.5">
                       <input type="number" placeholder="গাড়ি ভাড়ার পরিমাণ (৳)" value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} className="w-full border rounded p-2 text-sm" />
-                      <p className="text-[10px] text-gray-500 mt-1">
+                      <p className="text-[11px] text-gray-500 mt-1">
                         {mode === 'purchase'
                           ? '* এই টাকা ডিপোর ক্যাশে জমা হবে (পণ্যের বিলে যোগ হবে না)।'
                           : '* শুধু পরিবহন তথ্যে দেখাবে ও ডিপোর ক্যাশ/খরচে যাবে (ক্রেতার বিলে যোগ হবে না)।'}
                       </p>
                     </div>
                   ) : (
-                    <p className="text-[10px] text-gray-400 mt-1">বন্ধ থাকলে: যে মাল নিচ্ছে সে নিজেই গাড়ি ভাড়া দিবে (রিসিপ্টে দেখাবে না)।</p>
+                    <p className="text-[11px] text-gray-400 mt-1">বন্ধ থাকলে: যে মাল নিচ্ছে সে নিজেই গাড়ি ভাড়া দিবে (রিসিপ্টে দেখাবে না)।</p>
                   )}
                 </div>
               </div>
-              <div className="flex justify-between font-black text-lg text-[#0D3B80] mt-2 border-t pt-2"><span>সর্বমোট</span><span>৳ {toBangla(finalTotal)}</span></div>
+              {depotGoodsReceipt && (
+                <div className="flex justify-between font-bold text-sm text-gray-700 mt-2 border-t pt-2">
+                  <span>মোট ওজন</span>
+                  <span>{toBangla(Math.round(totalWeightKg * 100) / 100)} কেজি ({toBangla(Math.round(totalTon * 1000) / 1000)} টন)</span>
+                </div>
+              )}
+              <div className="flex justify-between font-black text-lg text-da-textDark mt-2 border-t pt-2"><span>সর্বমোট</span><span>৳{formatMoney(finalTotal)}</span></div>
             </div>
           </>
         )}
@@ -378,28 +477,45 @@ export default function TransactionEngine({
         {/* STEP 3: Information */}
         {step === 3 && !isGatePassReady && (
           <>
-            <div className="bg-[#0D3B80] text-white rounded-xl p-3 flex justify-between items-center shadow-md mb-1">
+            <div className="bg-da-depotNavy text-white rounded-xl p-3 flex justify-between items-center shadow-md mb-1">
               <span className="font-bold text-sm">সর্বমোট</span><span className="font-black text-xl">{toBangla(finalTotal)}</span>
             </div>
             
+            {depotGoodsReceipt && (
+              <div className="bg-white rounded-xl border border-gray-300 shadow-sm p-2.5 flex justify-between font-bold text-sm text-gray-700">
+                <span>মোট ওজন</span>
+                <span>{toBangla(Math.round(totalWeightKg * 100) / 100)} কেজি ({toBangla(Math.round(totalTon * 1000) / 1000)} টন)</span>
+              </div>
+            )}
+            {!depotGoodsReceipt && (<>
             <div className="flex flex-col gap-1 mt-1 shrink-0">
                <div className="flex justify-between items-center">
-                 <label className="text-xs font-bold text-[#0D3B80]">অ্যাডভান্স পেয়েছি</label>
+                 <label className="text-xs font-bold text-da-textDark">অ্যাডভান্স পেয়েছি</label>
                  <div className="flex gap-1.5">
-                   <button onClick={() => setCashReceived(finalTotal.toString())} className="text-[10px] font-bold bg-green-100 text-green-700 px-2 py-1 rounded border">পুরো টাকা</button>
-                   <button onClick={() => setCashReceived('0')} className="text-[10px] font-bold bg-red-100 text-red-700 px-2 py-1 rounded border">বাকি</button>
+                   <button onClick={() => setCashReceived(finalTotal.toString())} className="text-[11px] font-bold bg-green-100 text-green-700 px-2 py-1 rounded border">পুরো টাকা</button>
+                   <button onClick={() => setCashReceived('0')} className="text-[11px] font-bold bg-red-100 text-red-700 px-2 py-1 rounded border">বাকি</button>
                  </div>
                </div>
                <input type="number" value={cashReceived} onChange={(e) => setCashReceived(e.target.value)} className="w-full bg-white border rounded-lg p-2.5 outline-none font-bold text-lg shadow-sm mt-1" placeholder="0" />
             </div>
 
             <div className="flex items-center justify-between px-1 mb-2 shrink-0">
-               <span className="text-sm font-bold text-gray-800">ফেরত দিবেন: <span className="text-[#0D3B80]">{toBangla(Math.max(0, (parseInt(cashReceived) || 0) - finalTotal))}</span></span>
-               {dueAmount > 0 && <span className="text-red-500 font-bold text-sm">বাকি: ৳ {toBangla(dueAmount)}</span>}
+               <span className="text-sm font-bold text-gray-800">ফেরত দিবেন: <span className="text-da-textDark">{toBangla(Math.max(0, (parseInt(cashReceived) || 0) - finalTotal))}</span></span>
+               {dueAmount > 0 && <span className="text-red-500 font-bold text-sm">বাকি: ৳{formatMoney(dueAmount)}</span>}
             </div>
 
+            </>)}
+            {!depotGoodsReceipt && (mode === 'sale' || mode === 'purchase') && (
+              <div className="flex flex-col gap-1 mt-1 shrink-0">
+                <label className="text-xs font-bold text-da-textDark">পেমেন্ট মাধ্যম</label>
+                <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)} className="w-full bg-white border rounded-lg p-2.5 outline-none font-bold text-sm shadow-sm">
+                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+            )}
+
             <div className="bg-white p-3 rounded-xl border border-gray-300 shadow-sm flex flex-col gap-3 mt-1">
-              <h3 className="text-sm font-bold text-[#0D3B80] border-b pb-1">{partyLabel} তথ্য</h3>
+              <h3 className="text-sm font-bold text-da-textDark border-b pb-1">{partyLabel} তথ্য</h3>
               
               {parties.length > 0 && (
                 <select value={partyId} onChange={e => setPartyId(e.target.value)} className="w-full bg-gray-50 border rounded-lg p-2 text-sm outline-none mb-1">
@@ -409,7 +525,7 @@ export default function TransactionEngine({
               )}
 
               <input type="text" value={partyName} onChange={e => setPartyName(e.target.value)} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <input type="text" value={partyPhone} onChange={e => setPartyPhone(e.target.value)} placeholder="মোবাইল" className="w-full border rounded-lg p-2 text-sm outline-none" />
                 <input type="text" value={partyAddress} onChange={e => setPartyAddress(e.target.value)} placeholder="ঠিকানা" className="w-full border rounded-lg p-2 text-sm outline-none" />
               </div>
@@ -428,12 +544,14 @@ export default function TransactionEngine({
                 </div>
               )}
 
-              <h3 className="text-sm font-bold text-[#0D3B80] border-b pb-1 mt-2">পরিবহন তথ্য</h3>
-              <div className="grid grid-cols-2 gap-2">
+              {!depotGoodsReceipt && (<>
+              <h3 className="text-sm font-bold text-da-textDark border-b pb-1 mt-2">পরিবহন তথ্য</h3>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <input type="text" value={vehicleNo} onChange={e => setVehicleNo(e.target.value)} placeholder="গাড়ি নম্বর" className="w-full border rounded-lg p-2 text-sm outline-none" />
                 <input type="text" value={vDriverName} onChange={e => setVDriverName(e.target.value)} placeholder="ড্রাইভার নাম" className="w-full border rounded-lg p-2 text-sm outline-none" />
               </div>
               <input type="text" value={vDriverPhone} onChange={e => setVDriverPhone(e.target.value)} placeholder="ড্রাইভার মোবাইল" className="w-full border rounded-lg p-2 text-sm outline-none" />
+              </>)}
 
               {mode === 'purchase' && (
                 <button onClick={() => receiptInputRef.current?.click()} className="w-full mt-2 border border-dashed border-gray-400 rounded-lg p-2 flex items-center justify-center gap-2 text-sm text-gray-600 hover:bg-gray-50 transition">
@@ -452,16 +570,16 @@ export default function TransactionEngine({
       {!isGatePassReady && (
         <div className="fixed bottom-0 left-0 w-full bg-white border-t p-2.5 z-50 print:hidden">
           {step === 1 && (
-            <div className="flex justify-between items-center bg-gradient-to-r from-[#1B5E20] to-[#0D3B80] text-white p-3 rounded-2xl shadow-lg">
-              <div className="flex flex-col"><span className="text-[10px] opacity-80">মোট</span><span className="font-black text-xl">৳ {toBangla(finalTotal)}</span></div>
+            <div className="flex justify-between items-center bg-gradient-to-r from-da-depotBlue to-da-depotNavy text-white p-3 rounded-2xl shadow-lg">
+              <div className="flex flex-col"><span className="text-[11px] opacity-80">মোট</span><span className="font-black text-xl">৳{formatMoney(finalTotal)}</span></div>
               <div className="flex items-center gap-3">
                 <div className="text-right text-[11px] font-bold text-amber-200">আইটেম: {toBangla(cart.length)} | পণ্য: {toBangla(cart.reduce((a, i) => a + (Number(i.quantity) || 0), 0))}</div>
-                <button onClick={() => setStep(2)} disabled={cart.length === 0} className="bg-white text-[#0D3B80] px-5 py-2.5 rounded-xl font-black"><ChevronRight size={20}/></button>
+                <button onClick={() => setStep(2)} disabled={cart.length === 0} className="bg-white text-da-textDark px-5 py-2.5 rounded-xl font-black"><ChevronRight size={20}/></button>
               </div>
             </div>
           )}
-          {step === 2 && <button onClick={() => setStep(3)} className="w-full bg-[#0D3B80] text-white py-3 rounded-xl font-bold">এগিয়ে যান</button>}
-          {step === 3 && <button onClick={handleProceedToGatePass} className="w-full bg-[#0D3B80] text-white py-3 rounded-xl font-bold flex justify-center gap-2"><CheckCircle size={18}/> চালান কনফার্ম করুন</button>}
+          {step === 2 && <button onClick={() => setStep(3)} className="w-full bg-da-depotNavy text-white py-3 rounded-xl font-bold">এগিয়ে যান</button>}
+          {step === 3 && <button onClick={handleProceedToGatePass} className="w-full bg-da-depotNavy text-white py-3 rounded-xl font-bold flex justify-center gap-2"><CheckCircle size={18}/> চালান কনফার্ম করুন</button>}
         </div>
       )}
 
@@ -469,7 +587,7 @@ export default function TransactionEngine({
       {isFilterOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-[#1B5E20] p-3 flex justify-between items-center text-white">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
               <h2 className="font-bold text-sm flex items-center gap-2"><Filter size={16}/> ফিল্টার</h2>
               <button onClick={() => setIsFilterOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
@@ -478,7 +596,7 @@ export default function TransactionEngine({
                 <p className="text-xs font-bold text-gray-500 mb-2 border-b border-gray-200 pb-1">ক্যাটাগরি</p>
                 <div className="flex flex-col gap-1.5">
                   {allCategories.map(cat => (
-                    <button key={cat} onClick={() => setSelectedCategory(cat)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCategory === cat ? 'border-[#1B5E20] bg-green-50 text-[#1B5E20] font-bold' : 'border-gray-200 text-gray-500'}`}>
+                    <button key={cat} onClick={() => setSelectedCategory(cat)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCategory === cat ? 'border-da-depotBlue bg-green-50 text-da-depotBlue font-bold' : 'border-gray-200 text-gray-500'}`}>
                       {cat} {selectedCategory === cat && <CheckCircle size={16}/>}
                     </button>
                   ))}
@@ -488,7 +606,7 @@ export default function TransactionEngine({
                 <p className="text-xs font-bold text-gray-500 mb-2 border-b border-gray-200 pb-1">কোম্পানি</p>
                 <div className="flex flex-col gap-1.5">
                   {allCompanies.map(comp => (
-                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-[#0D3B80] bg-blue-50 text-[#0D3B80] font-bold' : 'border-gray-200 text-gray-500'}`}>
+                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-da-depotNavy bg-blue-50 text-da-textDark font-bold' : 'border-gray-200 text-gray-500'}`}>
                       {comp} {selectedCompany === comp && <CheckCircle size={16}/>}
                     </button>
                   ))}
@@ -496,7 +614,7 @@ export default function TransactionEngine({
               </div>
             </div>
             <div className="p-3 border-t border-gray-200 bg-gray-50">
-              <button onClick={() => setIsFilterOpen(false)} className="w-full bg-[#0D3B80] text-white py-2.5 rounded-lg font-bold shadow-sm">অ্যাপ্লাই করুন</button>
+              <button onClick={() => setIsFilterOpen(false)} className="w-full bg-da-depotNavy text-white py-2.5 rounded-lg font-bold shadow-sm">অ্যাপ্লাই করুন</button>
             </div>
           </div>
         </div>

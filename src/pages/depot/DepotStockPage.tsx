@@ -6,12 +6,15 @@ import {
 import { Html5Qrcode } from 'html5-qrcode';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { toBangla } from '../../lib/utils';
+import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { fetchProductListData, fetchBusinessRows } from '../../lib/db';
 import { demoProducts, demoDepotStockHistory } from '../../lib/demoData';
-import PremiumToast from '../../components/PremiumToast';
+import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
+import { showAppToast } from '../../components/PremiumToast';
+import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
 
 interface Props {
   onBack: () => void;
@@ -22,14 +25,19 @@ type ViewMode = 'list' | 'category' | 'company';
 
 export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
+  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   
   const [products, setProducts] = useState<any[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
+  const [companies, setCompanies] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   
   const [isSaving, setIsSaving] = useState(false);
 
@@ -37,28 +45,26 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const [scannerError, setScannerError] = useState('');
 
   const [selectedProductDetails, setSelectedProductDetails] = useState<any>(null);
+  const [editForm, setEditForm] = useState<any>(null);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [historyData, setHistoryData] = useState<any[]>([]);
   const [selectedHistoryItem, setSelectedHistoryItem] = useState<any>(null);
   
   const historyPrintRef = useRef<HTMLDivElement>(null);
 
-  // 📌 প্রিমিয়াম টোস্ট স্টেট
-  const [toast, setToast] = useState<{ show: boolean, message: string, type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
 
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ show: true, message, type });
-  };
+  const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const fetchData = async () => {
     setIsLoading(true);
+    setLoadError(false);
     try {
       if (isDemoMode) {
         setProducts(demoProducts.map(p => ({
           ...p, 
           category: p.category, 
           company: p.company, 
-          stock_quantity: p.stock,
+          depot_stock_quantity: p.stock,
           purchase_price: p.purchasePrice, 
           sale_price: p.salePrice, 
           image_url: p.image_url || '',
@@ -72,45 +78,57 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           description: 'উন্নতমানের গ্রোয়ার ফিড।'
         })));
         setHistoryData(demoDepotStockHistory || []);
+        setCategories(Array.from(new Set(demoProducts.map(p => p.category))).map(c => ({ id: c, name: c })));
+        setCompanies(Array.from(new Set(demoProducts.map(p => p.company))).map(c => ({ id: c, name: c })));
       } else {
         if (!activeBusiness?.id) return;
         
-        const [prodRes, catRes, compRes] = await Promise.all([
-          supabase.from('products').select('*').eq('business_id', activeBusiness.id).gt('stock_quantity', 0),
-          supabase.from('categories').select('*'),
-          supabase.from('companies').select('*')
+        // ধাপ ৫: db.ts helper — শূন্য-স্টকের পণ্যও আসে (ফিল্টার নেই),
+        // ডুপ্লিকেট একবার, category/company id canonical-এ মেলানো।
+        const { categories: cats, companies: comps, products: prods } =
+          await fetchProductListData(allBizIds, false, activeBusiness.id);
+        setCategories(cats);
+        setCompanies(comps);
+        setProducts(prods.map((p: any) => ({
+          ...p,
+          category: cats.find((c: any) => c.id === p.category_id)?.name || p.categories?.name || 'আনক্যাটাগরি',
+          company: comps.find((c: any) => c.id === p.company_id)?.name || p.companies?.name || 'আননোন',
+          depot_stock_quantity: Number(p.depot_stock_quantity),
+          purchase_price: Number(p.purchase_price),
+          sale_price: Number(p.sale_price),
+          image_url: p.image_url || ''
+        })));
+
+        const bizId = activeBusiness.id;
+        const [purRows, saleRows, trnRes, supRes, custRes, bizRes] = await Promise.all([
+          fetchBusinessRows<any>('purchases', bizId, { excludeDeleted: true, orderBy: 'created_at', limit: 50, eq: { is_depot: true } }),
+          fetchBusinessRows<any>('sales', bizId, { excludeDeleted: true, orderBy: 'created_at', limit: 50, eq: { is_depot: true } }),
+          // এই ডিপো থেকে পাঠানো ট্রান্সফারও (from_depot_id) ইতিহাসে আসবে।
+          supabase.from('depot_transfers').select('*').or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`).order('created_at', { ascending: false }).limit(50),
+          supabase.from('suppliers').select('id, name').eq('business_id', bizId),
+          supabase.from('customers').select('id, name').eq('business_id', bizId),
+          supabase.from('businesses').select('id, name')
         ]);
 
-        if (prodRes.data) {
-          const cats = catRes.data || [];
-          const comps = compRes.data || [];
-          setProducts(prodRes.data.map((p: any) => ({
-            ...p,
-            category: cats.find((c: any) => c.id === p.category_id)?.name || 'আনক্যাটাগরি',
-            company: comps.find((c: any) => c.id === p.company_id)?.name || 'আননোন',
-            stock_quantity: Number(p.stock_quantity), 
-            purchase_price: Number(p.purchase_price),
-            sale_price: Number(p.sale_price), 
-            image_url: p.image_url || ''
-          })));
-        }
-
-        const [purRes, saleRes, trnRes] = await Promise.all([
-          supabase.from('purchases').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
-          supabase.from('sales').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
-          supabase.from('depot_transfers').select('*').eq('destination_depot_id', activeBusiness.id).order('created_at', { ascending: false })
-        ]);
+        const supMap = new Map((supRes.data || []).map((x: any) => [x.id, x.name]));
+        const custMap = new Map((custRes.data || []).map((x: any) => [x.id, x.name]));
+        const bizMap = new Map((bizRes.data || []).map((x: any) => [x.id, x.name]));
 
         const combined = [
-          ...(purRes.data || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: 'সাপ্লায়ার', amount: d.total_amount, date: d.created_at, reference_no: d.challan_no || 'PUR' })),
-          ...(saleRes.data || []).map((d: any) => ({ ...d, type: 'sale', party_name: 'কাস্টমার', amount: d.total_amount, date: d.created_at, reference_no: d.receipt_no || 'INV' })),
-          ...(trnRes.data || []).map((d: any) => ({ ...d, type: 'transfer', party_name: 'ডিপো ট্রান্সফার', amount: d.total_amount || 0, date: d.created_at, reference_no: d.id.substring(0, 8) }))
+          ...purRows.map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.created_at, reference_no: d.challan_no || 'PUR' })),
+          ...saleRows.map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.created_at, reference_no: d.receipt_no || 'INV' })),
+          ...(trnRes.data || []).map((d: any) => {
+            const isOut = d.from_depot_id === bizId;
+            const otherId = isOut ? (d.destination_depot_id || d.to_depot_id) : d.from_depot_id;
+            return { ...d, type: isOut ? 'transfer_out' : 'transfer_in', party_name: bizMap.get(otherId) || 'ডিপো', amount: d.total_amount || 0, date: d.created_at, reference_no: String(d.id).substring(0, 8) };
+          })
         ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
         setHistoryData(combined);
       }
     } catch (error) {
       console.error("Stock fetch error:", error);
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
@@ -126,11 +144,17 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         { facingMode: "environment" },
         { fps: 10, qrbox: { width: 250, height: 250 } },
         (decodedText) => {
-          const scannedProduct = products.find(p => p.id.toString() === decodedText);
-          if (scannedProduct) {
-            setSelectedProductDetails(scannedProduct);
+          // পণ্যের কোনো বারকোড/কোড কলাম নেই — তাই স্ক্যান করা লেখাটি পণ্যের
+          // নামের সাথে মিলিয়ে খোঁজা হয়, আইডির সাথে নয়।
+          const q = decodedText.trim().toLowerCase();
+          const matches = products.filter(p => p.name.toLowerCase().includes(q));
+          if (matches.length === 1) {
+            setSelectedProductDetails(matches[0]);
+          } else if (matches.length > 1) {
+            setSearchQuery(decodedText.trim());
+            showToast(`${toBangla(matches.length)}টি পণ্য মিলেছে — তালিকা থেকে বেছে নিন`, 'success');
           } else {
-            showToast('এই বারকোডের কোনো পণ্য পাওয়া যায়নি।', 'error');
+            showToast('এই কোডের কোনো পণ্য পাওয়া যায়নি। পণ্যের নাম দিয়ে খুঁজুন।', 'error');
           }
           html5QrCode?.stop();
           setIsScannerOpen(false);
@@ -151,8 +175,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       const cat = p.category || 'আনক্যাটাগরি';
       if (!map.has(cat)) map.set(cat, { name: cat, totalQty: 0, totalValue: 0, image_url: p.image_url });
       const curr = map.get(cat);
-      curr.totalQty += p.stock_quantity;
-      curr.totalValue += (p.stock_quantity * p.purchase_price);
+      curr.totalQty += p.depot_stock_quantity;
+      curr.totalValue += (p.depot_stock_quantity * p.purchase_price);
       if (!curr.image_url && p.image_url) curr.image_url = p.image_url;
     });
     return Array.from(map.values());
@@ -164,8 +188,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       const comp = p.company || 'আননোন';
       if (!map.has(comp)) map.set(comp, { name: comp, totalQty: 0, totalValue: 0, image_url: p.image_url });
       const curr = map.get(comp);
-      curr.totalQty += p.stock_quantity;
-      curr.totalValue += (p.stock_quantity * p.purchase_price);
+      curr.totalQty += p.depot_stock_quantity;
+      curr.totalValue += (p.depot_stock_quantity * p.purchase_price);
       if (!curr.image_url && p.image_url) curr.image_url = p.image_url;
     });
     return Array.from(map.values());
@@ -183,22 +207,33 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
     });
   }, [products, searchQuery, selectedGroup, viewMode]);
 
-  const totalStock = filteredProducts.reduce((acc, curr) => acc + curr.stock_quantity, 0);
-  const totalValue = filteredProducts.reduce((acc, curr) => acc + (curr.stock_quantity * curr.purchase_price), 0);
+  const { page, setPage, totalPages, pagedItems: pagedProducts } = usePagination(filteredProducts, `${searchQuery}|${viewMode}|${selectedGroup}`);
+  const { page: historyPage, setPage: setHistoryPage, totalPages: historyTotalPages, pagedItems: pagedHistory } = usePagination(historyData, '');
+
+  // মোট মজুদ/মূল্য সবসময় পুরো স্টকের — সার্চ/ফিল্টার করা তালিকার নয়।
+  // ধাপ ৩: মূল্যের একটাই সংজ্ঞা (utils.stockValueOf) — ড্যাশবোর্ড/কোম্পানি/
+  // রিপোর্টের সাথে একই সংখ্যা। ঋণাত্মক স্টক সৎভাবে দেখানো হয়।
+  const totalStock = products.reduce((acc, curr) => acc + curr.depot_stock_quantity, 0);
+  const totalValue = stockValueOf(products, 'depot');
+  const negativeStock = hasNegativeStock(products, 'depot');
 
   const handleUpdateStock = async (id: string, newQty: string) => {
-    if (!newQty || parseInt(newQty) < 0) return showToast('সঠিক স্টক পরিমাণ দিন', 'error');
+    const qErr = qtyInputError(newQty, 'স্টক পরিমাণ');
+    if (qErr) return showToast(qErr, 'error');
     setIsSaving(true);
     try {
       const qtyNum = Number(newQty);
       if (isDemoMode) {
-        setProducts(products.map(p => p.id === id ? { ...p, stock_quantity: qtyNum } : p));
-        setSelectedProductDetails((prev: any) => ({ ...prev, stock_quantity: qtyNum }));
+        setProducts(products.map(p => p.id === id ? { ...p, depot_stock_quantity: qtyNum } : p));
+        setSelectedProductDetails((prev: any) => ({ ...prev, depot_stock_quantity: qtyNum }));
       } else {
-        const { error } = await supabase.from('products').update({ stock_quantity: qtyNum }).eq('id', id);
+        const { error } = await supabase.from('products').update({ depot_stock_quantity: qtyNum }).eq('id', id);
         if (error) throw error;
+        const merged = products.find((p: any) => p.id === id)?._mergedIds || [];
+        const otherIds = merged.filter((mid: string) => mid !== id);
+        if (otherIds.length) await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherIds);
         fetchData();
-        setSelectedProductDetails((prev: any) => ({ ...prev, stock_quantity: qtyNum }));
+        setSelectedProductDetails((prev: any) => ({ ...prev, depot_stock_quantity: qtyNum }));
       }
       showToast('স্টক আপডেট হয়েছে!', 'success');
     } catch (error: any) {
@@ -208,10 +243,66 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
     }
   };
 
-  const handleEditProduct = (productId: string) => {
-    localStorage.setItem('edit_product_id', productId);
-    setSelectedProductDetails(null);
-    onNavigate('product_list');
+  // ডিপো এডিটর: এই পেজেই খুলবে — দোকানের ProductListPage-এ পাঠানো যাবে না,
+  // কারণ সেখানকার এডিটর stock_quantity লেখে, depot_stock_quantity নয়।
+  const openDepotEditor = (product: any) => {
+    setEditForm({
+      id: product.id,
+      name: product.name || '',
+      category_id: product.category_id || '',
+      company_id: product.company_id || '',
+      unit: product.unit || 'পিস',
+      purchase_price: String(product.purchase_price ?? ''),
+      sale_price: String(product.sale_price ?? ''),
+      wholesale_price: String(product.wholesale_price ?? ''),
+      dealer_price: String(product.dealer_price ?? ''),
+      depot_stock_quantity: String(product.depot_stock_quantity ?? 0),
+      low_stock_alert: String(product.low_stock_alert ?? 10),
+      description: product.description || '',
+    });
+  };
+
+  const handleSaveDepotEdit = async () => {
+    if (!editForm || !String(editForm.name || '').trim()) return showToast('পণ্যের নাম দিন', 'error');
+    const qtyErr = qtyInputError(editForm.depot_stock_quantity, 'ডিপো স্টক');
+    if (qtyErr) return showToast(qtyErr, 'error');
+    for (const [label, val] of [['ক্রয়মূল্য', editForm.purchase_price], ['খুচরা মূল্য', editForm.sale_price], ['পাইকারি মূল্য', editForm.wholesale_price], ['ডিলার মূল্য', editForm.dealer_price]] as const) {
+      const e = moneyInputError(val, label); if (e) return showToast(e, 'error');
+    }
+    const qty = Number(editForm.depot_stock_quantity);
+    const payload = {
+      name: editForm.name.trim(),
+      category_id: editForm.category_id || null,
+      company_id: editForm.company_id || null,
+      unit: editForm.unit || 'পিস',
+      purchase_price: Number(editForm.purchase_price) || 0,
+      sale_price: Number(editForm.sale_price) || 0,
+      wholesale_price: Number(editForm.wholesale_price) || 0,
+      dealer_price: Number(editForm.dealer_price) || 0,
+      depot_stock_quantity: qty,
+      low_stock_alert: Number(editForm.low_stock_alert) || 0,
+      description: editForm.description || '',
+    };
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        setProducts(products.map(p => p.id === editForm.id ? { ...p, ...payload, category: categories.find(c => c.id === payload.category_id)?.name || p.category, company: companies.find(c => c.id === payload.company_id)?.name || p.company } : p));
+      } else {
+        const { error } = await supabase.from('products').update(payload).eq('id', editForm.id);
+        if (error) throw error;
+        const mergedIds = products.find((p: any) => p.id === editForm.id)?._mergedIds || [];
+        const otherMerged = mergedIds.filter((mid: string) => mid !== editForm.id);
+        if (otherMerged.length) await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherMerged);
+        fetchData();
+      }
+      setSelectedProductDetails((prev: any) => (prev && prev.id === editForm.id ? { ...prev, ...payload } : prev));
+      setEditForm(null);
+      showToast('পণ্যের তথ্য আপডেট হয়েছে!', 'success');
+    } catch (error: any) {
+      showToast('আপডেট করতে সমস্যা: ' + error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleCardClick = (name: string, mode: ViewMode) => {
@@ -222,19 +313,48 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const getTypeIcon = (type: string) => {
     if (type === 'stock_in') return <Package size={20} className="text-green-600" />;
     if (type === 'sale') return <ReceiptText size={20} className="text-blue-600" />;
+    if (type === 'transfer_in') return <Truck size={20} className="text-teal-600" />;
     return <Truck size={20} className="text-orange-600" />;
   };
 
   const getTypeLabel = (type: string) => {
     if (type === 'stock_in') return 'স্টক ইন';
     if (type === 'sale') return 'বিক্রি';
+    if (type === 'transfer_in') return 'ট্রান্সফার (পাওয়া)';
+    if (type === 'transfer_out') return 'ট্রান্সফার (পাঠানো)';
     return 'ট্রান্সফার';
   };
 
   const getTypeColor = (type: string) => {
     if (type === 'stock_in') return 'bg-green-50 text-green-700 border-green-200';
     if (type === 'sale') return 'bg-blue-50 text-blue-700 border-blue-200';
+    if (type === 'transfer_in') return 'bg-teal-50 text-teal-700 border-teal-200';
     return 'bg-orange-50 text-orange-700 border-orange-200';
+  };
+
+  const handleShareHistory = async () => {
+    if (!selectedHistoryItem) return;
+    const text = [
+      'লেনদেনের বিবরণী — আকন্দ হিসাবপাতি',
+      `রেফারেন্স: ${selectedHistoryItem.reference_no}`,
+      `ধরন: ${getTypeLabel(selectedHistoryItem.type)}`,
+      `পার্টি: ${selectedHistoryItem.party_name}`,
+      `তারিখ: ${new Date(selectedHistoryItem.date).toLocaleString()}`,
+      `মোট: ৳${toBangla(selectedHistoryItem.amount)}`,
+    ].join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'লেনদেনের বিবরণী', text });
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        showToast('বিবরণ কপি হয়েছে!', 'success');
+      } else {
+        showToast('এই ব্রাউজারে শেয়ার করা যাচ্ছে না', 'error');
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      showToast('শেয়ার করা যায়নি', 'error');
+    }
   };
 
   const handlePrintHistory = () => window.print();
@@ -250,7 +370,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
       pdf.save(`History-${selectedHistoryItem.reference_no}.pdf`);
       showToast('PDF ডাউনলোড হয়েছে!', 'success');
-    } catch (err) {
+    } catch {
       showToast('ডাউনলোডে সমস্যা হয়েছে!', 'error');
     }
   };
@@ -260,8 +380,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   // ==========================================
   if (selectedHistoryItem) {
     return (
-      <div className="fixed inset-0 z-[100] bg-[#F1F5F9] flex flex-col print:bg-white print:block">
-        <header className="bg-[#0A2540] text-white p-3 flex justify-between items-center shadow-md print:hidden">
+      <div className="fixed inset-0 z-[100] bg-da-depotBg flex flex-col print:bg-white print:block">
+        <header className="bg-da-depotNavy text-white p-3 flex justify-between items-center shadow-md print:hidden">
           <div className="flex items-center gap-3">
             <button onClick={() => setSelectedHistoryItem(null)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20">
               <ArrowLeft size={20} />
@@ -274,7 +394,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           <div ref={historyPrintRef} className="bg-white w-full max-w-2xl rounded-xl shadow-lg p-6 border border-gray-200 print:shadow-none print:border-none print:max-w-none">
             
             <div className="text-center border-b pb-4 mb-4">
-              <h2 className="text-2xl font-black text-[#0A2540]">DREAM AGRO & FISHERIES</h2>
+              <h2 className="text-2xl font-black text-da-textDark">আকন্দ হিসাবপাতি</h2>
               <p className="text-sm text-gray-600 mt-1">লেনদেনের বিবরণী</p>
             </div>
 
@@ -295,6 +415,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               </div>
             </div>
 
+            {selectedHistoryItem.items && selectedHistoryItem.items.length > 0 && (
             <table className="w-full text-sm border-collapse mb-6">
               <thead>
                 <tr className="bg-gray-100 text-gray-700">
@@ -303,7 +424,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {selectedHistoryItem.items?.map((item: any, idx: number) => (
+                {selectedHistoryItem.items.map((item: any, idx: number) => (
                   <tr key={idx}>
                     <td className="py-2 px-3 border font-bold">{item.name}</td>
                     <td className="py-2 px-3 border text-center">{toBangla(item.qty)} {item.unit}</td>
@@ -311,12 +432,13 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                 ))}
               </tbody>
             </table>
+            )}
 
             <div className="flex justify-end mb-8">
               <div className="w-64 border-t-2 border-gray-800 pt-2">
-                <div className="flex justify-between font-black text-lg text-[#0A2540]">
+                <div className="flex justify-between font-black text-lg text-da-textDark">
                   <span>মোট মূল্য:</span>
-                  <span>৳ {toBangla(selectedHistoryItem.amount)}</span>
+                  <span>৳{formatMoney(selectedHistoryItem.amount)}</span>
                 </div>
               </div>
             </div>
@@ -334,7 +456,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           <button onClick={handleDownloadHistory} className="flex-1 max-w-[150px] bg-blue-50 text-blue-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-100 border border-blue-200 transition">
             <Download size={18} /> PDF
           </button>
-          <button onClick={() => showToast('শেয়ার ফাংশন তৈরি করা হচ্ছে...')} className="flex-1 max-w-[150px] bg-green-50 text-green-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-green-100 border border-green-200 transition">
+          <button onClick={handleShareHistory} className="flex-1 max-w-[150px] bg-green-50 text-green-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-green-100 border border-green-200 transition">
             <Share2 size={18} /> শেয়ার
           </button>
         </div>
@@ -347,7 +469,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   // ==========================================
   if (selectedProductDetails) {
     return (
-      <div className="fixed inset-0 z-[100] bg-[#EFF6F3] flex flex-col">
+      <div className="fixed inset-0 z-[100] bg-da-depotBg flex flex-col">
         <header className="bg-da-depotNavy text-white p-3 flex justify-between items-center shadow-md shrink-0">
           <div className="flex items-center gap-3">
             <button onClick={() => setSelectedProductDetails(null)} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20">
@@ -371,9 +493,9 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               <div className="flex-1">
                 <h2 className="font-bold text-lg text-gray-800 leading-tight">{selectedProductDetails.name}</h2>
                 <div className="flex gap-1.5 mt-2 flex-wrap">
-                  <span className="text-[10px] font-bold bg-teal-50 text-teal-700 px-2 py-0.5 rounded border border-teal-200">{selectedProductDetails.category}</span>
-                  <span className="text-[10px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-200">{selectedProductDetails.company}</span>
-                  <span className="text-[10px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-300">একক: {selectedProductDetails.unit || 'পিস'}</span>
+                  <span className="text-[11px] font-bold bg-teal-50 text-teal-700 px-2 py-0.5 rounded border border-teal-200">{selectedProductDetails.category}</span>
+                  <span className="text-[11px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-200">{selectedProductDetails.company}</span>
+                  <span className="text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-300">একক: {selectedProductDetails.unit || 'পিস'}</span>
                 </div>
               </div>
             </div>
@@ -383,12 +505,12 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               <div className="flex gap-2">
                 <input 
                   type="number" 
-                  value={selectedProductDetails.stock_quantity} 
-                  onChange={(e) => setSelectedProductDetails({ ...selectedProductDetails, stock_quantity: e.target.value })} 
+                  value={selectedProductDetails.depot_stock_quantity} 
+                  onChange={(e) => setSelectedProductDetails({ ...selectedProductDetails, depot_stock_quantity: e.target.value })} 
                   className="flex-1 border border-blue-300 rounded-lg p-2 text-base font-bold outline-none focus:border-blue-500" 
                 />
                 <button 
-                  onClick={() => handleUpdateStock(selectedProductDetails.id, selectedProductDetails.stock_quantity)}
+                  onClick={() => handleUpdateStock(selectedProductDetails.id, selectedProductDetails.depot_stock_quantity)}
                   disabled={isSaving}
                   className="bg-da-depotBlue text-white px-4 rounded-lg font-bold shadow-sm hover:bg-blue-700 transition"
                 >
@@ -398,22 +520,22 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             </div>
 
             <h3 className="text-xs font-black text-gray-500 uppercase tracking-wider mt-4 mb-2">মূল্য বিবরণী</h3>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
               <div className="bg-gray-50 p-2 rounded-lg border border-gray-200">
-                <p className="text-[10px] text-gray-500 font-bold">ক্রয় মূল্য</p>
-                <p className="font-bold text-sm text-gray-800">৳ {toBangla(selectedProductDetails.purchase_price)}</p>
+                <p className="text-[11px] text-gray-500 font-bold">ক্রয় মূল্য</p>
+                <p className="font-bold text-sm text-gray-800">৳{formatMoney(selectedProductDetails.purchase_price)}</p>
               </div>
               <div className="bg-gray-50 p-2 rounded-lg border border-gray-200">
-                <p className="text-[10px] text-gray-500 font-bold">বিক্রয় মূল্য</p>
-                <p className="font-bold text-sm text-green-600">৳ {toBangla(selectedProductDetails.sale_price)}</p>
+                <p className="text-[11px] text-gray-500 font-bold">বিক্রয় মূল্য</p>
+                <p className="font-bold text-sm text-green-600">৳{formatMoney(selectedProductDetails.sale_price)}</p>
               </div>
               <div className="bg-gray-50 p-2 rounded-lg border border-gray-200">
-                <p className="text-[10px] text-gray-500 font-bold">পাইকারি মূল্য</p>
-                <p className="font-bold text-sm text-gray-800">৳ {toBangla(selectedProductDetails.wholesale_price || 0)}</p>
+                <p className="text-[11px] text-gray-500 font-bold">পাইকারি মূল্য</p>
+                <p className="font-bold text-sm text-gray-800">৳{formatMoney(selectedProductDetails.wholesale_price || 0)}</p>
               </div>
               <div className="bg-gray-50 p-2 rounded-lg border border-gray-200">
-                <p className="text-[10px] text-gray-500 font-bold">ডিলার মূল্য</p>
-                <p className="font-bold text-sm text-gray-800">৳ {toBangla(selectedProductDetails.dealer_price || 0)}</p>
+                <p className="text-[11px] text-gray-500 font-bold">ডিলার মূল্য</p>
+                <p className="font-bold text-sm text-gray-800">৳{formatMoney(selectedProductDetails.dealer_price || 0)}</p>
               </div>
             </div>
 
@@ -443,7 +565,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             </div>
             
             <button 
-              onClick={() => handleEditProduct(selectedProductDetails.id)} 
+              onClick={() => openDepotEditor(selectedProductDetails)} 
               className="w-full mt-5 bg-white border-2 border-da-depotBlue text-da-depotBlue py-2.5 rounded-xl font-bold flex justify-center items-center gap-2"
             >
               <Edit2 size={16} /> সম্পূর্ণ তথ্য এডিট করুন
@@ -472,10 +594,13 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2 pb-6">
           {isLoading ? (
             <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+          ) : loadError ? (
+            <LoadErrorState onRetry={fetchData} />
           ) : historyData.length === 0 ? (
-            <div className="text-center text-gray-500 mt-10 text-sm">কোনো ইতিহাস পাওয়া যায়নি</div>
+            <EmptyState icon={<Clock size={40} />} title="কোনো ইতিহাস পাওয়া যায়নি" />
           ) : (
-            historyData.map((item) => (
+            <>
+              {pagedHistory.map((item) => (
               <div 
                 key={item.id} 
                 onClick={() => setSelectedHistoryItem(item)}
@@ -487,20 +612,22 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${getTypeColor(item.type)}`}>
+                      <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded border ${getTypeColor(item.type)}`}>
                         {getTypeLabel(item.type)}
                       </span>
                       <span className="text-[11px] font-bold text-gray-800 truncate">{item.reference_no}</span>
                     </div>
                     <p className="text-[11px] text-gray-600 truncate mt-1">{item.party_name}</p>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{new Date(item.date).toLocaleString()}</p>
+                    <p className="text-[11px] text-gray-400 mt-0.5">{new Date(item.date).toLocaleString()}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <p className="font-black text-sm text-gray-800">৳ {toBangla(item.amount)}</p>
+                  <p className="font-black text-sm text-gray-800">৳{formatMoney(item.amount)}</p>
                 </div>
               </div>
-            ))
+              ))}
+              <Pagination page={historyPage} totalPages={historyTotalPages} onPageChange={setHistoryPage} />
+            </>
           )}
         </main>
       </div>
@@ -513,7 +640,6 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
-      <PremiumToast show={toast.show} message={toast.message} type={toast.type} onClose={() => setToast({ show: false, message: '', type: 'success' })} />
 
       <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
         <div className="px-3 py-2.5 flex items-center justify-between">
@@ -540,8 +666,9 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <p className="text-xl font-black mt-1">{isLoading ? '...' : toBangla(totalStock)}</p>
           </div>
           <div className="flex-1 text-center">
-            <p className="text-xs font-bold text-blue-100">মজুদ মূল্য</p>
-            <p className="text-xl font-black mt-1">{isLoading ? '...' : toBangla(totalValue)} ৳</p>
+            <p className="text-xs font-bold text-blue-100">মজুদ মূল্য (ক্রয়মূল্যে)</p>
+            <p className="text-xl font-black mt-1">{isLoading ? '...' : formatMoney(totalValue)} ৳</p>
+            {negativeStock && <p className="text-[11px] font-bold text-red-200 mt-0.5">ঋণাত্মক স্টক আছে — স্টক মিলিয়ে নিন</p>}
           </div>
         </div>
 
@@ -555,7 +682,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               </button>
             </div>
 
-            <div className="bg-[#E1EBE6] p-0.5 rounded-lg flex items-center shadow-inner">
+            <div className="bg-da-depotBg p-0.5 rounded-lg flex items-center shadow-inner">
               <button onClick={() => setViewMode('list')} className={`flex-1 py-1.5 text-xs rounded-md font-bold transition flex items-center justify-center gap-1 ${viewMode === 'list' ? 'bg-white shadow-sm text-da-depotNavy' : 'text-da-textMuted'}`}>
                 <List size={14}/> লিস্ট
               </button>
@@ -571,10 +698,12 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
         {isLoading ? (
           <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+        ) : loadError ? (
+          <LoadErrorState onRetry={fetchData} />
         ) : (
           <>
             {!selectedGroup && viewMode !== 'list' && (
-              <div className="grid grid-cols-2 gap-2 mt-1">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
                 {(viewMode === 'category' ? categoryData : companyData).map((group, idx) => (
                   <div key={idx} onClick={() => handleCardClick(group.name, viewMode)} className="bg-white p-2.5 rounded-xl border border-da-cardBorder shadow-sm flex flex-col cursor-pointer active:scale-[0.98] transition-transform">
                     <div className="flex items-center gap-2 mb-2">
@@ -584,8 +713,8 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                       <h3 className="font-bold text-[13px] text-da-textDark line-clamp-2 leading-tight">{group.name}</h3>
                     </div>
                     <div className="flex justify-between items-center mt-auto pt-2 border-t border-da-cardBorder/50">
-                      <div className="flex flex-col"><span className="text-[9px] text-da-textMuted">স্টক</span><span className="font-bold text-[11px] text-da-textDark">{toBangla(group.totalQty)}</span></div>
-                      <div className="flex flex-col items-end"><span className="text-[9px] text-da-textMuted">মূল্য</span><span className="font-black text-[11px] text-da-depotBlue">৳{toBangla(group.totalValue)}</span></div>
+                      <div className="flex flex-col"><span className="text-[11px] text-da-textMuted">স্টক</span><span className="font-bold text-[11px] text-da-textDark">{toBangla(group.totalQty)}</span></div>
+                      <div className="flex flex-col items-end"><span className="text-[11px] text-da-textMuted">মূল্য</span><span className="font-black text-[11px] text-da-depotBlue">৳{formatMoney(group.totalValue)}</span></div>
                     </div>
                   </div>
                 ))}
@@ -595,9 +724,10 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             {(viewMode === 'list' || selectedGroup) && (
               <div className="flex flex-col gap-1.5 mt-1">
                 {filteredProducts.length === 0 ? (
-                  <div className="border-2 border-dashed border-da-cardBorder rounded-lg p-6 flex flex-col items-center justify-center text-center bg-white/50"><Package size={28} className="text-da-textMuted mb-2"/><p className="text-xs text-da-textMuted font-bold">কোনো পণ্য পাওয়া যায়নি</p></div>
+                  <EmptyState icon={<Package size={40} />} title="কোনো পণ্য পাওয়া যায়নি" />
                 ) : (
-                  filteredProducts.map(item => (
+                  <>
+                    {pagedProducts.map(item => (
                     <div key={item.id} className="bg-white px-2.5 py-1.5 rounded-lg border border-da-cardBorder shadow-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition-transform" onClick={() => setSelectedProductDetails(item)}>
                       <div className="flex items-center gap-2 min-w-0">
                         <div className="w-8 h-8 bg-da-depotBg rounded-md flex items-center justify-center shrink-0 border border-da-cardBorder overflow-hidden">
@@ -606,15 +736,17 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                         <div className="min-w-0">
                           <h3 className="font-bold text-[12px] text-da-textDark truncate">{item.name}</h3>
                           <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="text-[8px] font-bold text-da-teal bg-da-teal/10 px-1 rounded border border-da-teal/20 whitespace-nowrap truncate max-w-[60px]">{item.category}</span>
-                            <span className="text-[8px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-1 rounded border border-da-depotBlue/20 whitespace-nowrap truncate max-w-[60px]">{item.company}</span>
-                            <span className="text-[9px] text-da-textMuted font-bold ml-1 whitespace-nowrap">স্টক: {toBangla(item.stock_quantity)}</span>
+                            <span className="text-[11px] font-bold text-da-teal bg-da-teal/10 px-1 rounded border border-da-teal/20 whitespace-nowrap truncate max-w-[60px]">{item.category}</span>
+                            <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-1 rounded border border-da-depotBlue/20 whitespace-nowrap truncate max-w-[60px]">{item.company}</span>
+                            <span className={`text-[11px] font-bold ml-1 whitespace-nowrap ${item.depot_stock_quantity < 0 ? 'text-da-red' : 'text-da-textMuted'}`}>স্টক: {toBangla(item.depot_stock_quantity)}{item.depot_stock_quantity < 0 ? ' (ঋণাত্মক!)' : ''}</span>
                           </div>
                         </div>
                       </div>
-                      <div className="font-black text-[13px] text-da-textDark shrink-0 pl-2">৳{toBangla(item.stock_quantity * item.purchase_price)}</div>
+                      <div className={`font-black text-[13px] shrink-0 pl-2 ${item.depot_stock_quantity < 0 ? 'text-da-red' : 'text-da-textDark'}`}>৳{formatMoney(item.depot_stock_quantity * item.purchase_price)}</div>
                     </div>
-                  ))
+                    ))}
+                    <Pagination page={page} totalPages={totalPages} onPageChange={setPage} />
+                  </>
                 )}
               </div>
             )}
@@ -629,6 +761,81 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         </div>
       )}
 
+      {editForm && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-end sm:items-center justify-center p-3 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="bg-da-depotNavy text-white p-3 flex justify-between items-center sticky top-0 z-10">
+              <h2 className="font-bold text-base">পণ্যের তথ্য এডিট (ডিপো)</h2>
+              <button onClick={() => setEditForm(null)} className="p-1.5 bg-white/10 rounded-full"><X size={18}/></button>
+            </div>
+            <div className="p-3 flex flex-col gap-3">
+              <div>
+                <label className="text-[11px] font-bold text-gray-600 mb-1 block">পণ্যের নাম <span className="text-red-500">*</span></label>
+                <input type="text" value={editForm.name} onChange={e => setEditForm({ ...editForm, name: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">ক্যাটাগরি</label>
+                  <select value={editForm.category_id} onChange={e => setEditForm({ ...editForm, category_id: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none bg-white">
+                    <option value="">সিলেক্ট করুন</option>
+                    {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">কোম্পানি</label>
+                  <select value={editForm.company_id} onChange={e => setEditForm({ ...editForm, company_id: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none bg-white">
+                    <option value="">সিলেক্ট করুন</option>
+                    {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-600 mb-1 block">একক</label>
+                <input type="text" value={editForm.unit} onChange={e => setEditForm({ ...editForm, unit: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">ক্রয় মূল্য</label>
+                  <input type="number" value={editForm.purchase_price} onChange={e => setEditForm({ ...editForm, purchase_price: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">বিক্রয় মূল্য</label>
+                  <input type="number" value={editForm.sale_price} onChange={e => setEditForm({ ...editForm, sale_price: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">পাইকারি মূল্য</label>
+                  <input type="number" value={editForm.wholesale_price} onChange={e => setEditForm({ ...editForm, wholesale_price: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">ডিলার মূল্য</label>
+                  <input type="number" value={editForm.dealer_price} onChange={e => setEditForm({ ...editForm, dealer_price: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">ডিপো স্টক</label>
+                  <input type="number" value={editForm.depot_stock_quantity} onChange={e => setEditForm({ ...editForm, depot_stock_quantity: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none font-bold" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-gray-600 mb-1 block">লো-স্টক অ্যালার্ট</label>
+                  <input type="number" value={editForm.low_stock_alert} onChange={e => setEditForm({ ...editForm, low_stock_alert: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none" />
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-gray-600 mb-1 block">বিস্তারিত</label>
+                <textarea value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none min-h-[60px]" />
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button onClick={() => setEditForm(null)} className="flex-1 bg-gray-100 text-gray-800 py-2.5 rounded-xl font-bold">বাতিল</button>
+                <button onClick={handleSaveDepotEdit} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold flex items-center justify-center gap-2">
+                  {isSaving ? <Loader2 size={18} className="animate-spin" /> : 'সেভ করুন'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {isScannerOpen && (
         <div className="fixed inset-0 bg-black/90 z-[100] flex flex-col items-center justify-center p-4 backdrop-blur-md">
           <div className="w-full max-w-sm flex flex-col items-center">
@@ -639,7 +846,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <div id="reader" className="w-full aspect-square max-w-[280px] bg-black rounded-3xl border-2 border-gray-700 overflow-hidden shadow-2xl relative">
               {scannerError && <div className="absolute inset-0 flex items-center justify-center text-center p-4 bg-red-900/80 text-white z-20"><p>{scannerError}</p></div>}
             </div>
-            <p className="text-white/80 text-sm mt-6 text-center">বারকোডটি ফ্রেমের মধ্যে রাখুন</p>
+            <p className="text-white/80 text-sm mt-6 text-center">কোডটি ফ্রেমের মধ্যে রাখুন — পণ্যের নাম দিয়ে মিলিয়ে খোঁজা হবে</p>
           </div>
         </div>
       )}

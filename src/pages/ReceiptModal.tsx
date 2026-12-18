@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Printer, X, FileText, Download, Share2, CheckCircle2, Loader2 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
-import { numberToWordsBn } from '../lib/utils';
+import { numberToWordsBn, formatMoney } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { showAppToast } from '../components/PremiumToast';
 import { supabase } from '../lib/supabase';
@@ -113,7 +113,7 @@ export interface ReceiptSettings {
 export const LOCKED_FOOTER_2 = 'সফ্টওয়্যার তৈরিতে Akand Smart Solutions | WhatsApp: 01752005057';
 
 export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
-  shopName: 'DREAM AGRO & FISHERIES',
+  shopName: 'আকন্দ হিসাবপাতি',
   shopTagline: 'ক্রয়বিক্রয় ও পরিষেবা: উন্নতমানের পোল্ট্রি, ফিশ ফিড ও এগ্রো',
   shopAddress: '',
   shopPhone: '01774188741',
@@ -121,9 +121,9 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   shopLogoUrl: '',
   badgeText: 'DA',
   badgeSubText: 'AGRO',
-  themeColor: '#B98F33',
+  themeColor: '#C9A227',
   textColor: '#1B2A41',
-  bgColor: '#B98F33',
+  bgColor: '#C9A227',
   format: 'A4',
   customWidthMm: 148,
   customHeightMm: 210,
@@ -257,9 +257,9 @@ interface ReceiptModalProps {
 
 const PAGE_W = 794;
 const PAGE_H = 1039;
-const GOLD = '#B98F33';
+const GOLD = '#C9A227';
 
-const formatTaka = (amount: number) => '৳ ' + (amount || 0).toLocaleString('bn-BD', { minimumFractionDigits: 0 });
+const formatTaka = (amount: number) => '৳ ' + formatMoney(amount); // ধাপ ৫: টাকার ফরম্যাট একটাই সংজ্ঞা (utils.formatMoney)
 
 export function getPaperDimensions(s?: ReceiptSettings) {
   const fmt = s?.format;
@@ -289,7 +289,7 @@ const getReceiptStyles = (mmW: number, mmH: number, pageCss: string) => `
 `;
 
 function hexToRgba(hex: string, alpha: number): string {
-  const clean = (hex || '#B98F33').replace('#', '');
+  const clean = (hex || '#C9A227').replace('#', '');
   const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
   const num = parseInt(full, 16);
   if (isNaN(num)) return `rgba(185, 143, 51, ${alpha})`;
@@ -314,7 +314,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
   const bgStrong = isNoBg ? '#F1F5F9' : hexToRgba(rawBg, 0.20);
   const borderSoft = hexToRgba(accent, 0.35);
 
-  const shopName = s.shopName || data.shopName || 'DREAM AGRO & FISHERIES';
+  const shopName = s.shopName || data.shopName || 'আকন্দ হিসাবপাতি';
   const shopDesc = s.shopTagline || data.shopDescription || '';
   const shopPhone = s.shopPhone || data.shopPhone || '';
   const shopEmail = s.shopEmail || data.shopEmail || '';
@@ -389,7 +389,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
         <div className="grid grid-cols-[1.5fr,1fr] gap-4 items-center">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-[58px] h-[58px] shrink-0 rounded-full flex items-center justify-center overflow-hidden" style={{ border: `2px solid ${accent}`, backgroundColor: bgHeader }}>
-              {shopLogo ? <img src={shopLogo} alt="Logo" crossOrigin="anonymous" className="w-full h-full object-contain" /> : <div className="text-center leading-none"><div className="text-[18px] font-bold" style={{ color: inkColor }}>{s.badgeText || 'DA'}</div><div className="text-[8px] font-semibold mt-0.5" style={{ color: accent }}>{s.badgeSubText || 'AGRO'}</div></div>}
+              {shopLogo ? <img src={shopLogo} alt="Logo" crossOrigin="anonymous" className="w-full h-full object-contain" /> : <div className="text-center leading-none"><div className="text-[18px] font-bold" style={{ color: inkColor }}>{s.badgeText || 'DA'}</div><div className="text-[11px] font-semibold mt-0.5" style={{ color: accent }}>{s.badgeSubText || 'AGRO'}</div></div>}
             </div>
             <div className="min-w-0">
               <h1 className="text-[22px] font-bold uppercase leading-tight" style={{ color: inkColor }}>{shopName}</h1>
@@ -402,7 +402,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
           <div className="rounded-md overflow-hidden bg-white" style={{ border: `1px solid ${borderSoft}` }}>
             <div className="flex justify-between items-baseline px-3 py-1.5" style={{ backgroundColor: bgHeader, borderBottom: `1px solid ${borderSoft}` }}>
               <span className="font-bold text-[13px]" style={{ color: inkColor }}>{cfg.title}</span>
-              <span className="font-semibold text-[10px]" style={{ color: accent }}>{copyLabel ? `${cfg.subtitle} • ${copyLabel}` : cfg.subtitle}</span>
+              <span className="font-semibold text-[11px]" style={{ color: accent }}>{copyLabel ? `${cfg.subtitle} • ${copyLabel}` : cfg.subtitle}</span>
             </div>
             <div className="px-3 py-1.5 text-[12px] space-y-0.5">
               <div className="flex justify-between"><span style={{ color: mutedColor }}>রিসিপ্ট নং:</span><span className="font-bold" style={{ color: accent }}>#{data.invoiceNo}</span></div>
@@ -604,7 +604,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
 
         {/* ✅ ফুটার ১ ও লকড ফুটার ২ — সেন্টারে ২ লাইনে */}
         <div className="mt-3 pt-2 text-center space-y-0.5" style={{ borderTop: `1px solid ${borderSoft}` }}>
-          <p className="text-[10px] font-medium" style={{ color: mutedColor }}>{footer1}</p>
+          <p className="text-[11px] font-medium" style={{ color: mutedColor }}>{footer1}</p>
           <p className="text-[10.5px] font-bold" style={{ color: inkColor }}>{LOCKED_FOOTER_2}</p>
         </div>
       </div>
@@ -815,7 +815,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
         <div className="bg-white w-full max-w-[860px] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[96vh]">
           <div className="flex items-center justify-between px-4 py-2.5 bg-[#FBF5E6] border-b border-[#E6DBBE] shrink-0">
             <div className="flex items-center gap-2 text-slate-800">
-              <FileText className="w-4 h-4 text-[#B98F33]" />
+              <FileText className="w-4 h-4 text-da-gold" />
               <span className="font-semibold text-sm">{cfg.title} প্রিভিউ ({formatLabel})</span>
             </div>
             <button onClick={onClose} className="p-1.5 rounded-full text-slate-700 hover:bg-[#F3E8C8] transition-colors"><X className="w-5 h-5" /></button>
@@ -846,7 +846,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
               </button>
             </div>
             {previewOnly ? (
-              <button onClick={onClose} className="w-full bg-[#0A2540] hover:bg-[#1565C0] text-white font-bold py-2.5 rounded-lg text-sm">
+              <button onClick={onClose} className="w-full bg-da-depotNavy hover:bg-da-depotBlue text-white font-bold py-2.5 rounded-lg text-sm">
                 প্রিভিউ বন্ধ করুন
               </button>
             ) : (
@@ -856,7 +856,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
                     বাতিল করুন
                   </button>
                 )}
-                <button onClick={onFinalize} disabled={isSaving} className={`${isExpense ? 'w-full' : 'flex-[2]'} bg-[#0A2540] hover:bg-[#1565C0] text-white font-bold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-all shadow-sm active:scale-[0.98] text-sm`}>
+                <button onClick={onFinalize} disabled={isSaving} className={`${isExpense ? 'w-full' : 'flex-[2]'} bg-da-depotNavy hover:bg-da-depotBlue text-white font-bold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-all shadow-sm active:scale-[0.98] text-sm`}>
                   {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                   {isExpense ? 'ঠিক আছে' : 'নিশ্চিত করুন'}
                 </button>

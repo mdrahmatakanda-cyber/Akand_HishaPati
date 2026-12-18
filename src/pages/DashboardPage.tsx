@@ -4,8 +4,8 @@ import {
   RefreshCcw, Headset, Mail,
   // সামারি
   ShoppingBasket,
-  // মেইন অ্যাকশন
-  PackagePlus, ReceiptText, Wheat, Fish,
+  // কুইক অ্যাকশন
+  PackagePlus, ReceiptText,
   // খাতা সমূহ
   BadgeDollarSign, HandCoins, Banknote,
   // আপনার ব্যবসার জন্য
@@ -17,7 +17,8 @@ import {
   // কুইক অ্যাকশন ও নেভিগেশন
   Calculator, X, Home, BookOpenText, Boxes, LayoutGrid, Plus
 } from 'lucide-react';
-import { toBangla } from '../lib/utils'; 
+import { cleanBusinessName, formatMoney } from '../lib/utils';
+import { ModeBadge } from '../components/ui';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -42,8 +43,9 @@ function shade(hex: string, amount: number): string {
 }
 
 export default function DashboardPage({ onNavigate, currentMode, modeConfig, onToggleMode }: DashboardProps) {
-  const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { isDemoMode, t } = useAppContext();
+  const { activeBusiness, canAccessAppAccess } = useAuth();
+  const showAppAccess = isDemoMode || canAccessAppAccess;
 
   const [selectedPeriod, setSelectedPeriod] = useState<TimePeriod>('TODAY');
   const [selectedNavIndex, setSelectedNavIndex] = useState(0);
@@ -133,25 +135,20 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
     return modeConfig[sectionKey][currentMode] ?? true;
   };
 
-  // টাকা ফরম্যাট করার হেল্পার (numeric থেকে সরাসরি)
-  const formatTaka = (amount: number) => {
-    if (amount === undefined || amount === null) return "0";
-    return amount.toLocaleString('en-IN');
-  };
 
   const prefix = selectedPeriod === 'TODAY' ? 'আজকের' : selectedPeriod === 'WEEK' ? 'সাপ্তাহিক' : 'এই মাসের';
 
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full relative">
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
       {/* ============================================================== */}
       {/* ১. প্রিমিয়াম টপ হেডার */}
       {/* ============================================================== */}
-      <header className="bg-gradient-to-r from-[#0B5C47] via-[#07465B] to-[#062D5E] text-white shadow-[0_10px_24px_-8px_rgba(6,45,94,0.55)] rounded-b-[22px] shrink-0 z-40 relative overflow-hidden">
+      <header className="bg-da-shopNavy text-white shadow-md rounded-b-[22px] shrink-0 z-40 relative overflow-hidden">
         <div className="absolute inset-0 bg-gradient-to-b from-white/10 to-transparent pointer-events-none"></div>
         <div className="absolute -top-10 -right-8 w-36 h-36 rounded-full bg-white/10 blur-2xl pointer-events-none"></div>
-        <div className="absolute -bottom-12 -left-6 w-32 h-32 rounded-full bg-[#43A047]/30 blur-2xl pointer-events-none"></div>
-        <div className="absolute bottom-0 inset-x-0 h-[2px] bg-gradient-to-r from-[#43A047] via-[#26C6DA] to-[#1E88E5] pointer-events-none"></div>
+        <div className="absolute -bottom-12 -left-6 w-32 h-32 rounded-full bg-da-greenBright/30 blur-2xl pointer-events-none"></div>
+        <div className="absolute bottom-0 inset-x-0 h-[2px] bg-gradient-to-r from-da-greenBright via-[#26C6DA] to-da-depotBlue pointer-events-none"></div>
 
         <div className="max-w-7xl mx-auto px-3 py-2.5 flex items-center justify-between relative z-10">
           <div className="flex items-center gap-2.5">
@@ -162,19 +159,17 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
                 className="w-full h-full object-contain"
                 onError={(e) => {
                   e.currentTarget.style.display = 'none';
-                  e.currentTarget.parentElement!.innerHTML = '<div class="w-full h-full bg-[#0B5C47] rounded-lg flex items-center justify-center text-white font-black text-[10px]">DA</div>';
+                  e.currentTarget.parentElement!.innerHTML = '<div class="w-full h-full bg-da-depotBlue rounded-lg flex items-center justify-center text-white font-black text-[11px]">DA</div>';
                 }}
               />
             </div>
             <div>
               <div className="flex items-center gap-1.5 leading-none">
-                <span className="font-black text-[19px] tracking-wide text-white drop-shadow-md">DREAM AGRO</span>
+                <span className="font-black text-[17px] tracking-wide text-white drop-shadow-md truncate max-w-[180px] lg:max-w-xs">{cleanBusinessName(activeBusiness?.name) || 'আকন্দ হিসাবপাতি'}</span>
               </div>
               <div className="flex items-center gap-1.5 mt-1">
                 <div className="w-5 h-[1px] bg-gradient-to-r from-transparent to-white/60"></div>
-                <span className="text-[9px] font-bold text-cyan-50/90 tracking-widest leading-none drop-shadow-sm">
-                  {currentMode === 'shop' ? 'SHOP MODE' : currentMode === 'depot' ? 'DEPOT MODE' : '& FISHERIES'}
-                </span>
+<ModeBadge mode={currentMode === 'depot' ? 'depot' : 'shop'} />
                 <div className="w-5 h-[1px] bg-gradient-to-l from-transparent to-white/60"></div>
               </div>
             </div>
@@ -186,14 +181,14 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
               <span className="w-[30px] h-[30px] rounded-xl bg-white/10 ring-1 ring-white/20 backdrop-blur-sm flex items-center justify-center group-active:scale-90 transition">
                 <RefreshCcw size={18} className="drop-shadow-sm group-hover:scale-110 transition-transform" />
               </span>
-              <span className="text-[9px] font-medium mt-0.5 drop-shadow-sm">{currentMode === 'depot' ? 'দোকান' : 'ডিপো'}</span>
+              <span className="text-[11px] font-medium mt-0.5 drop-shadow-sm">{currentMode === 'depot' ? 'দোকান' : 'ডিপো'}</span>
             </button>
 
             <button onClick={() => onNavigate('help')} className="flex flex-col items-center text-white/90 hover:text-white transition cursor-pointer group">
               <span className="w-[30px] h-[30px] rounded-xl bg-white/10 ring-1 ring-white/20 backdrop-blur-sm flex items-center justify-center group-active:scale-90 transition">
                 <Headset size={18} className="drop-shadow-sm group-hover:scale-110 transition-transform" />
               </span>
-              <span className="text-[9px] font-medium mt-0.5 drop-shadow-sm">সাহায্য</span>
+              <span className="text-[11px] font-medium mt-0.5 drop-shadow-sm">সাহায্য</span>
             </button>
             
             <div 
@@ -203,7 +198,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
               <span className="relative w-[30px] h-[30px] rounded-xl bg-white/10 ring-1 ring-white/20 backdrop-blur-sm flex items-center justify-center group-active:scale-90 transition">
                 <Mail size={18} className="drop-shadow-sm group-hover:scale-110 transition-transform" />
               </span>
-              <span className="text-[9px] font-medium mt-0.5 drop-shadow-sm">ইনবক্স</span>
+              <span className="text-[11px] font-medium mt-0.5 drop-shadow-sm">ইনবক্স</span>
             </div>
           </div>
         </div>
@@ -212,37 +207,37 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       {/* ============================================================== */}
       {/* মেইন বডি */}
       {/* ============================================================== */}
-      <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto w-full max-w-7xl mx-auto p-2.5 flex flex-col gap-2.5 pb-28 scrollbar-hide">
+      <main ref={mainRef} className="flex-1 min-h-0 overflow-y-auto w-full max-w-7xl mx-auto p-2.5 lg:p-6 flex flex-col gap-2.5 pb-28 lg:pb-8 scrollbar-hide">
         
         {/* ২. সামারি সেকশন */}
-        <div className="bg-white rounded-[18px] border border-[#D1E7DD] p-2 shadow-[0_8px_22px_-10px_rgba(11,92,71,0.4)] shrink-0">
+        <div className="bg-white rounded-[18px] border border-da-cardBorder p-2 shadow-[0_8px_22px_-10px_rgba(11,92,71,0.4)] shrink-0">
           
           {/* দৈনিক / সাপ্তাহিক / মাসিক টগল */}
           <div className="flex justify-between items-center py-2">
-            <span className="text-[12px] font-bold text-[#0F2A3D]">
+            <span className="text-[12px] font-bold text-da-textDark">
               {prefix} হিসাব বিবরণী
             </span>
-            <div className="bg-[#E1EBE6] p-0.5 rounded-full flex items-center shadow-inner">
+            <div className="bg-da-depotBg p-0.5 rounded-full flex items-center shadow-inner">
               <button
                 onClick={() => setSelectedPeriod('TODAY')}
-                className={`px-3 py-1 text-[10px] rounded-full font-bold transition cursor-pointer ${
-                  selectedPeriod === 'TODAY' ? 'bg-gradient-to-r from-[#1B5E20] to-[#00796B] text-white shadow-md' : 'text-[#5F7387]'
+                className={`px-3 py-1 text-[11px] rounded-full font-bold transition cursor-pointer ${
+                  selectedPeriod === 'TODAY' ? 'bg-da-depotBlue text-white shadow-md' : 'text-da-textMuted'
                 }`}
               >
                 দৈনিক
               </button>
               <button
                 onClick={() => setSelectedPeriod('WEEK')}
-                className={`px-3 py-1 text-[10px] rounded-full font-bold transition cursor-pointer ${
-                  selectedPeriod === 'WEEK' ? 'bg-gradient-to-r from-[#1B5E20] to-[#00796B] text-white shadow-md' : 'text-[#5F7387]'
+                className={`px-3 py-1 text-[11px] rounded-full font-bold transition cursor-pointer ${
+                  selectedPeriod === 'WEEK' ? 'bg-da-depotBlue text-white shadow-md' : 'text-da-textMuted'
                 }`}
               >
                 সাপ্তাহিক
               </button>
               <button
                 onClick={() => setSelectedPeriod('MONTH')}
-                className={`px-3 py-1 text-[10px] rounded-full font-bold transition cursor-pointer ${
-                  selectedPeriod === 'MONTH' ? 'bg-gradient-to-r from-[#1B5E20] to-[#00796B] text-white shadow-md' : 'text-[#5F7387]'
+                className={`px-3 py-1 text-[11px] rounded-full font-bold transition cursor-pointer ${
+                  selectedPeriod === 'MONTH' ? 'bg-da-depotBlue text-white shadow-md' : 'text-da-textMuted'
                 }`}
               >
                 মাসিক
@@ -253,40 +248,40 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           {/* বিক্রি, খরচ ও বাকি বক্স */}
           <div className="flex w-full gap-1.5">
             <div className="flex-1 bg-gradient-to-b from-[#F1FAF3] to-white border border-[#CDE8D4] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
-              <span className="text-[10px] text-[#334155] font-bold mb-0.5 whitespace-nowrap">{prefix} বিক্রি</span>
-              <span className="text-[13px] font-black text-[#1B5E20] whitespace-nowrap">
-                ৳ {toBangla(isDataLoading ? "..." : formatTaka(dashboardStats?.sales || 0))}
+              <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} বিক্রি</span>
+              <span className="text-[13px] font-black text-da-depotBlue whitespace-nowrap">
+                ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.sales || 0)}
               </span>
             </div>
 
             <div className="flex-1 bg-gradient-to-b from-[#FEF3F2] to-white border border-[#F6CFCB] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
-              <span className="text-[10px] text-[#334155] font-bold mb-0.5 whitespace-nowrap">{prefix} খরচ</span>
-              <span className="text-[13px] font-black text-[#DC2626] whitespace-nowrap">
-                ৳ {toBangla(isDataLoading ? "..." : formatTaka(dashboardStats?.expense || 0))}
+              <span className="text-[11px] text-da-textDark font-bold mb-0.5 whitespace-nowrap">{prefix} খরচ</span>
+              <span className="text-[13px] font-black text-da-red whitespace-nowrap">
+                ৳{isDataLoading ? "..." : formatMoney(dashboardStats?.expense || 0)}
               </span>
             </div>
 
-            <div className="flex-[1.6] bg-gradient-to-b from-[#F4F8F6] to-white border border-[#D8E5DE] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
-              <span className="text-[10px] text-[#334155] font-bold mb-1 whitespace-nowrap text-center w-full">{prefix} বাকি</span>
+            <div className="flex-[1.6] bg-gradient-to-b from-da-depotBg to-white border border-[#D8E5DE] rounded-xl p-1.5 flex flex-col items-center justify-center shadow-sm">
+              <span className="text-[11px] text-da-textDark font-bold mb-1 whitespace-nowrap text-center w-full">{prefix} বাকি</span>
               <div className="flex flex-row w-full gap-1">
-                <div className="flex-1 bg-[#D5EFDB] text-[#15803D] font-bold text-[9px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#B4DFBF]">
-                  দিয়েছি: {toBangla(isDataLoading ? "..." : formatTaka(dashboardStats?.due_received || 0))}
+                <div className="flex-1 bg-[#D5EFDB] text-da-green font-bold text-[11px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#B4DFBF]">
+                  দিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_received || 0)}
                 </div>
-                <div className="flex-1 bg-[#FDDCDC] text-[#B91C1C] font-bold text-[9px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#F6BDBD]">
-                  নিয়েছি: {toBangla(isDataLoading ? "..." : formatTaka(dashboardStats?.due_given || 0))}
+                <div className="flex-1 bg-[#FDDCDC] text-da-red font-bold text-[11px] py-0.5 rounded-md text-center whitespace-nowrap ring-1 ring-[#F6BDBD]">
+                  নিয়েছি: {isDataLoading ? "..." : formatMoney(dashboardStats?.due_given || 0)}
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* ৩. স্লাইডার */}
-        <div className="relative w-full h-20 sm:h-24 rounded-2xl overflow-hidden shadow-[0_8px_20px_-10px_rgba(13,59,128,0.6)] ring-1 ring-[#D3E4DB] bg-gradient-to-r from-[#1B5E20] via-[#0F6A7A] to-[#0D3B80] shrink-0">
+        {/* ৪. স্লাইডার */}
+        <div className="relative w-full h-20 sm:h-24 rounded-2xl overflow-hidden shadow-[0_8px_20px_-10px_rgba(13,59,128,0.6)] ring-1 ring-da-cardBorder bg-gradient-to-r from-da-depotBlue via-[#0F6A7A] to-da-depotNavy shrink-0">
           {bannerImages.map((img, idx) => (
             <div 
               key={idx}
               className={`absolute inset-0 transition-opacity duration-1000 cursor-pointer ${currentSlide === idx ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'}`}
-              onClick={() => idx === 0 ? onNavigate('reports') : idx === 1 ? onNavigate('app_access') : onNavigate('help')}
+              onClick={() => idx === 0 ? onNavigate('reports') : idx === 1 ? onNavigate(showAppAccess ? 'app_access' : 'help') : onNavigate('help')}
             >
               <img 
                 src={img} 
@@ -306,43 +301,6 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           </div>
         </div>
 
-        {/* ৪. মেইন অ্যাকশন বাটন */}
-        <div className="grid grid-cols-2 gap-2 shrink-0">
-          <button 
-            onClick={() => onNavigate('purchase')}
-            className="relative overflow-hidden h-[58px] bg-gradient-to-br from-[#2196F3] via-[#1565C0] to-[#0D3B80] text-white rounded-2xl p-2 flex items-center shadow-[0_10px_18px_-8px_rgba(13,59,128,0.75)] ring-1 ring-white/20 active:scale-95 transition cursor-pointer group"
-          >
-            <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/20 to-transparent pointer-events-none"></div>
-            <Wheat size={72} strokeWidth={1.5} className="absolute -right-3 -bottom-3 text-white/10 -rotate-12" />
-            <div className="flex items-center gap-2 relative z-10 w-full">
-              <div className="w-9 h-9 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center shrink-0 border border-white/30 shadow-inner">
-                <PackagePlus size={20} strokeWidth={2} className="text-white drop-shadow" />
-              </div>
-              <div className="text-left flex-1 min-w-0">
-                <h4 className="text-[15px] font-black leading-none mb-0.5 drop-shadow-sm">ক্রয়</h4>
-                <p className="text-[9px] text-white/90 leading-tight truncate">মাল কেনা / স্টক ইন</p>
-              </div>
-            </div>
-          </button>
-
-          <button 
-            onClick={() => onNavigate('sale')}
-            className="relative overflow-hidden h-[58px] bg-gradient-to-br from-[#4CAF50] via-[#2E7D32] to-[#1B5E20] text-white rounded-2xl p-2 flex items-center shadow-[0_10px_18px_-8px_rgba(27,94,32,0.75)] ring-1 ring-white/20 active:scale-95 transition cursor-pointer group"
-          >
-            <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/20 to-transparent pointer-events-none"></div>
-            <Fish size={72} strokeWidth={1.5} className="absolute -right-3 -bottom-3 text-white/10 -rotate-12" />
-            <div className="flex items-center gap-2 relative z-10 w-full">
-              <div className="w-9 h-9 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center shrink-0 border border-white/30 shadow-inner">
-                <ReceiptText size={20} strokeWidth={2} className="text-white drop-shadow" />
-              </div>
-              <div className="text-left flex-1 min-w-0">
-                <h4 className="text-[15px] font-black leading-none mb-0.5 drop-shadow-sm">বিক্রয়</h4>
-                <p className="text-[9px] text-white/90 leading-tight truncate">ক্যাশ মেমো / বেচা</p>
-              </div>
-            </div>
-          </button>
-        </div>
-
         {/* ================= ৫. বিভাগ ১: খাতা সমূহ ================= */}
         {isSectionVisible('khata') && (
           <DepartmentSection title="খাতা সমূহ">
@@ -357,7 +315,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
         {isSectionVisible('business') && (
           <DepartmentSection title="আপনার ব্যবসার জন্য">
             <GridFeatureButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />
-            <GridFeatureButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0D47A1" onClick={() => onNavigate('product_list')} />
+            <GridFeatureButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />
             <GridFeatureButton title="স্টকের হিসাব" icon={ClipboardList} color="#43A047" onClick={() => onNavigate('stock')} />
             <GridFeatureButton title="দোকান রিপোর্ট" icon={TrendingUp} color="#1E88E5" onClick={() => onNavigate('reports')} />
           </DepartmentSection>
@@ -379,7 +337,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
             <GridFeatureButton title="ক্যাশবক্স" icon={WalletCards} color="#2E7D32" onClick={() => onNavigate('cashbox')} />
             <GridFeatureButton title="পার্টনার" icon={Handshake} color="#00796B" onClick={() => onNavigate('partners')} />
             <GridFeatureButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />
-            <GridFeatureButton title="অ্যাপ অ্যাক্সেস" icon={KeyRound} color="#0D47A1" onClick={() => onNavigate('app_access')} />
+            {showAppAccess && <GridFeatureButton title="অ্যাপ অ্যাক্সেস" icon={KeyRound} color="#0B2F6B" onClick={() => onNavigate('app_access')} />}
             <GridFeatureButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />
             <GridFeatureButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#00796B" onClick={() => onNavigate('warranty')} />
             <GridFeatureButton title="প্রিন্টার" icon={Printer} color="#455A64" onClick={() => onNavigate('printer')} />
@@ -396,18 +354,18 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       {isQuickActionOpen && (
         <>
           <div 
-            className="fixed inset-0 bg-[#062D5E]/40 z-[60] backdrop-blur-sm transition-opacity"
+            className="fixed inset-0 bg-da-depotNavy/40 z-[60] backdrop-blur-sm transition-opacity"
             onClick={() => setIsQuickActionOpen(false)}
           ></div>
           
-          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 w-[90%] max-w-sm bg-white rounded-3xl shadow-[0_20px_50px_-12px_rgba(6,45,94,0.6)] z-[70] p-4 border border-[#D3E4DB] overflow-hidden animate-in slide-in-from-bottom-5 duration-200">
-            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-[#43A047] via-[#26C6DA] to-[#1E88E5]"></div>
+          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 w-[90%] max-w-sm bg-white rounded-3xl shadow-[0_20px_50px_-12px_rgba(6,45,94,0.6)] z-[70] p-4 border border-da-cardBorder overflow-hidden animate-in slide-in-from-bottom-5 duration-200">
+            <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-da-greenBright via-[#26C6DA] to-da-depotBlue"></div>
             <div className="flex justify-between items-center mb-4">
               <div className="flex items-center gap-2">
-                <div className="w-1.5 h-4 bg-gradient-to-b from-[#43A047] to-[#1565C0] rounded-full"></div>
-                <h3 className="font-bold text-sm text-[#0F2A3D]">কুইক অ্যাকশন</h3>
+                <div className="w-1.5 h-4 bg-gradient-to-b from-da-greenBright to-da-depotBlue rounded-full"></div>
+                <h3 className="font-bold text-sm text-da-textDark">কুইক অ্যাকশন</h3>
               </div>
-              <button onClick={() => setIsQuickActionOpen(false)} className="text-[#5F7387] hover:text-[#0F2A3D] bg-[#E8ECEB] rounded-full p-1 transition active:scale-90">
+              <button onClick={() => setIsQuickActionOpen(false)} className="text-da-textMuted hover:text-da-textDark bg-[#E8ECEB] rounded-full p-1 transition active:scale-90">
                 <X size={16} />
               </button>
             </div>
@@ -425,24 +383,24 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       {/* ============================================================== */}
       {/* বটম নেভিগেশন বার */}
       {/* ============================================================== */}
-      <div className="fixed bottom-0 left-0 w-full bg-white/95 backdrop-blur-xl shadow-[0_-12px_30px_-8px_rgba(6,45,94,0.3)] rounded-t-[26px] border-t border-white z-[80] shrink-0">
-        <div className="absolute top-0 inset-x-10 h-[2px] rounded-full bg-gradient-to-r from-[#43A047] via-[#00796B] to-[#1E88E5]"></div>
+      <div className="fixed bottom-0 left-0 w-full bg-white/95 backdrop-blur-xl shadow-[0_-12px_30px_-8px_rgba(6,45,94,0.3)] rounded-t-[26px] border-t border-white z-[80] shrink-0 lg:hidden">
+        <div className="absolute top-0 inset-x-10 h-[2px] rounded-full bg-gradient-to-r from-da-greenBright via-da-teal to-da-depotBlue"></div>
 
         <div className="max-w-7xl mx-auto px-4 py-1 flex justify-between items-center relative pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-          <BottomNavItem icon={Home} label="হোম" isSelected={selectedNavIndex === 0} onClick={() => { setSelectedNavIndex(0); onNavigate('dashboard'); }} />
-          <BottomNavItem icon={BookOpenText} label="হিসাব" isSelected={selectedNavIndex === 1} onClick={() => { setSelectedNavIndex(1); onNavigate('reports'); }} />
+          <BottomNavItem icon={Home} label={t('home')} isSelected={selectedNavIndex === 0} onClick={() => { setSelectedNavIndex(0); onNavigate('dashboard'); }} />
+          <BottomNavItem icon={BookOpenText} label={t('accounts')} isSelected={selectedNavIndex === 1} onClick={() => { setSelectedNavIndex(1); onNavigate('reports'); }} />
           
           <div className="relative flex justify-center w-14">
             <button 
               onClick={() => setIsQuickActionOpen(!isQuickActionOpen)}
-              className={`absolute -top-7 w-14 h-14 bg-gradient-to-br from-[#2E7D32] via-[#00796B] to-[#1565C0] rounded-full flex items-center justify-center shadow-[0_10px_22px_-6px_rgba(21,101,192,0.75)] border-4 border-[#EFF6F3] text-white transition-transform duration-300 cursor-pointer z-[90] ${isQuickActionOpen ? 'rotate-45 scale-110' : 'active:scale-95'}`}
+              className={`absolute -top-7 w-14 h-14 bg-gradient-to-br from-da-green via-da-teal to-da-depotBlue rounded-full flex items-center justify-center shadow-[0_10px_22px_-6px_rgba(21,101,192,0.75)] border-4 border-da-depotBg text-white transition-transform duration-300 cursor-pointer z-[90] ${isQuickActionOpen ? 'rotate-45 scale-110' : 'active:scale-95'}`}
             >
               <Plus size={28} strokeWidth={2.4} />
             </button>
           </div>
 
-          <BottomNavItem icon={Boxes} label="পণ্য" isSelected={selectedNavIndex === 3} onClick={() => { setSelectedNavIndex(3); onNavigate('product_list'); }} />
-          <BottomNavItem icon={LayoutGrid} label="মেনু" isSelected={selectedNavIndex === 4} onClick={() => { setSelectedNavIndex(4); onNavigate('menu'); }} />
+          <BottomNavItem icon={Boxes} label={t('products')} isSelected={selectedNavIndex === 3} onClick={() => { setSelectedNavIndex(3); onNavigate('product_list'); }} />
+          <BottomNavItem icon={LayoutGrid} label={t('menu')} isSelected={selectedNavIndex === 4} onClick={() => { setSelectedNavIndex(4); onNavigate('menu'); }} />
         </div>
       </div>
     </div>
@@ -455,12 +413,12 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
 
 function DepartmentSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="bg-white rounded-2xl border border-[#D3E4DB] shadow-[0_6px_18px_-10px_rgba(11,92,71,0.4)] overflow-hidden shrink-0">
-      <div className="bg-gradient-to-r from-[#E2E8E5] to-[#EEF2F0] px-3 py-2 flex items-center gap-2 border-b border-[#D3E4DB]">
-        <div className="w-1.5 h-4 bg-gradient-to-b from-[#43A047] to-[#1565C0] rounded-full"></div>
-        <h3 className="font-bold text-[12px] text-[#0F2A3D]">{title}</h3>
+    <div className="bg-white rounded-2xl border border-da-cardBorder shadow-[0_6px_18px_-10px_rgba(11,92,71,0.4)] overflow-hidden shrink-0">
+      <div className="bg-gradient-to-r from-da-depotBg to-da-depotBg px-3 py-2 flex items-center gap-2 border-b border-da-cardBorder">
+        <div className="w-1.5 h-4 bg-gradient-to-b from-da-greenBright to-da-depotBlue rounded-full"></div>
+        <h3 className="font-bold text-[12px] text-da-textDark">{title}</h3>
       </div>
-      <div className="p-3 grid grid-cols-4 gap-y-4 gap-x-1 bg-gradient-to-b from-white to-[#F7FAF8]">
+      <div className="p-3 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-4 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
         {children}
       </div>
     </div>
@@ -480,7 +438,7 @@ function GridFeatureButton({ title, icon: Icon, color, onClick }: { title: strin
         <span className="absolute -top-3 -right-3 w-8 h-8 rounded-full bg-white/15"></span>
         <Icon className="relative text-white drop-shadow-sm" size={24} strokeWidth={1.9} />
       </div>
-      <span className="mt-1.5 text-[10px] font-bold text-[#0F2A3D] text-center leading-tight whitespace-normal break-words w-full px-0.5">
+      <span className="mt-1.5 text-[11px] font-bold text-da-textDark text-center leading-tight whitespace-normal break-words w-full px-0.5">
         {title}
       </span>
     </button>
@@ -489,7 +447,7 @@ function GridFeatureButton({ title, icon: Icon, color, onClick }: { title: strin
 
 function QuickActionButton({ title, icon: Icon, color, onClick }: { title: string; icon: any; color: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="flex flex-col items-center justify-center gap-1.5 p-1 rounded-xl hover:bg-[#F1F6F3] active:bg-[#E4EEE8] transition cursor-pointer">
+    <button onClick={onClick} className="flex flex-col items-center justify-center gap-1.5 p-1 rounded-xl hover:bg-da-depotBg active:bg-da-depotBg transition cursor-pointer">
       <div 
         className="relative overflow-hidden w-11 h-11 rounded-2xl flex items-center justify-center border border-white/30"
         style={{
@@ -500,7 +458,7 @@ function QuickActionButton({ title, icon: Icon, color, onClick }: { title: strin
         <span className="absolute -top-3 -right-3 w-7 h-7 rounded-full bg-white/15"></span>
         <Icon className="relative text-white drop-shadow-sm" size={20} strokeWidth={2} />
       </div>
-      <span className="text-[10px] font-bold text-[#0F2A3D]">{title}</span>
+      <span className="text-[11px] font-bold text-da-textDark">{title}</span>
     </button>
   );
 }
@@ -508,10 +466,10 @@ function QuickActionButton({ title, icon: Icon, color, onClick }: { title: strin
 function BottomNavItem({ icon: Icon, label, isSelected, onClick }: { icon: any; label: string; isSelected: boolean; onClick: () => void }) {
   return (
     <button onClick={onClick} className="flex flex-col items-center gap-0.5 cursor-pointer w-12 pt-1">
-      <div className={`p-1.5 rounded-full transition-all duration-300 ${isSelected ? 'bg-gradient-to-br from-[#2E7D32] to-[#00796B] shadow-[0_6px_12px_-4px_rgba(0,121,107,0.75)] -translate-y-0.5' : 'bg-transparent'}`}>
-        <Icon size={18} className={`transition-colors duration-300 ${isSelected ? 'text-white' : 'text-[#64748B]'}`} />
+      <div className={`p-1.5 rounded-full transition-all duration-300 ${isSelected ? 'bg-gradient-to-br from-da-green to-da-teal shadow-[0_6px_12px_-4px_rgba(0,121,107,0.75)] -translate-y-0.5' : 'bg-transparent'}`}>
+        <Icon size={18} className={`transition-colors duration-300 ${isSelected ? 'text-white' : 'text-da-textMuted'}`} />
       </div>
-      <span className={`text-[9px] ${isSelected ? 'font-bold text-[#0B5C47]' : 'font-medium text-[#64748B]'}`}>
+      <span className={`text-[11px] ${isSelected ? 'font-bold text-da-depotBlue' : 'font-medium text-da-textMuted'}`}>
         {label}
       </span>
     </button>

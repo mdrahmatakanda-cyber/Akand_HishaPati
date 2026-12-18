@@ -1,12 +1,14 @@
 import { useState, useRef } from 'react';
 import { 
-  ArrowLeft, Globe, Calculator, HelpCircle, Share2, Star, LogOut, 
+  Globe, Calculator, HelpCircle, Share2, Star, LogOut, 
   ChevronRight, ShieldCheck, Trash2, Printer, AlertTriangle, Bell, 
   Sun, Moon, Lock, Store, Building2, Layers, Settings, Check, X,
   Database, Edit2, Loader2, Plus, User, Camera, Mail
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, formatPhoneBn, cleanBusinessName } from '../lib/utils';
+import { Modal, PageHeader } from '../components/ui';
 import type { BusinessMode, ModeConfig } from '../App'; 
+import { showAppToast } from '../components/PremiumToast';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -23,18 +25,21 @@ interface Props {
 export default function MenuPage({ 
   onBack, onNavigate, currentMode, setCurrentMode, modeConfig, setModeConfig 
 }: Props) {
-  const { isDemoMode, toggleDemoMode } = useAppContext();
-  const { user, businesses, activeBusiness, refreshBusinesses, switchBusiness, signOut } = useAuth();
+  const { isDemoMode, toggleDemoMode, language, setLanguage, t } = useAppContext();
+  const { user, businesses, activeBusiness, refreshBusinesses, switchBusiness, signOut, canAccessAppAccess, ownedBusinessIds } = useAuth();
+  const showAppAccess = isDemoMode || canAccessAppAccess;
 
   // স্টেট
-  const [isDarkMode, setIsDarkMode] = useState(false);
-  const [isNotificationsOn, setIsNotificationsOn] = useState(true);
-  const [isAppLockOn, setIsAppLockOn] = useState(false);
+  // টগলগুলোর পছন্দ স্থায়ী (localStorage) — রিলোডে হারায় না।
+  const [isDarkMode, setIsDarkMode] = useState(() => localStorage.getItem('prefDarkMode') === 'true');
+  const [isNotificationsOn, setIsNotificationsOn] = useState(() => localStorage.getItem('prefNotifications') !== 'false');
+  const [isAppLockOn, setIsAppLockOn] = useState(() => localStorage.getItem('prefAppLock') === 'true');
+  const [isLanguageModalOpen, setIsLanguageModalOpen] = useState(false);
+  const [isRateModalOpen, setIsRateModalOpen] = useState(false);
+  const [rating, setRating] = useState(() => Number(localStorage.getItem('appRating') || 0));
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   
-  // কাস্টম টোস্ট ও কনফার্ম মডাল স্টেট
-  const [toast, setToast] = useState<{ show: boolean, message: string, type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
   const [confirmModal, setConfirmModal] = useState<{ show: boolean, title: string, message: string, action: () => void }>({ show: false, title: '', message: '', action: () => {} });
 
   // মডাল স্টেট
@@ -81,13 +86,10 @@ export default function MenuPage({
 
   let barColor = 'bg-red-500', textColor = 'text-red-500';
   if (completionPercentage === 100) { barColor = 'bg-green-500'; textColor = 'text-green-500'; }
-  else if (completionPercentage >= 60) { barColor = 'bg-[#1E88E5]'; textColor = 'text-[#1E88E5]'; }
+  else if (completionPercentage >= 60) { barColor = 'bg-da-depotBlue'; textColor = 'text-da-depotBlue'; }
   else if (completionPercentage >= 30) { barColor = 'bg-amber-500'; textColor = 'text-amber-500'; }
 
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ show: true, message, type });
-    setTimeout(() => setToast({ show: false, message: '', type: 'success' }), 3000);
-  };
+  const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   // 🔄 মোড চেঞ্জ লজিক
   const handleModeChange = async (mode: BusinessMode) => {
@@ -140,8 +142,10 @@ export default function MenuPage({
     if (!profileForm.name.trim()) return showToast('নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
-      await supabase.auth.updateUser({ data: { name: profileForm.name, phone: profileForm.phone, address: profileForm.address, avatar_url: profileForm.avatar_url }});
-      await supabase.from('profiles').update({ name: profileForm.name, phone: profileForm.phone, address: profileForm.address, avatar_url: profileForm.avatar_url }).eq('id', user.id);
+      const { error: authErr } = await supabase.auth.updateUser({ data: { name: profileForm.name, phone: profileForm.phone, address: profileForm.address, avatar_url: profileForm.avatar_url }});
+      if (authErr) throw authErr;
+      const { error: profErr } = await supabase.from('profiles').update({ name: profileForm.name, phone: profileForm.phone, address: profileForm.address, avatar_url: profileForm.avatar_url }).eq('id', user.id);
+      if (profErr) throw profErr;
       setIsEditProfileModalOpen(false);
       showToast('প্রোফাইল সেভ হয়েছে!');
       setTimeout(() => window.location.reload(), 1500);
@@ -151,12 +155,14 @@ export default function MenuPage({
 
   // 💾 দোকান এডিট
   const handleEditShop = async () => {
+    if (!isDemoMode && !ownedBusinessIds.includes(editShopForm.id)) return showToast('শুধু ব্যবসার মালিকই দোকানের তথ্য বদলাতে পারেন', 'error');
     if (!editShopForm.name.trim() || !editShopForm.id) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
-      await supabase.from('businesses').update({
+      const { error: shopErr } = await supabase.from('businesses').update({
         name: editShopForm.name.trim(), owner_name: editShopForm.ownerName, address: editShopForm.address, type: editShopForm.type, logo_url: editShopForm.logo_url
       }).eq('id', editShopForm.id);
+      if (shopErr) throw shopErr;
       await refreshBusinesses();
       setIsEditShopModalOpen(false);
       showToast('দোকান আপডেট হয়েছে!');
@@ -166,6 +172,7 @@ export default function MenuPage({
 
   // 💾 নতুন দোকান
   const handleAddNewShop = async () => {
+    if (!isDemoMode && ownedBusinessIds.length === 0) return showToast('স্টাফ হিসেবে নতুন দোকান যোগ করা যাবে না — মালিকের সাথে যোগাযোগ করুন', 'error');
     if (!newShopForm.name.trim()) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
@@ -227,50 +234,89 @@ export default function MenuPage({
   };
 
   const saveCustomization = () => {
-    setModeConfig(tempConfig);
+    setModeConfig(tempConfig); // App.tsx localStorage-এ স্থায়ী করে (M-3)
     setIsCustomizeModalOpen(false);
-    showToast('মোড সেটিংস সেভ হয়েছে!');
+    showToast('মোড সেটিংস সেভ হয়েছে — রিলোডেও থাকবে!');
+  };
+
+  // ধাপ ২: শেয়ার সত্যিই হয় — Web Share, না হলে লিংক ক্লিপবোর্ডে কপি।
+  const handleShareApp = async () => {
+    const url = window.location.origin + window.location.pathname;
+    const text = 'আকন্দ হিসাবপাতি — দোকান ও ডিপোর হিসাব এক জায়গায়';
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'আকন্দ হিসাবপাতি', text, url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      showToast('শেয়ার লিংক কপি হয়েছে!');
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return;
+      showToast('লিংক কপি করা যায়নি — লিংকটি হলো: ' + url, 'error');
+    }
+  };
+
+  const handleRate = (stars: number) => {
+    setRating(stars);
+    localStorage.setItem('appRating', String(stars));
+  };
+
+  const toggleDarkMode = () => {
+    const next = !isDarkMode;
+    setIsDarkMode(next);
+    localStorage.setItem('prefDarkMode', String(next));
+    showToast(next
+      ? 'ডার্ক মোডের পছন্দ সেভ হয়েছে — থিম এখনো তৈরি হচ্ছে, আপাতত হালকা থিমই চলবে।'
+      : 'হালকা থিম চালু আছে।');
+  };
+
+  const toggleNotifications = async () => {
+    const next = !isNotificationsOn;
+    if (next && 'Notification' in window && Notification.permission === 'default') {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        showToast('ব্রাউজারে নোটিফিকেশনের অনুমতি দেওয়া হয়নি।', 'error');
+        return;
+      }
+    }
+    setIsNotificationsOn(next);
+    localStorage.setItem('prefNotifications', String(next));
+    showToast(next ? 'নোটিফিকেশন চালু!' : 'নোটিফিকেশন বন্ধ।');
+  };
+
+  const toggleAppLock = () => {
+    const next = !isAppLockOn;
+    setIsAppLockOn(next);
+    localStorage.setItem('prefAppLock', String(next));
+    showToast(next
+      ? 'অ্যাপ লকের পছন্দ সেভ হয়েছে — PIN সেটআপ এখনো তৈরি হচ্ছে।'
+      : 'অ্যাপ লক বন্ধ।');
   };
 
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full relative">
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
-      {toast.show && (
-        <div className={`fixed top-10 left-1/2 -translate-x-1/2 z-[999] px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2 animate-in slide-in-from-top-5 fade-in duration-300 ${toast.type === 'success' ? 'bg-[#0B5C47]' : 'bg-red-500'} text-white`}>
-          <div className="w-6 h-6 bg-white/20 rounded-full flex items-center justify-center">
-            {toast.type === 'success' ? <Check size={14} /> : <AlertTriangle size={14} />}
-          </div>
-          <span className="text-sm font-bold">{toast.message}</span>
-        </div>
-      )}
 
-      <header className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg">মেনু ও সেটিংস</h1>
-          </div>
-        </div>
-      </header>
+      <PageHeader title="মেনু ও সেটিংস" onBack={onBack} mode={currentMode === 'depot' ? 'depot' : 'shop'} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2 pb-8 scrollbar-hide">
         
         {/* প্রোফাইল কার্ড */}
         <div className="bg-white rounded-2xl border border-gray-200 p-3 shadow-sm flex flex-col gap-2.5 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-14 h-14 bg-gradient-to-br from-[#0B5C47] to-[#1E88E5] rounded-full flex items-center justify-center text-white shadow-md shrink-0 text-xl font-bold overflow-hidden border-2 border-white">
+            <div className="w-14 h-14 bg-gradient-to-br from-da-depotBlue to-da-depotBlue rounded-full flex items-center justify-center text-white shadow-md shrink-0 text-xl font-bold overflow-hidden border-2 border-white">
               {userAvatar ? <img src={userAvatar} alt="Profile" className="w-full h-full object-cover" /> : userName.charAt(0)}
             </div>
             <div className="flex-1 min-w-0">
               <h2 className="font-black text-base text-gray-800 truncate">{userName}</h2>
-              <p className="text-[10px] font-bold text-gray-500 mt-0.5 truncate">Owner (মালিক)</p>
-              <p className="text-[11px] font-bold text-gray-600 mt-0.5 truncate">+৮৮{toBangla(userPhone)}</p>
+              <p className="text-[11px] font-bold text-gray-500 mt-0.5 truncate">Owner (মালিক)</p>
+              <p className="text-[11px] font-bold text-gray-600 mt-0.5 truncate">{formatPhoneBn(userPhone)}</p>
             </div>
-            <button onClick={() => setIsEditProfileModalOpen(true)} className="px-3 py-1.5 border border-[#1E88E5] text-[#1E88E5] rounded-lg text-xs font-bold active:scale-95 transition shrink-0">এডিট</button>
+            <button onClick={() => setIsEditProfileModalOpen(true)} className="px-3 py-1.5 border border-da-depotBlue text-da-depotBlue rounded-lg text-xs font-bold active:scale-95 transition shrink-0">এডিট</button>
           </div>
           
           <div>
-            <div className="flex justify-between text-[10px] font-bold text-gray-600 mb-1">
+            <div className="flex justify-between text-[11px] font-bold text-gray-600 mb-1">
               <span>প্রোফাইল স্ট্যাটাস</span>
               <span className={`${textColor}`}>{toBangla(completionPercentage)}%</span>
             </div>
@@ -301,41 +347,46 @@ export default function MenuPage({
           </div>
         </div>
 
-        {/* বিজনেস মোড সুইচার */}
-        <div className="bg-white rounded-2xl border border-gray-200 p-1.5 shadow-sm shrink-0 flex gap-1">
-          <button onClick={() => handleModeChange('shop')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'shop' ? 'bg-[#EFF6FF] text-[#1E88E5] border border-[#1E88E5]/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Store size={16}/> দোকান</button>
-          <button onClick={() => handleModeChange('depot')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'depot' ? 'bg-[#E8F5E9] text-[#0B5C47] border border-[#0B5C47]/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Building2 size={16}/> ডিপো</button>
+        {/* ধাপ ২: মোড নিয়ন্ত্রণ এক জায়গায় — সুইচার, কাস্টমাইজেশন ও
+            দোকান/ডিপো ম্যানেজ সব এখানে (কাজ সব আগের মতোই আছে)। */}
+        <SectionTitle title={t('mode_control')} />
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
+        <div className="p-1.5 flex gap-1 border-b border-gray-100">
+          <button onClick={() => handleModeChange('shop')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'shop' ? 'bg-blue-50 text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Store size={16}/> দোকান</button>
+          <button onClick={() => handleModeChange('depot')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'depot' ? 'bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Building2 size={16}/> ডিপো</button>
           <button onClick={() => handleModeChange('general')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'general' ? 'bg-gray-100 text-gray-800 border border-gray-300 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Layers size={16}/> সাধারণ</button>
+        </div>
+          <MenuItem icon={Settings} color="text-indigo-600" bg="bg-indigo-50" label="মোড কাস্টমাইজেশন" onClick={() => { setTempConfig(modeConfig); setIsCustomizeModalOpen(true); }} />
+          <MenuItem icon={Store} color="text-da-depotBlue" bg="bg-blue-50" label="দোকান/ডিপো ম্যানেজ" onClick={() => setIsShopModalOpen(true)} />
         </div>
 
         {/* অ্যাপ সেটিংস */}
         <SectionTitle title="অ্যাপ সেটিংস" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={Globe} color="text-blue-600" bg="bg-blue-50" label="ভাষা (Language)" value="বাংলা" onClick={() => showToast('ভাষা পরিবর্তন')} />
+          <MenuItem icon={Globe} color="text-blue-600" bg="bg-blue-50" label={t('language')} value={language === 'bn' ? 'বাংলা' : 'English'} onClick={() => setIsLanguageModalOpen(true)} />
           <div className="flex items-center justify-between p-3 border-b border-gray-100">
             <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">{isDarkMode ? <Moon size={16}/> : <Sun size={16}/>}</div><span className="text-sm font-bold text-gray-700">ডার্ক মোড</span></div>
-            <button onClick={() => setIsDarkMode(!isDarkMode)} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDarkMode ? 'bg-[#0B5C47]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDarkMode ? 'left-5' : 'left-0.5'}`}></div></button>
+            <button onClick={toggleDarkMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDarkMode ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDarkMode ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
           <div className="flex items-center justify-between p-3 border-b border-gray-100">
             <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-amber-50 text-amber-500 flex items-center justify-center shrink-0"><Bell size={16}/></div><span className="text-sm font-bold text-gray-700">নোটিফিকেশন</span></div>
-            <button onClick={() => setIsNotificationsOn(!isNotificationsOn)} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isNotificationsOn ? 'bg-[#0B5C47]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isNotificationsOn ? 'left-5' : 'left-0.5'}`}></div></button>
+            <button onClick={toggleNotifications} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isNotificationsOn ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isNotificationsOn ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
           <div className="flex items-center justify-between p-3 border-b border-gray-100">
             <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-red-50 text-red-600 flex items-center justify-center shrink-0"><Lock size={16}/></div><span className="text-sm font-bold text-gray-700">অ্যাপ লক</span></div>
-            <button onClick={() => setIsAppLockOn(!isAppLockOn)} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isAppLockOn ? 'bg-[#0B5C47]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isAppLockOn ? 'left-5' : 'left-0.5'}`}></div></button>
+            <button onClick={toggleAppLock} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isAppLockOn ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isAppLockOn ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
           <div className="flex items-center justify-between p-3">
-            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমু ডাটা (Demo Mode)</span><span className="text-[10px] text-gray-500 block">চালু করলে সব জায়গায় ডেমু তথ্য দেখাবে</span></div></div>
-            <button onClick={toggleDemoMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDemoMode ? 'bg-[#1E88E5]' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDemoMode ? 'left-5' : 'left-0.5'}`}></div></button>
+            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমু ডাটা (Demo Mode)</span><span className="text-[11px] text-gray-500 block">চালু করলে সব জায়গায় ডেমু তথ্য দেখাবে</span></div></div>
+            <button onClick={toggleDemoMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDemoMode ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDemoMode ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
         </div>
 
         {/* সিস্টেম টুলস */}
         <SectionTitle title="সিস্টেম টুলস" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={Settings} color="text-indigo-600" bg="bg-indigo-50" label="মোড কাস্টমাইজেশন" onClick={() => { setTempConfig(modeConfig); setIsCustomizeModalOpen(true); }} />
           <MenuItem icon={Printer} color="text-purple-600" bg="bg-purple-50" label="প্রিন্টার সেটিংস" onClick={() => onNavigate('printer')} />
-          <MenuItem icon={ShieldCheck} color="text-green-600" bg="bg-green-50" label="ইউজার ও অ্যাক্সেস ম্যানেজমেন্ট" onClick={() => onNavigate('app_access')} />
+          {showAppAccess && <MenuItem icon={ShieldCheck} color="text-green-600" bg="bg-green-50" label="ইউজার ও অ্যাক্সেস ম্যানেজমেন্ট" onClick={() => onNavigate('app_access')} />}
           <MenuItem icon={Trash2} color="text-red-600" bg="bg-red-50" label="রিসাইকেল বিন" onClick={() => onNavigate('recycle_bin')} />
           <MenuItem icon={Calculator} color="text-cyan-600" bg="bg-cyan-50" label="ক্যালকুলেটর" onClick={() => onNavigate('calculator')} />
         </div>
@@ -343,12 +394,12 @@ export default function MenuPage({
         {/* সাহায্য ও তথ্য */}
         <SectionTitle title="সাহায্য ও তথ্য" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={HelpCircle} color="text-[#1E88E5]" bg="bg-blue-50" label="সাহায্য ও সাপোর্ট" onClick={() => onNavigate('help')} />
-          <MenuItem icon={Share2} color="text-amber-600" bg="bg-amber-50" label="এই অ্যাপটি শেয়ার করুন" onClick={() => showToast('শেয়ার লিংক কপি হয়েছে')} />
-          <MenuItem icon={Star} color="text-amber-500" bg="bg-amber-50" label="এই অ্যাপ রেট করুন" onClick={() => showToast('প্লে স্টোর লিংক')} />
+          <MenuItem icon={HelpCircle} color="text-da-depotBlue" bg="bg-blue-50" label={t('help_support')} onClick={() => onNavigate('help')} />
+          <MenuItem icon={Share2} color="text-amber-600" bg="bg-amber-50" label={t('share_app')} onClick={handleShareApp} />
+          <MenuItem icon={Star} color="text-amber-500" bg="bg-amber-50" label={t('rate_app')} value={rating ? `${toBangla(rating)}★` : undefined} onClick={() => setIsRateModalOpen(true)} />
         </div>
 
-        <div className="text-center text-[10px] font-bold text-gray-400 mt-1 shrink-0">App Version: {toBangla('4.1.6')}</div>
+        <div className="text-center text-[11px] font-bold text-gray-400 mt-1 shrink-0">আকন্দ হিসাবপাতি · ভার্সন {toBangla('4.1.6')}</div>
         <button onClick={() => setIsLogoutModalOpen(true)} className="w-full bg-red-500 text-white font-bold py-3 rounded-2xl shadow-md flex items-center justify-center gap-2 active:scale-95 transition mb-2 shrink-0"><LogOut size={18} /> লগ আউট করুন</button>
 
       </main>
@@ -374,27 +425,27 @@ export default function MenuPage({
       {isEditProfileModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-[#0B5C47] p-3 flex justify-between items-center text-white">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
               <h2 className="font-bold text-sm flex items-center gap-2"><User size={16}/> প্রোফাইল এডিট</h2>
               <button onClick={() => setIsEditProfileModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
             <div className="p-4 flex flex-col gap-3 max-h-[70vh] overflow-y-auto">
               <div className="flex flex-col items-center mb-2">
-                <div onClick={() => fileInputRef.current?.click()} className="relative w-24 h-24 bg-gray-100 rounded-full border-2 border-dashed border-[#1E88E5] flex items-center justify-center overflow-hidden group cursor-pointer hover:bg-gray-200 transition">
-                  {isSaving ? <Loader2 size={30} className="text-[#1E88E5] animate-spin" /> : profileForm.avatar_url ? <img src={profileForm.avatar_url} alt="Avatar" className="w-full h-full object-cover" /> : <User size={40} className="text-gray-400 group-hover:scale-110 transition" />}
+                <div onClick={() => fileInputRef.current?.click()} className="relative w-24 h-24 bg-gray-100 rounded-full border-2 border-dashed border-da-depotBlue flex items-center justify-center overflow-hidden group cursor-pointer hover:bg-gray-200 transition">
+                  {isSaving ? <Loader2 size={30} className="text-da-depotBlue animate-spin" /> : profileForm.avatar_url ? <img src={profileForm.avatar_url} alt="Avatar" className="w-full h-full object-cover" /> : <User size={40} className="text-gray-400 group-hover:scale-110 transition" />}
                   {!isSaving && <div className="absolute bottom-0 inset-x-0 bg-black/60 py-1 flex justify-center text-white"><Camera size={14} /></div>}
                 </div>
                 <input type="file" ref={fileInputRef} onChange={handleProfileImageUpload} accept="image/*" className="hidden" />
-                <p className="text-[10px] text-gray-500 font-bold mt-2">ছবি পরিবর্তন করতে ক্লিক করুন</p>
+                <p className="text-[11px] text-gray-500 font-bold mt-2">ছবি পরিবর্তন করতে ক্লিক করুন</p>
               </div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">নাম <span className="text-red-500">*</span></label><input type="text" value={profileForm.name} onChange={e => setProfileForm({...profileForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">নাম <span className="text-red-500">*</span></label><input type="text" value={profileForm.name} onChange={e => setProfileForm({...profileForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-xs font-bold text-gray-600 mb-1 flex items-center gap-1"><Mail size={12}/> ইমেইল</label><input type="email" value={profileForm.email} disabled className="w-full border border-gray-200 bg-gray-50 text-gray-500 rounded-lg p-2.5 text-sm outline-none cursor-not-allowed" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মোবাইল নম্বর</label><input type="text" value={profileForm.phone} onChange={e => setProfileForm({...profileForm, phone: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={profileForm.address} onChange={e => setProfileForm({...profileForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মোবাইল নম্বর</label><input type="text" value={profileForm.phone} onChange={e => setProfileForm({...profileForm, phone: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={profileForm.address} onChange={e => setProfileForm({...profileForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsEditProfileModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
-              <button onClick={handleEditProfile} disabled={isSaving} className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'সেভ করুন'}</button>
+              <button onClick={handleEditProfile} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'সেভ করুন'}</button>
             </div>
           </div>
         </div>
@@ -403,34 +454,36 @@ export default function MenuPage({
       {/* ================= মডাল: আমার দোকান/ডিপো লিস্ট ================= */}
       {isShopModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-[#EFF6F3] w-full h-[85dvh] sm:h-[80vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
-            <div className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] p-3 flex justify-between items-center text-white shrink-0">
+          <div className="bg-da-depotBg w-full h-[85dvh] sm:h-[80vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white shrink-0">
               <h2 className="font-bold text-base flex items-center gap-2"><Store size={18}/> আমার সব দোকান/ডিপো</h2>
               <button onClick={() => setIsShopModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
               {businesses.map((biz) => (
-                <div key={biz.id} className={`bg-white border rounded-xl p-3 shadow-sm flex items-center justify-between transition ${activeBusiness?.id === biz.id ? 'border-2 border-[#1E88E5]' : 'border-gray-200'}`}>
+                <div key={biz.id} className={`bg-white border rounded-xl p-3 shadow-sm flex items-center justify-between transition ${activeBusiness?.id === biz.id ? 'border-2 border-da-depotBlue' : 'border-gray-200'}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 bg-gray-100 rounded-xl flex items-center justify-center shrink-0 overflow-hidden border">
                       {biz.logo_url ? <img src={biz.logo_url} className="w-full h-full object-cover" /> : <Store size={20} className="text-gray-400" />}
                     </div>
                     <div className="min-w-0">
-                      <h3 className="font-bold text-sm text-gray-800 truncate">{biz.name}</h3>
-                      <p className="text-[10px] text-gray-500 mt-0.5 font-bold">{biz.type === 'shop' ? 'রিটেইল দোকান' : biz.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'সাধারণ'}</p>
-                      {activeBusiness?.id === biz.id && <span className="text-[9px] text-green-600 font-bold bg-green-50 px-1.5 py-0.5 rounded mt-1 inline-block">✓ অ্যাক্টিভ</span>}
+                      <h3 className="font-bold text-sm text-gray-800 truncate">{cleanBusinessName(biz.name)}</h3>
+                      <p className="text-[11px] text-gray-500 mt-0.5 font-bold">{biz.type === 'shop' ? 'রিটেইল দোকান' : biz.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'সাধারণ'}</p>
+                      {activeBusiness?.id === biz.id && <span className="text-[11px] text-green-600 font-bold bg-green-50 px-1.5 py-0.5 rounded mt-1 inline-block">✓ অ্যাক্টিভ</span>}
                     </div>
                   </div>
                   
                   <div className="flex flex-col gap-1.5 shrink-0 items-end">
                     {activeBusiness?.id !== biz.id && (
-                      <button onClick={() => { switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[10px] bg-blue-50 text-[#1E88E5] px-3 py-1 rounded-lg font-bold border border-[#1E88E5]/30 active:scale-95 transition">সুইচ করুন</button>
+                      <button onClick={() => { switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-blue-50 text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
                     )}
+                    {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
                       <button onClick={() => { setEditShopForm({ id: biz.id, name: biz.name, ownerName: biz.owner_name || '', address: biz.address || '', type: biz.type, logo_url: biz.logo_url || '' }); setIsEditShopModalOpen(true); }} className="p-1.5 border border-gray-200 text-gray-600 bg-gray-50 rounded-lg shadow-sm active:scale-90"><Edit2 size={14}/></button>
                       <button onClick={() => confirmDeleteShop(biz.id, biz.name)} disabled={isSaving} className="p-1.5 border border-red-200 text-red-500 bg-red-50 rounded-lg shadow-sm active:scale-90">{isSaving ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>}</button>
                     </div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -439,7 +492,9 @@ export default function MenuPage({
                 <div className="text-center text-gray-400 text-sm mt-10">আপনার কোনো দোকান নেই। নতুন দোকান যুক্ত করুন।</div>
               )}
               
-              <button onClick={() => { setNewShopForm({ name: '', ownerName: userName, address: '', type: 'shop', logo_url: '' }); setIsAddShopModalOpen(true); }} className="w-full bg-[#1E88E5] text-white py-3 rounded-xl font-bold shadow-md flex items-center justify-center gap-1 mt-4 active:scale-95 transition"><Plus size={18}/> নতুন দোকান/ডিপো যোগ করুন</button>
+              {(isDemoMode || ownedBusinessIds.length > 0) && (
+              <button onClick={() => { setNewShopForm({ name: '', ownerName: userName, address: '', type: 'shop', logo_url: '' }); setIsAddShopModalOpen(true); }} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md flex items-center justify-center gap-1 mt-4 active:scale-95 transition"><Plus size={18}/> নতুন দোকান/ডিপো যোগ করুন</button>
+              )}
             </div>
           </div>
         </div>
@@ -449,7 +504,7 @@ export default function MenuPage({
       {isEditShopModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-[#0B5C47] p-3 flex justify-between items-center text-white">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
               <h2 className="font-bold text-sm flex items-center gap-2"><Edit2 size={16}/> দোকান এডিট করুন</h2>
               <button onClick={() => setIsEditShopModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
@@ -460,16 +515,16 @@ export default function MenuPage({
                   {!isSaving && <div className="absolute bottom-0 inset-x-0 bg-black/50 py-1 flex justify-center text-white"><Camera size={12} /></div>}
                 </div>
                 <input type="file" ref={shopLogoInputRef} onChange={(e) => handleShopLogoUpload(e, true)} accept="image/*" className="hidden" />
-                <p className="text-[10px] text-gray-500 font-bold mt-1">লোগো পরিবর্তন করুন</p>
+                <p className="text-[11px] text-gray-500 font-bold mt-1">লোগো পরিবর্তন করুন</p>
               </div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" value={editShopForm.name} onChange={e => setEditShopForm({...editShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={editShopForm.ownerName} onChange={e => setEditShopForm({...editShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={editShopForm.address} onChange={e => setEditShopForm({...editShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={editShopForm.type} onChange={e => setEditShopForm({...editShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" value={editShopForm.name} onChange={e => setEditShopForm({...editShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={editShopForm.ownerName} onChange={e => setEditShopForm({...editShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={editShopForm.address} onChange={e => setEditShopForm({...editShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={editShopForm.type} onChange={e => setEditShopForm({...editShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsEditShopModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
-              <button onClick={handleEditShop} disabled={isSaving} className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'সেভ করুন'}</button>
+              <button onClick={handleEditShop} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'সেভ করুন'}</button>
             </div>
           </div>
         </div>
@@ -479,7 +534,7 @@ export default function MenuPage({
       {isAddShopModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
-            <div className="bg-[#0B5C47] p-3 flex justify-between items-center text-white">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
               <h2 className="font-bold text-sm flex items-center gap-2"><Plus size={16}/> নতুন দোকান যোগ করুন</h2>
               <button onClick={() => setIsAddShopModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
@@ -490,16 +545,16 @@ export default function MenuPage({
                   {!isSaving && <div className="absolute bottom-0 inset-x-0 bg-black/50 py-1 flex justify-center text-white"><Camera size={12} /></div>}
                 </div>
                 <input type="file" ref={shopLogoInputRef} onChange={(e) => handleShopLogoUpload(e, false)} accept="image/*" className="hidden" />
-                <p className="text-[10px] text-gray-500 font-bold mt-1">লোগো যুক্ত করুন</p>
+                <p className="text-[11px] text-gray-500 font-bold mt-1">লোগো যুক্ত করুন</p>
               </div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" placeholder="যেমন: আমার দোকান" value={newShopForm.name} onChange={e => setNewShopForm({...newShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={newShopForm.ownerName} onChange={e => setNewShopForm({...newShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={newShopForm.address} onChange={e => setNewShopForm({...newShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={newShopForm.type} onChange={e => setNewShopForm({...newShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-[#0B5C47]"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" placeholder="যেমন: আমার দোকান" value={newShopForm.name} onChange={e => setNewShopForm({...newShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={newShopForm.ownerName} onChange={e => setNewShopForm({...newShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={newShopForm.address} onChange={e => setNewShopForm({...newShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={newShopForm.type} onChange={e => setNewShopForm({...newShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsAddShopModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
-              <button onClick={handleAddNewShop} disabled={isSaving} className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'তৈরি করুন'}</button>
+              <button onClick={handleAddNewShop} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'তৈরি করুন'}</button>
             </div>
           </div>
         </div>
@@ -508,8 +563,8 @@ export default function MenuPage({
       {/* ================= মডাল: মোড কাস্টমাইজেশন ================= */}
       {isCustomizeModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-[#EFF6F3] w-full h-[85dvh] sm:h-[80vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
-            <div className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] p-3 flex justify-between items-center text-white shrink-0">
+          <div className="bg-da-depotBg w-full h-[85dvh] sm:h-[80vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white shrink-0">
               <h2 className="font-bold text-base flex items-center gap-2"><Settings size={18}/> মোড কাস্টমাইজেশন</h2>
               <button onClick={() => setIsCustomizeModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
@@ -517,20 +572,66 @@ export default function MenuPage({
               {[{ key: 'khata', title: 'খাতা সমূহ' },{ key: 'business', title: 'আপনার ব্যবসার জন্য' },{ key: 'depot', title: 'ডিপো ও ডিস্ট্রিবিউশন' },{ key: 'others', title: 'অন্যান্য ফিচার' }].map(section => (
                 <div key={section.key} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
                   <h3 className="font-bold text-sm text-gray-800 mb-2 border-b pb-1">{section.title}</h3>
-                  <div className="grid grid-cols-3 gap-2">
-                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.shop || false} onChange={() => handleConfigToggle(section.key, 'shop')} className="w-4 h-4 mb-1 accent-[#1E88E5]" /><span className="text-[10px] font-bold text-gray-600">দোকান</span></label>
-                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.depot || false} onChange={() => handleConfigToggle(section.key, 'depot')} className="w-4 h-4 mb-1 accent-[#0B5C47]" /><span className="text-[10px] font-bold text-gray-600">ডিপো</span></label>
-                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.general || false} onChange={() => handleConfigToggle(section.key, 'general')} className="w-4 h-4 mb-1 accent-gray-600" /><span className="text-[10px] font-bold text-gray-600">সাধারণ</span></label>
+                  <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
+                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.shop || false} onChange={() => handleConfigToggle(section.key, 'shop')} className="w-4 h-4 mb-1 accent-da-depotBlue" /><span className="text-[11px] font-bold text-gray-600">দোকান</span></label>
+                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.depot || false} onChange={() => handleConfigToggle(section.key, 'depot')} className="w-4 h-4 mb-1 accent-da-depotBlue" /><span className="text-[11px] font-bold text-gray-600">ডিপো</span></label>
+                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.general || false} onChange={() => handleConfigToggle(section.key, 'general')} className="w-4 h-4 mb-1 accent-gray-600" /><span className="text-[11px] font-bold text-gray-600">সাধারণ</span></label>
                   </div>
                 </div>
               ))}
             </div>
             <div className="p-3 bg-white border-t border-gray-200 shrink-0 flex gap-2">
               <button onClick={() => setIsCustomizeModalOpen(false)} className="flex-1 bg-gray-200 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
-              <button onClick={saveCustomization} className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold shadow-md flex items-center justify-center gap-1"><Check size={18}/> সেভ করুন</button>
+              <button onClick={saveCustomization} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex items-center justify-center gap-1"><Check size={18}/> সেভ করুন</button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* ভাষা বাছাই — নেভিগেশন/মেনুর লেবেল বদলায়, পছন্দ স্থায়ী */}
+      {isLanguageModalOpen && (
+        <Modal title="ভাষা বাছুন / Choose Language" onClose={() => setIsLanguageModalOpen(false)}>
+          <div className="flex flex-col gap-2">
+            {([['bn', 'বাংলা'], ['en', 'English']] as const).map(([code, label]) => (
+              <button
+                key={code}
+                onClick={() => { setLanguage(code); setIsLanguageModalOpen(false); showToast(code === 'bn' ? 'ভাষা: বাংলা' : 'Language: English'); }}
+                className={`w-full flex items-center justify-between p-3.5 rounded-xl border-2 font-bold text-sm bg-white ${language === code ? 'border-da-depotBlue text-da-depotBlue' : 'border-da-cardBorder text-da-textDark'}`}
+              >
+                {label}
+                {language === code && <Check size={18} />}
+              </button>
+            ))}
+            <p className="text-[11px] text-da-textMuted">নেভিগেশন ও মেনুর লেবেল বদলাবে; হিসাবের লেখা বাংলাতেই থাকবে।</p>
+          </div>
+        </Modal>
+      )}
+
+      {/* রেট — ভুয়া স্টোর লিংক নয়: তারা দিয়ে মতামত, চাইলে WhatsApp-এ পাঠানো */}
+      {isRateModalOpen && (
+        <Modal title="এই অ্যাপ রেট করুন" onClose={() => setIsRateModalOpen(false)}>
+          <div className="flex flex-col items-center gap-3 text-center">
+            <p className="text-sm text-da-textMuted">আকন্দ হিসাবপাতি আপনার কেমন লাগছে?</p>
+            <div className="flex gap-1">
+              {[1, 2, 3, 4, 5].map(star => (
+                <button key={star} onClick={() => handleRate(star)} aria-label={`${star} তারা`} className="p-1 active:scale-90 transition">
+                  <Star size={34} className={star <= rating ? 'text-amber-500 fill-amber-500' : 'text-gray-300'} />
+                </button>
+              ))}
+            </div>
+            {rating > 0 && <p className="text-sm font-bold text-da-textDark">আপনার রেটিং: {toBangla(rating)} তারা — ধন্যবাদ!</p>}
+            <a
+              href={`https://wa.me/8801752005057?text=${encodeURIComponent(`আসসালামু আলাইকুম, আকন্দ হিসাবপাতি অ্যাপে আমার রেটিং ${rating || '-'} তারা। আমার মতামত: `)}`}
+              target="_blank" rel="noopener noreferrer"
+              className="w-full bg-[#25D366] text-white py-3 rounded-xl font-bold flex justify-center items-center gap-2 active:scale-95 transition"
+            >
+              হোয়াটসঅ্যাপে মতামত পাঠান
+            </a>
+            <button onClick={handleShareApp} className="w-full bg-da-depotNavy text-white py-3 rounded-xl font-bold active:scale-95 transition">
+              অ্যাপটি শেয়ার করুন
+            </button>
+          </div>
+        </Modal>
       )}
 
       {/* ================= মডাল: লগ আউট কনফার্মেশন ================= */}
@@ -556,7 +657,7 @@ export default function MenuPage({
 // 🌟 অ্যাক্টিভ কার্ড কম্পোনেন্ট
 function ActiveCard({ business, onManage }: { business: any, onManage: () => void }) {
   return (
-    <div className="w-full relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#1E88E5] to-[#0D47A1] p-3.5 shadow-lg text-white">
+    <div className="w-full relative overflow-hidden rounded-2xl bg-gradient-to-br from-da-depotBlue to-da-depotNavy p-3.5 shadow-lg text-white">
       <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl -mr-10 -mt-10"></div>
       <div className="absolute bottom-0 left-0 w-24 h-24 bg-black/10 rounded-full blur-xl -ml-10 -mb-10"></div>
       
@@ -566,16 +667,16 @@ function ActiveCard({ business, onManage }: { business: any, onManage: () => voi
             {business.logo_url ? <img src={business.logo_url} className="w-full h-full object-cover rounded-xl" /> : <Store size={24} className="text-white" />}
           </div>
           <div className="min-w-0">
-            <p className="text-[9px] font-bold text-blue-100 uppercase tracking-wider">
+            <p className="text-[11px] font-bold text-blue-100 uppercase tracking-wider">
               {business.type === 'shop' ? 'অ্যাক্টিভ দোকান' : business.type === 'depot' ? 'অ্যাক্টিভ ডিপো' : 'অ্যাক্টিভ ব্যবসা'}
             </p>
-            <h2 className="text-base font-black truncate">{business.name}</h2>
-            <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded-md font-bold inline-block mt-0.5">
+            <h2 className="text-base font-black truncate">{cleanBusinessName(business.name)}</h2>
+            <span className="text-[11px] bg-white/20 px-2 py-0.5 rounded-md font-bold inline-block mt-0.5">
               {business.type === 'shop' ? 'রিটেইল দোকান' : business.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'সাধারণ'}
             </span>
           </div>
         </div>
-        <button onClick={onManage} className="bg-white text-[#1E88E5] px-3.5 py-1.5 rounded-xl text-xs font-bold shadow-sm active:scale-95 transition shrink-0">
+        <button onClick={onManage} className="bg-white text-da-depotBlue px-3.5 py-1.5 rounded-xl text-xs font-bold shadow-sm active:scale-95 transition shrink-0">
           ম্যানেজ
         </button>
       </div>

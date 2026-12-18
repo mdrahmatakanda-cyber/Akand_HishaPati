@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { 
-  ArrowLeft, HelpCircle, History, Phone, User, Users, 
+  History, Phone, User, Users, 
   Truck, Contact, Search, X, Check, MessageSquare, 
-  Mic, ShoppingBag, Info, CheckCircle2
+  Info
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, normalizeWaNumber } from '../lib/utils';
+import { useAppContext } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import { supabase } from '../lib/supabase';
+import { showAppToast } from '../components/PremiumToast';
+import { PageHeader } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -38,23 +43,54 @@ const templates = [
 ];
 
 export default function MarketingPage({ onBack }: Props) {
+  const { isDemoMode } = useAppContext();
+  const { activeBusiness } = useAuth();
   const [mobileNumber, setMobileNumber] = useState('');
   const [message, setMessage] = useState('');
   const [selectedContacts, setSelectedContacts] = useState<any[]>([]);
-  
+
+  // আসল মোডে Supabase থেকে কন্টাক্ট (ডেমু মোডে শুধু ডেমু ডাটা)
+  const [realContacts, setRealContacts] = useState<Record<'customer' | 'employee' | 'supplier' | 'phonebook', any[]>>({
+    customer: [], employee: [], supplier: [], phonebook: [],
+  });
+
+  useEffect(() => {
+    if (isDemoMode || !activeBusiness?.id) return;
+    const fetchRealContacts = async () => {
+      try {
+        const [customers, suppliers, employees] = await Promise.all([
+          supabase.from('customers').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
+          supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
+          supabase.from('employees').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
+        ]);
+        const mapContact = (c: any) => ({ id: c.id, name: c.name, phone: c.phone });
+        setRealContacts({
+          customer: (customers.data || []).map(mapContact),
+          supplier: (suppliers.data || []).map(mapContact),
+          employee: (employees.data || []).map(mapContact),
+          phonebook: [], // ফোনবুকের কোনো আসল সোর্স নেই
+        });
+      } catch (error) {
+        console.error('Marketing contacts fetch error:', error);
+      }
+    };
+    fetchRealContacts();
+  }, [isDemoMode, activeBusiness?.id]);
+
   // মডাল স্টেট
   const [isContactModalOpen, setIsContactModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const [contactType, setContactType] = useState<'customer' | 'employee' | 'supplier' | 'phonebook'>('customer');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // ব্যালেন্স স্টেট (ডেমু)
-  const [smsBalance, setSmsBalance] = useState(10);
-  const [voiceBalance, setVoiceBalance] = useState(3);
+  const showError = (message: string) => showAppToast(message, 'error'); // ধাপ ৫: global toast
+
+  // WhatsApp কিউ — একবারে একজন করে খোলা হয়
+  const [waQueue, setWaQueue] = useState<string[]>([]);
+  const [waOpened, setWaOpened] = useState(0);
 
   // ক্যারেক্টার কাউন্ট
   const charCount = message.length;
-  const smsCount = Math.ceil(charCount / 160) || 1;
 
   // কন্টাক্ট সিলেক্ট হ্যান্ডলার
   const openContactModal = (type: typeof contactType) => {
@@ -79,60 +115,56 @@ export default function MarketingPage({ onBack }: Props) {
     setIsContactModalOpen(false);
   };
 
-  const handleSendMessage = (type: 'sms' | 'voice') => {
-    if (!mobileNumber) return alert('মোবাইল নম্বর দিন অথবা কন্টাক্ট সিলেক্ট করুন');
-    if (!message && type === 'sms') return alert('মেসেজ লিখুন');
-    
-    if (type === 'sms' && smsBalance < smsCount) {
-      return alert('পর্যাপ্ত এসএমএস ব্যালেন্স নেই!');
-    }
-    if (type === 'voice' && voiceBalance <= 0) {
-      return alert('পর্যাপ্ত ভয়েস মিনিট নেই!');
-    }
 
-    if (type === 'sms') setSmsBalance(prev => prev - smsCount);
-    if (type === 'voice') setVoiceBalance(prev => prev - 1);
+  const openWaChat = (waNumber: string) => {
+    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(message)}`, '_blank');
+  };
 
-    alert(`${type === 'sms' ? 'এসএমএস' : 'ভয়েস মেসেজ'} সফলভাবে পাঠানো হয়েছে!`);
-    
-    // রিসেট
-    setMobileNumber('');
-    setMessage('');
-    setSelectedContacts([]);
+  // WhatsApp দিয়ে পাঠানো — অ্যাপ নিজে কিছু পাঠায় না, শুধু WhatsApp খুলে দেয়;
+  // মেসেজ পাঠাতে হয় ব্যবহারকারীকে, WhatsApp-এর ভেতরে
+  const handleSendWhatsApp = () => {
+    const rawNumbers = [
+      ...mobileNumber.split(',').map(s => s.trim()).filter(Boolean),
+      ...selectedContacts.map(c => c.phone),
+    ];
+    const numbers = Array.from(new Set(rawNumbers.map(normalizeWaNumber).filter((n): n is string => !!n)));
+    if (numbers.length === 0) return showError('মোবাইল নম্বর দিন অথবা কন্টাক্ট সিলেক্ট করুন');
+    if (!message.trim()) return showError('মেসেজ লিখুন');
+
+    setWaQueue(numbers);
+    setWaOpened(1);
+    openWaChat(numbers[0]);
+    // মেসেজ মোছা হয় না — সব নম্বর শেষ না হওয়া পর্যন্ত মেসেজটি থাকবে
+  };
+
+  const openNextWa = () => {
+    const next = waQueue[waOpened];
+    if (!next) return;
+    openWaChat(next);
+    setWaOpened(prev => prev + 1);
   };
 
   const insertTemplate = (text: string) => {
     setMessage(text);
   };
 
-  const filteredContacts = dummyContacts[contactType].filter(c => 
+  // ডেমু মোডে ডেমু কন্টাক্ট, আসল মোডে Supabase থেকে আসা কন্টাক্ট
+  const contactSource = isDemoMode ? dummyContacts : realContacts;
+  const filteredContacts = contactSource[contactType].filter(c => 
     c.name.includes(searchQuery) || c.phone.includes(searchQuery)
   );
 
   return (
-    <div className="h-[100dvh] bg-[#EFF6F3] text-[#0F2A3D] font-serif flex flex-col overflow-hidden w-full relative">
+    <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
       {/* হেডার */}
-      <header className="bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg">এসএমএস মার্কেটিং</h1>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setIsHistoryModalOpen(true)} className="flex items-center gap-1.5 px-3 py-1.5 border border-white/30 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 transition">
-              <History size={14} /> হিস্ট্রি
-            </button>
-            <button onClick={() => alert('সাহায্য')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
-          </div>
-        </div>
-      </header>
+      <PageHeader title="WhatsApp মার্কেটিং" onBack={onBack} onHelp={() => showAppToast('বার্তা তৈরি করে WhatsApp-এ পাঠানোর জন্য খুলবে — অ্যাপ নিজে পাঠায় না, পাঠানো বোতাম আপনাকেই চাপতে হবে।', 'success')} right={<button onClick={() => setIsHistoryModalOpen(true)} className="flex items-center gap-1.5 px-3 py-1.5 border border-white/30 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 transition"><History size={14} /> হিস্ট্রি</button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-8">
         
         {/* মোবাইল নম্বর ইনপুট */}
         <div className="relative">
-          <label className="absolute -top-2 left-3 bg-[#EFF6F3] px-1 text-[11px] font-bold text-gray-600">মোবাইল নম্বর</label>
+          <label className="absolute -top-2 left-3 bg-da-depotBg px-1 text-[11px] font-bold text-gray-600">মোবাইল নম্বর</label>
           <div className="flex items-center bg-white border-2 border-gray-800 rounded-lg px-3 py-2">
             <Phone size={18} className="text-gray-500 mr-2" />
             <input 
@@ -164,7 +196,7 @@ export default function MarketingPage({ onBack }: Props) {
               <button 
                 key={idx} 
                 onClick={() => insertTemplate(t)}
-                className="bg-white border border-gray-300 text-gray-600 px-3 py-1 rounded-full text-[10px] font-bold whitespace-nowrap shadow-sm active:scale-95 transition hover:border-[#0B5C47]"
+                className="bg-white border border-gray-300 text-gray-600 px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap shadow-sm active:scale-95 transition hover:border-da-depotBlue"
               >
                 {t.substring(0, 20)}...
               </button>
@@ -178,61 +210,65 @@ export default function MarketingPage({ onBack }: Props) {
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             placeholder="আপনার মেসেজ লিখুন..." 
-            className="w-full bg-white border border-gray-300 rounded-lg p-3 text-sm outline-none focus:border-[#0B5C47] min-h-[120px] shadow-sm pb-10"
+            className="w-full bg-white border border-gray-300 rounded-lg p-3 text-sm outline-none focus:border-da-depotBlue min-h-[120px] shadow-sm pb-10"
           ></textarea>
           
           <div className="absolute bottom-2 right-3 text-right">
-            <p className="text-[10px] text-gray-500 font-bold">- Dream Agro and fisheries</p>
-            <p className="text-[10px] text-gray-500">({toBangla('01774188741')})</p>
+            <p className="text-[11px] text-gray-500 font-bold">- আকন্দ হিসাবপাতি</p>
+            <p className="text-[11px] text-gray-500">({toBangla('01774188741')})</p>
           </div>
         </div>
 
         {/* ক্যারেক্টার কাউন্ট */}
-        <div className="flex justify-between items-center text-[10px] text-gray-500 font-bold px-1">
-          <span>({toBangla(charCount)} ক্যারেক্টার / {toBangla(smsCount)} এসএমএস)</span>
+        <div className="flex justify-between items-center text-[11px] text-gray-500 font-bold px-1">
+          <span>({toBangla(charCount)} ক্যারেক্টার)</span>
           {selectedContacts.length > 0 && (
-            <span className="text-[#1E88E5]">{toBangla(selectedContacts.length)} জন সিলেক্টেড</span>
+            <span className="text-da-depotBlue">{toBangla(selectedContacts.length)} জন সিলেক্টেড</span>
           )}
+        </div>
+
+        {/* WhatsApp নোটিস */}
+        <div className="bg-green-50 border border-green-200 rounded-xl p-2.5 text-xs font-bold text-green-800 flex items-start gap-2">
+          <Info size={16} className="shrink-0 mt-0.5" />
+          <span>মেসেজ WhatsApp দিয়ে পাঠানো হবে — নম্বর খুললে WhatsApp-এ মেসেজটি তৈরি থাকবে, পাঠাতে হবে আপনাকেই।</span>
         </div>
 
         {/* অ্যাকশন বাটন */}
         <div className="flex gap-2 mt-1">
           <button 
-            onClick={() => handleSendMessage('voice')}
-            className="flex-1 bg-white border border-[#1E88E5] text-[#1E88E5] py-2.5 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
+            onClick={handleSendWhatsApp}
+            className="flex-1 bg-[#25D366] text-white py-2.5 rounded-xl font-bold text-sm shadow-md flex items-center justify-center gap-2 active:scale-95 transition"
           >
-            <Mic size={18} /> ভয়েস মেসেজ
-          </button>
-          <button 
-            onClick={() => handleSendMessage('sms')}
-            className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold text-sm shadow-md flex items-center justify-center gap-2 active:scale-95 transition"
-          >
-            <MessageSquare size={18} /> মেসেজ পাঠান
+            <MessageSquare size={18} /> WhatsApp-এ পাঠান
           </button>
         </div>
 
-        {/* ব্যালেন্স কার্ড */}
-        <div className="grid grid-cols-2 gap-2 mt-4">
-          <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm text-center">
-            <p className="text-xs font-bold text-gray-600">মিনিট অবশিষ্ট: <span className="text-[#1E88E5]">{toBangla(voiceBalance)}</span></p>
-            <button onClick={() => alert('মিনিট কেনার পেজ')} className="mt-2 text-sm font-black text-[#0B5C47] w-full border-t border-gray-100 pt-2 flex items-center justify-center gap-1">
-              মিনিট কিনুন <ShoppingBag size={14}/>
-            </button>
+        {/* WhatsApp কিউ — একবারে একজন করে */}
+        {waQueue.length > 0 && (
+          <div className="bg-green-50 border border-green-200 rounded-xl p-3 shadow-sm">
+            <p className="text-xs font-bold text-green-800">
+              WhatsApp খোলা হয়েছে — {toBangla(waOpened)} / {toBangla(waQueue.length)} নম্বর
+            </p>
+            <p className="text-[11px] text-green-700 mt-1">WhatsApp-এ মেসেজটি পাঠিয়ে দিন, তারপর পরের নম্বর খুলুন। মেসেজ পাঠানো হয়েছে কি না, তা অ্যাপটি জানে না।</p>
+            <div className="flex gap-2 mt-2">
+              {waOpened < waQueue.length ? (
+                <button onClick={openNextWa} className="flex-1 bg-[#25D366] text-white py-2 rounded-xl font-bold text-sm active:scale-95 transition">
+                  পরের নম্বর খুলুন ({toBangla(waQueue.length - waOpened)} বাকি)
+                </button>
+              ) : (
+                <p className="flex-1 text-xs font-bold text-green-800 py-2 text-center">সব নম্বর খোলা হয়েছে।</p>
+              )}
+              <button onClick={() => { setWaQueue([]); setWaOpened(0); }} className="px-3 py-2 bg-white border border-gray-300 rounded-xl font-bold text-sm text-gray-700">শেষ করুন</button>
+            </div>
           </div>
-          <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm text-center">
-            <p className="text-xs font-bold text-gray-600">এসএমএস অবশিষ্ট: <span className="text-[#1E88E5]">{toBangla(smsBalance)}</span></p>
-            <button onClick={() => alert('এসএমএস কেনার পেজ')} className="mt-2 text-sm font-black text-[#0B5C47] w-full border-t border-gray-100 pt-2 flex items-center justify-center gap-1">
-              এসএমএস কিনুন <ShoppingBag size={14}/>
-            </button>
-          </div>
-        </div>
+        )}
 
       </main>
 
       {/* ================= মডাল: কন্টাক্ট সিলেক্ট ================= */}
       {isContactModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[85dvh] sm:h-[80vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[85dvh] sm:h-[80vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             
             <div className="p-4 border-b border-gray-100 flex justify-between items-center shrink-0">
               <h2 className="font-bold text-gray-700 text-base">কন্টাক্ট সিলেক্ট করুন</h2>
@@ -264,13 +300,13 @@ export default function MarketingPage({ onBack }: Props) {
                     <div 
                       key={contact.id} 
                       onClick={() => toggleContact(contact)}
-                      className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer border transition ${isSelected ? 'bg-[#EFF6FF] border-[#1E88E5]' : 'bg-white border-gray-200 hover:bg-gray-50'}`}
+                      className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer border transition ${isSelected ? 'bg-blue-50 border-da-depotBlue' : 'bg-white border-gray-200 hover:bg-gray-50'}`}
                     >
                       <div>
                         <p className="font-bold text-sm text-gray-800">{contact.name}</p>
                         <p className="text-xs text-gray-500">{toBangla(contact.phone)}</p>
                       </div>
-                      <div className={`w-5 h-5 rounded border flex items-center justify-center ${isSelected ? 'bg-[#1E88E5] border-[#1E88E5]' : 'border-gray-300'}`}>
+                      <div className={`w-5 h-5 rounded border flex items-center justify-center ${isSelected ? 'bg-da-depotBlue border-da-depotBlue' : 'border-gray-300'}`}>
                         {isSelected && <Check size={14} className="text-white" />}
                       </div>
                     </div>
@@ -281,16 +317,16 @@ export default function MarketingPage({ onBack }: Props) {
 
             {/* লিমিট ওয়ার্নিং (স্ক্রিনশট ১ এর মতো) */}
             {selectedContacts.length >= 10 && (
-              <div className="mx-3 mb-2 p-2 border-2 border-dashed border-[#1E88E5] rounded-lg bg-blue-50 text-center flex flex-col items-center justify-center gap-1">
+              <div className="mx-3 mb-2 p-2 border-2 border-dashed border-da-depotBlue rounded-lg bg-blue-50 text-center flex flex-col items-center justify-center gap-1">
                 <p className="text-xs font-bold text-red-500 flex items-center gap-1"><Info size={14}/> আপনি ১০ জনের লিমিট অতিক্রম করেছেন!</p>
-                <p className="text-[10px] text-[#1E88E5] font-bold">সাবস্ক্রিপশন আপগ্রেড করুন ➔</p>
+                <p className="text-[11px] text-da-depotBlue font-bold">সাবস্ক্রিপশন আপগ্রেড করুন ➔</p>
               </div>
             )}
 
             {/* বাটন */}
             <div className="p-3 border-t border-gray-100 flex gap-2 shrink-0">
               <button onClick={() => setIsContactModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm">বন্ধ করুন</button>
-              <button onClick={handleConfirmContacts} className="flex-1 bg-[#1E88E5] text-white py-2.5 rounded-xl font-bold shadow-md">
+              <button onClick={handleConfirmContacts} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md">
                 নিশ্চিত করুন ({toBangla(selectedContacts.length)})
               </button>
             </div>
@@ -301,28 +337,19 @@ export default function MarketingPage({ onBack }: Props) {
       {/* ================= মডাল: মেসেজ হিস্ট্রি ================= */}
       {isHistoryModalOpen && (
         <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[70dvh] sm:h-[60vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
-            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gradient-to-r from-[#0B5C47] to-[#062D5E] text-white shrink-0">
+          <div className="bg-white w-full h-[70dvh] sm:h-[60vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-da-depotNavy text-white shrink-0">
               <h2 className="font-bold text-base flex items-center gap-2"><History size={18}/> মেসেজ হিস্ট্রি</h2>
               <button onClick={() => setIsHistoryModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
             
             <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
-              {/* ডেমু হিস্ট্রি */}
-              {[1, 2, 3].map((item) => (
-                <div key={item} className="bg-white border border-gray-200 p-3 rounded-xl shadow-sm relative">
-                  <div className="flex justify-between items-start mb-1">
-                    <span className="text-xs font-bold text-[#1E88E5] flex items-center gap-1"><CheckCircle2 size={12}/> ডেলিভারড</span>
-                    <span className="text-[10px] text-gray-400">০৭ নভেম্বর, ১১:৩০ AM</span>
-                  </div>
-                  <p className="text-sm text-gray-700 font-medium">আসসালামু আলাইকুম, আপনার বাকি ৫০০ টাকা পরিশোধ করুন।</p>
-                  <p className="text-[10px] text-gray-500 mt-2">প্রাপক: ০১৭১১০০০০০১, ০১৭১১০০০০০২...</p>
-                </div>
-              ))}
+              <div className="text-center text-gray-400 mt-10 text-sm">এখনো কোনো বার্তার ইতিহাস নেই</div>
             </div>
           </div>
         </div>
       )}
+
 
     </div>
   );
@@ -331,11 +358,11 @@ export default function MarketingPage({ onBack }: Props) {
 // কন্টাক্ট ক্যাটাগরি বাটন কম্পোনেন্ট
 function ContactButton({ icon: Icon, label, onClick }: { icon: any, label: string, onClick: () => void }) {
   return (
-    <button onClick={onClick} className="bg-white border border-gray-300 rounded-xl p-2 flex flex-col items-center justify-center gap-1.5 shadow-sm active:scale-95 transition hover:border-[#0B5C47]">
+    <button onClick={onClick} className="bg-white border border-gray-300 rounded-xl p-2 flex flex-col items-center justify-center gap-1.5 shadow-sm active:scale-95 transition hover:border-da-depotBlue">
       <div className="w-10 h-10 bg-gray-50 rounded-full flex items-center justify-center">
         <Icon size={20} className="text-gray-600" />
       </div>
-      <span className="text-[10px] font-bold text-gray-700">{label}</span>
+      <span className="text-[11px] font-bold text-gray-700">{label}</span>
     </button>
   );
 }

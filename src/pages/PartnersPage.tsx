@@ -1,28 +1,335 @@
-import { useState, useEffect, useRef, useMemo } from 'react';
-import { 
-  ArrowLeft, HelpCircle, Plus, Search, UserPlus, 
-  X, TrendingUp, TrendingDown, Percent, FileText, 
-  Image as ImageIcon, Edit3, Loader2, Trash2, AlertTriangle, ExternalLink
+import { useState, useEffect, useRef, useMemo, type ReactNode, type RefObject } from 'react';
+import {
+  Plus, Search, UserPlus,
+  X, TrendingUp, TrendingDown, Percent, FileText,
+  Image as ImageIcon, Edit3, Loader2, Trash2, AlertTriangle, ExternalLink,
+  Mail, MapPin, Phone, Share2, Download, MessageCircle, Eye,
+  Building, CalendarDays, Wallet, CircleCheck, User, Users, BadgeCheck
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoPartners, demoPartnerTransactions, demoBusinessProfit } from '../lib/demoData';
-import PremiumToast from '../components/PremiumToast';
+import { showAppToast } from '../components/PremiumToast';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
+import { PageHeader } from '../components/ui';
 
 interface Props { onBack: () => void; }
-interface Transaction { id: string; amount: number; date: string; note: string; }
+
+interface Transaction {
+  id: string;
+  amount: number;
+  date: string;
+  note: string;
+  payment_method?: string | null;
+}
+
 interface Partner {
-  id: string; name: string; phone: string; phone_2?: string; address: string;
-  share_percentage: number; initial_capital: number;
-  image_url?: string; document_url?: string; transactions?: Transaction[];
+  id: string;
+  name: string;
+  phone: string;
+  phone_2?: string | null;
+  address: string;
+  // পুরনো DB কলাম: ফর্মে হাতে বসানো হয় না। সেভের সময় হিসাব করা
+  // মূলধন-অনুপাত এখানে লেখা হয়, কিন্তু UI সবসময় লাইভ হিসাব দেখায়।
+  share_percentage: number;
+  initial_capital: number;
+  position?: string | null;
+  email?: string | null;
+  nid?: string | null;
+  nominee_name?: string | null;
+  nominee_mobile?: string | null;
+  nominee_address?: string | null;
+  nominee_nid?: string | null;
+  nominee_photo_url?: string | null;
+  image_url?: string | null;
+  document_url?: string | null;
+  transactions?: Transaction[];
+}
+
+interface PartnerMetrics {
+  initialCapital: number;
+  investmentTotal: number;
+  capital: number;
+  totalCapital: number;
+  ratioPercent: number;
+  profitShare: number;
+  withdrawalTotal: number;
+  balance: number;
+}
+
+interface PartnerSnapshot {
+  partner: Partner;
+  partners: Partner[];
+}
+
+type TxType = 'investment' | 'withdrawal';
+type ExportKind = 'pdf' | 'png';
+
+// ধাপ ৫: মাধ্যমের তালিকা utils-এর একটাই সংজ্ঞা (নগদ ক্যাশ বনাম Nagad স্পষ্ট)।
+
+const NEW_PARTNER_COLUMNS = [
+  'position', 'email', 'nid',
+  'nominee_name', 'nominee_mobile', 'nominee_address', 'nominee_nid', 'nominee_photo_url',
+];
+
+const inputClass = 'w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white';
+const labelClass = 'text-[11px] font-bold text-da-textMuted mb-1 block';
+
+function paymentMethodLabel(value?: string | null): string {
+  if (!value) return 'মাধ্যম দেওয়া হয়নি';
+  return PAYMENT_METHODS.find(m => m.value === value)?.label || value;
+}
+
+function todayLocalDate(): string {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().split('T')[0];
+}
+
+function safeNumber(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function investmentOf(partner: Partner): number {
+  return (partner.transactions || [])
+    .filter(tx => safeNumber(tx.amount) > 0)
+    .reduce((sum, tx) => sum + safeNumber(tx.amount), 0);
+}
+
+function withdrawalOf(partner: Partner): number {
+  return (partner.transactions || [])
+    .filter(tx => safeNumber(tx.amount) < 0)
+    .reduce((sum, tx) => sum + Math.abs(safeNumber(tx.amount)), 0);
+}
+
+// লাভের ভিত্তি: মোট বিনিয়োগকৃত মূলধন = প্রারম্ভিক মূলধন + বিনিয়োগ লেনদেন।
+// উত্তোলন মূলধনের ভিত্তি থেকে বাদ যায় না; উত্তোলন শুধু ব্যালান্স থেকে বাদ যায়।
+function capitalOf(partner: Partner): number {
+  return safeNumber(partner.initial_capital) + investmentOf(partner);
+}
+
+function computeMetrics(partner: Partner, allPartners: Partner[], totalBusinessProfit: number): PartnerMetrics {
+  const initialCapital = safeNumber(partner.initial_capital);
+  const investmentTotal = investmentOf(partner);
+  const capital = initialCapital + investmentTotal;
+  let totalCapital = allPartners.reduce((sum, p) => sum + capitalOf(p), 0);
+  if (!allPartners.some(p => p.id === partner.id)) totalCapital += capital;
+
+  // ধাপ ২: একজনই পার্টনার থাকলে শেয়ার ১০০% (মূলধন ঘরে ০ থাকলেও ০% নয়)।
+  const solePartner = allPartners.length <= 1;
+  const ratioPercent = solePartner ? 100 : (totalCapital > 0 ? (capital / totalCapital) * 100 : 0);
+  const profitShare = solePartner ? totalBusinessProfit : (totalCapital > 0 ? totalBusinessProfit * (capital / totalCapital) : 0);
+  const withdrawalTotal = withdrawalOf(partner);
+  const balance = capital + profitShare - withdrawalTotal;
+
+  return {
+    initialCapital,
+    investmentTotal,
+    capital,
+    totalCapital,
+    ratioPercent,
+    profitShare,
+    withdrawalTotal,
+    balance,
+  };
+}
+
+function moneyText(value: number): string {
+  const rounded = Math.round(value);
+  return `${rounded < 0 ? '-' : ''}৳${formatMoney(Math.abs(rounded))}`;
+}
+
+function percentText(value: number): string {
+  return `${toBangla(value.toFixed(2))}%`;
+}
+
+function normalizeTx(raw: any): Transaction {
+  return {
+    id: String(raw.id),
+    amount: safeNumber(raw.amount),
+    date: raw.transaction_date || raw.date || '',
+    note: raw.note || '',
+    payment_method: raw.payment_method || null,
+  };
+}
+
+function sortTransactions(txs: Transaction[]): Transaction[] {
+  return [...txs].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+
+function isMissingColumnError(error: any, columns: string[]): boolean {
+  const message = String(error?.message || error || '').toLowerCase();
+  return columns.some(column => message.includes(column.toLowerCase()))
+    && (
+      message.includes('column')
+      || message.includes('schema cache')
+      || error?.code === 'PGRST204'
+      || error?.code === '42703'
+    );
+}
+
+function friendlyDbError(error: any, columns: string[]): string {
+  const original = String(error?.message || error || 'অজানা সমস্যা');
+  if (isMissingColumnError(error, columns)) {
+    return `ডাটাবেসে নতুন পার্টনার ঘরগুলো এখনো যোগ হয়নি। Supabase SQL Editor-এ supabase/migrations/update3-partner.sql ফাইলটি চালিয়ে আবার চেষ্টা করুন। (মূল এরর: ${original})`;
+  }
+  return original;
+}
+
+function safeFileName(name: string): string {
+  const cleaned = name.trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  return cleaned || 'partner';
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div>
+      <label className={labelClass}>{label}</label>
+      {children}
+    </div>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value?: string | null }) {
+  return (
+    <div className="flex justify-between gap-3 py-1 border-b border-slate-100 last:border-b-0">
+      <span className="text-[11px] font-bold text-slate-500 shrink-0">{label}</span>
+      <span className="text-[11px] font-bold text-slate-800 text-right break-words">{value || 'দেওয়া হয়নি'}</span>
+    </div>
+  );
+}
+
+interface PartnerDocumentProps {
+  partner: Partner;
+  metrics: PartnerMetrics;
+  totalBusinessProfit: number;
+  businessName: string;
+  documentDate: string;
+  docRef: RefObject<HTMLDivElement | null>;
+}
+
+function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, documentDate, docRef }: PartnerDocumentProps) {
+  const txs = sortTransactions(partner.transactions || []);
+  return (
+    <div ref={docRef} className="bg-white text-slate-900 w-full p-5" style={{ fontFamily: 'inherit' }}>
+      <div className="text-center border-b-2 border-emerald-700 pb-3 mb-4">
+        <p className="text-[11px] font-bold text-emerald-700 tracking-wide">অংশীদারিত্বের বিবরণী</p>
+        <h2 className="text-xl font-black mt-1">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</h2>
+        <p className="text-xs font-bold text-slate-600 mt-1">পার্টনার ডকুমেন্ট</p>
+        <p className="text-[11px] text-slate-500 mt-1">তারিখ: {formatDate(documentDate)}</p>
+      </div>
+
+      <div className="flex gap-4 mb-4">
+        <div className="w-24 shrink-0 text-center">
+          <div className="w-24 h-24 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400">
+            {partner.image_url
+              ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
+              : <User size={38} />}
+          </div>
+          <p className="text-[11px] font-bold text-slate-500 mt-1">পার্টনারের ছবি</p>
+        </div>
+        <div className="flex-1 min-w-0">
+          <h3 className="text-lg font-black leading-tight">{partner.name}</h3>
+          <p className="text-xs font-bold text-emerald-700 mt-0.5">{partner.position || 'পদ দেওয়া হয়নি'}</p>
+          <div className="mt-2">
+            <InfoRow label="মোবাইল" value={[partner.phone, partner.phone_2].filter(Boolean).join(' / ')} />
+            <InfoRow label="ইমেইল" value={partner.email} />
+            <InfoRow label="ঠিকানা" value={partner.address} />
+            <InfoRow label="এনআইডি" value={partner.nid} />
+          </div>
+        </div>
+      </div>
+
+      <div className="border border-slate-200 rounded-xl p-3 mb-4">
+        <h4 className="text-sm font-black text-slate-800 mb-2">নমিনির তথ্য</h4>
+        <div className="flex gap-4">
+          <div className="flex-1 min-w-0">
+            <InfoRow label="নমিনির নাম" value={partner.nominee_name} />
+            <InfoRow label="নমিনির মোবাইল" value={partner.nominee_mobile} />
+            <InfoRow label="নমিনির ঠিকানা" value={partner.nominee_address} />
+            <InfoRow label="নমিনির এনআইডি" value={partner.nominee_nid} />
+          </div>
+          <div className="w-20 shrink-0 text-center">
+            <div className="w-20 h-20 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400">
+              {partner.nominee_photo_url
+                ? <img src={partner.nominee_photo_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
+                : <User size={32} />}
+            </div>
+            <p className="text-[11px] font-bold text-slate-500 mt-1">নমিনির ছবি</p>
+          </div>
+        </div>
+      </div>
+
+      <div className="border border-emerald-200 bg-emerald-50 rounded-xl p-3 mb-4">
+        <h4 className="text-sm font-black text-slate-800 mb-2">মূলধন ও লাভের হিসাব</h4>
+        <InfoRow label="প্রারম্ভিক মূলধন" value={moneyText(metrics.initialCapital)} />
+        <InfoRow label="পরবর্তী বিনিয়োগ" value={moneyText(metrics.investmentTotal)} />
+        <InfoRow label="মোট বিনিয়োগকৃত মূলধন" value={moneyText(metrics.capital)} />
+        <InfoRow label="সবার মোট মূলধন" value={moneyText(metrics.totalCapital)} />
+        <InfoRow label="মূলধন-অনুপাত" value={percentText(metrics.ratioPercent)} />
+        <InfoRow label="মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)" value={moneyText(totalBusinessProfit)} />
+        <InfoRow label="লাভের ভাগ" value={moneyText(metrics.profitShare)} />
+        <InfoRow label="মোট উত্তোলন" value={moneyText(metrics.withdrawalTotal)} />
+        <InfoRow label="বর্তমান ব্যালান্স" value={moneyText(metrics.balance)} />
+        <div className="mt-2 text-[11px] leading-relaxed text-slate-700 bg-white border border-emerald-100 rounded-lg p-2">
+          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রয় − ক্রয় − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)</p>
+          <p>= {moneyText(totalBusinessProfit)} × ({moneyText(metrics.capital)} ÷ {moneyText(metrics.totalCapital)}) = <b>{moneyText(metrics.profitShare)}</b> ({percentText(metrics.ratioPercent)})</p>
+          <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
+        </div>
+      </div>
+
+      <div className="mb-5">
+        <h4 className="text-sm font-black text-slate-800 mb-2">লেনদেন তালিকা</h4>
+        {txs.length === 0 ? (
+          <p className="text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg p-3 text-center">কোনো বিনিয়োগ/উত্তোলন লেনদেন নেই</p>
+        ) : (
+          <table className="w-full text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-slate-100 text-slate-600">
+                <th className="border border-slate-200 p-1.5 text-left">তারিখ</th>
+                <th className="border border-slate-200 p-1.5 text-left">বিবরণ</th>
+                <th className="border border-slate-200 p-1.5 text-left">মাধ্যম</th>
+                <th className="border border-slate-200 p-1.5 text-right">পরিমাণ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {txs.map(tx => (
+                <tr key={tx.id}>
+                  <td className="border border-slate-200 p-1.5 whitespace-nowrap">{tx.date ? formatDate(tx.date) : 'তারিখ নেই'}</td>
+                  <td className="border border-slate-200 p-1.5">{tx.note || (tx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</td>
+                  <td className="border border-slate-200 p-1.5">{paymentMethodLabel(tx.payment_method)}</td>
+                  <td className={`border border-slate-200 p-1.5 text-right font-bold ${tx.amount > 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                    {tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-8 mt-10 text-center">
+        <div>
+          <div className="border-t border-slate-400 pt-1.5 text-[11px] font-bold text-slate-600">পার্টনারের স্বাক্ষর</div>
+          <p className="text-[11px] text-slate-500 mt-0.5">{partner.name}</p>
+        </div>
+        <div>
+          <div className="border-t border-slate-400 pt-1.5 text-[11px] font-bold text-slate-600">ব্যবসার পক্ষে স্বাক্ষর</div>
+          <p className="text-[11px] text-slate-500 mt-0.5">{businessName || ''}</p>
+        </div>
+      </div>
+      <p className="text-center text-[11px] text-slate-400 mt-6">এই ডকুমেন্টটি অ্যাপের হিসাব অনুযায়ী তৈরি — তারিখ: {formatDate(documentDate)}</p>
+    </div>
+  );
 }
 
 export default function PartnersPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, user } = useAuth();
+  const { activeBusiness, businesses, user } = useAuth();
 
   const [partners, setPartners] = useState<Partner[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -30,215 +337,441 @@ export default function PartnersPage({ onBack }: Props) {
   const [isSaving, setIsSaving] = useState(false);
   const [totalBusinessProfit, setTotalBusinessProfit] = useState(0);
   const [loadingDocKey, setLoadingDocKey] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState<string | null>(null);
 
-  // মডাল স্টেট
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  
-  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
-  const [txType, setTxType] = useState<'investment' | 'withdrawal'>('investment');
 
-  // ফর্ম স্টেট
-  const [partnerForm, setPartnerForm] = useState({ name: '', phone: '', phone_2: '', address: '', share: '', initialInvestment: '' });
-  const [txForm, setTxForm] = useState({ amount: '', note: '' });
+  const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
+  const [confirmation, setConfirmation] = useState<PartnerSnapshot | null>(null);
+  const [documentSnapshot, setDocumentSnapshot] = useState<PartnerSnapshot | null>(null);
+  const [pendingExport, setPendingExport] = useState<ExportKind | null>(null);
+  const [txType, setTxType] = useState<TxType>('investment');
+
+  const emptyPartnerForm = {
+    name: '', phone: '', phone_2: '', address: '', initialInvestment: '',
+    position: '', email: '', nid: '',
+    nominee_name: '', nominee_mobile: '', nominee_address: '', nominee_nid: '',
+  };
+  const [partnerForm, setPartnerForm] = useState(emptyPartnerForm);
+  const [txForm, setTxForm] = useState({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
   const [partnerImage, setPartnerImage] = useState<File | null>(null);
+  const [nomineeImage, setNomineeImage] = useState<File | null>(null);
   const [partnerDoc, setPartnerDoc] = useState<File | null>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const nomineeImageInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  const documentRef = useRef<HTMLDivElement | null>(null);
+  const duplicateWarnedRef = useRef<string>('');
 
-  // গ্লোবাল টোস্ট
-  const [toast, setToast] = useState<{ show: boolean, message: string, type: 'success' | 'error' }>({ show: false, message: '', type: 'success' });
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => setToast({ show: true, message, type });
+  const showToast = showAppToast; // ধাপ ৫: global toast একটাই
+
+  const businessName = activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '');
 
   const fetchData = async () => {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        const mappedPartners = demoPartners.map((p: any) => ({
+        const mappedPartners: Partner[] = demoPartners.map((p: any) => ({
           ...p,
-          phone_2: '',
-          transactions: demoPartnerTransactions.filter((t: any) => t.partner_id === p.id).map((t: any) => ({
-            id: t.id, amount: t.amount, date: t.transaction_date, note: t.note
-          }))
+          phone_2: p.phone_2 || '',
+          position: p.position || '',
+          email: p.email || '',
+          nid: p.nid || '',
+          nominee_name: p.nominee_name || '',
+          nominee_mobile: p.nominee_mobile || '',
+          nominee_address: p.nominee_address || '',
+          nominee_nid: p.nominee_nid || '',
+          nominee_photo_url: p.nominee_photo_url || '',
+          transactions: sortTransactions(
+            demoPartnerTransactions
+              .filter((t: any) => t.partner_id === p.id)
+              .map((t: any) => normalizeTx(t))
+          ),
         }));
         setPartners(mappedPartners);
         setTotalBusinessProfit(demoBusinessProfit);
       } else {
         if (!user || !activeBusiness?.id) return;
 
-        const { data: bizData } = await supabase.from('businesses').select('id').eq('owner_id', user.id);
-        const bizIds = bizData && bizData.length > 0 ? bizData.map(b => b.id) : [activeBusiness.id];
+        // ধাপ ২ (পার্টনার কমন): মালিকের সব ব্যবসার পার্টনার এক তালিকায় —
+        // দোকান/ডিপো দুই মোডেই একই। ব্যবসার তালিকা AuthContext থেকে
+        // (আগে এখানে আবার owner_id দিয়ে খোঁজা হতো আর এরর নীরবে
+        // উপেক্ষা করে শুধু সক্রিয় ব্যবসায় নেমে যেত — লাইভে দোকানে
+        // পার্টনার খালি দেখানোর সম্ভাব্য কারণ)। RLS policy সক্রিয়-
+        // ব্যবসা-ভিত্তিক হলে 2026-12-18-02 SQL চালাতে হবে।
+        let bizIds = businesses.map(b => b.id);
+        if (!bizIds.length) {
+          const { data: bizData, error: bizErr } = await supabase.from('businesses').select('id').eq('owner_id', user.id);
+          if (bizErr) throw bizErr;
+          bizIds = bizData && bizData.length > 0 ? bizData.map(b => b.id) : [activeBusiness.id];
+        }
 
-        const [partnerRes, txRes] = await Promise.all([
-          supabase.from('partners').select('*').in('business_id', bizIds).is('deleted_at', null),
-          supabase.from('partner_transactions').select('*').is('deleted_at', null)
-        ]);
-        
+        const partnerRes = await supabase.from('partners').select('*').in('business_id', bizIds).is('deleted_at', null);
         if (partnerRes.error) throw partnerRes.error;
+        const partnerIds = (partnerRes.data || []).map((p: any) => p.id);
+        const txRes = partnerIds.length
+          ? await supabase.from('partner_transactions').select('*').in('partner_id', partnerIds).is('deleted_at', null)
+          : { data: [] as any[], error: null };
+        if (txRes.error) throw txRes.error;
 
-        const merged = (partnerRes.data || []).map(p => ({
+        const merged: Partner[] = (partnerRes.data || []).map((p: any) => ({
           ...p,
-          transactions: txRes.data?.filter(t => t.partner_id === p.id) || []
+          transactions: sortTransactions((txRes.data || []).filter((t: any) => t.partner_id === p.id).map(normalizeTx)),
         }));
         setPartners(merged);
 
-        const [sales, purchases, expenses] = await Promise.all([
-          supabase.from('sales').select('total_amount').in('business_id', bizIds),
-          supabase.from('purchases').select('total_amount').in('business_id', bizIds),
-          supabase.from('expenses').select('amount').in('business_id', bizIds)
+        // মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) = সব ব্যবসা মিলিয়ে বিক্রয় − ক্রয় − খরচ;
+        // মোছা (soft-deleted) ডাটা বাদ। deleted_at কলাম না থাকলে
+        // ফিল্টার ছাড়া আবার চেষ্টা (নীরবে ০ ধরা নয়)।
+        const sumTable = async (table: string, col: string) => {
+          const withDeleted = await supabase.from(table).select(col).in('business_id', bizIds).is('deleted_at', null);
+          if (!withDeleted.error) return (withDeleted.data || []).reduce((a: number, c: any) => a + Number(c[col] || 0), 0);
+          const plain = await supabase.from(table).select(col).in('business_id', bizIds);
+          if (plain.error) throw plain.error;
+          return (plain.data || []).reduce((a: number, c: any) => a + Number(c[col] || 0), 0);
+        };
+        const [tSales, tPurch, tExp] = await Promise.all([
+          sumTable('sales', 'total_amount'),
+          sumTable('purchases', 'total_amount'),
+          sumTable('expenses', 'amount'),
         ]);
 
-        const tSales = sales.data?.reduce((a, c) => a + Number(c.total_amount), 0) || 0;
-        const tPurch = purchases.data?.reduce((a, c) => a + Number(c.total_amount), 0) || 0;
-        const tExp = expenses.data?.reduce((a, c) => a + Number(c.amount), 0) || 0;
         setTotalBusinessProfit(tSales - tPurch - tExp);
       }
     } catch (error: any) {
-      showToast('ডাটা লোডে সমস্যা: ' + error.message, 'error');
+      showToast('ডাটা লোডে সমস্যা: ' + (error?.message || error), 'error');
     } finally {
       setIsLoading(false);
     }
   };
 
-  useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id]);
+  useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id, businesses.length]);
 
-  const calculateBalance = (partner: Partner) => {
-    const inv = partner.transactions?.filter(t => t.amount > 0).reduce((a, c) => a + Number(c.amount), 0) || 0;
-    const wd = partner.transactions?.filter(t => t.amount < 0).reduce((a, c) => a + Math.abs(Number(c.amount)), 0) || 0;
-    const profitShare = (totalBusinessProfit * Number(partner.share_percentage)) / 100;
-    return Number(partner.initial_capital) + profitShare + inv - wd;
-  };
+  const totalCapitalAll = useMemo(
+    () => partners.reduce((sum, p) => sum + capitalOf(p), 0),
+    [partners]
+  );
+
+  const metricsOf = (partner: Partner, list: Partner[] = partners) =>
+    computeMetrics(partner, list, totalBusinessProfit);
+
+  // ফর্মে হিসাব করা অনুপাত: এডিটের সময় আগের বিনিয়োগ লেনদেনও মূলধনে থাকে।
+  const prospective = useMemo(() => {
+    const initial = toMoney(partnerForm.initialInvestment);
+    const editingPartner = isEditing && selectedPartner
+      ? partners.find(p => p.id === selectedPartner.id) || selectedPartner
+      : null;
+    const existingInvestment = editingPartner ? investmentOf(editingPartner) : 0;
+    const capital = initial + existingInvestment;
+    const otherCapital = partners
+      .filter(p => !editingPartner || p.id !== editingPartner.id)
+      .reduce((sum, p) => sum + capitalOf(p), 0);
+    const totalCapital = otherCapital + capital;
+    // একমাত্র পার্টনার হলে ১০০% (অন্য কারো মূলধন না থাকলে)।
+    const ratioPercent = otherCapital === 0 ? 100 : (totalCapital > 0 ? (capital / totalCapital) * 100 : 0);
+    return { initial, existingInvestment, capital, totalCapital, ratioPercent };
+  }, [partnerForm.initialInvestment, isEditing, selectedPartner, partners]);
 
   const handleViewDocument = async (fileKey: string) => {
     try {
       setLoadingDocKey(fileKey);
       let url = fileKey;
-      
-      if (!fileKey.startsWith('http')) {
+      if (!fileKey.startsWith('http') && !fileKey.startsWith('blob:')) {
         url = await getUpstashFileUrl(fileKey);
       }
-
-      // ✅ নতুন ট্যাবে ফাইল ওপেন করার জন্য (ডাউনলোড হবে না)
       const link = document.createElement('a');
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.click();
-      
     } catch (error: any) {
-      showToast('ফাইল দেখতে সমস্যা হয়েছে: ' + error.message, 'error');
+      showToast('ফাইল দেখতে সমস্যা হয়েছে: ' + (error?.message || error), 'error');
     } finally {
       setLoadingDocKey(null);
     }
   };
 
+  const openAddPartner = () => {
+    setIsEditing(false);
+    setSelectedPartner(null);
+    setPartnerForm(emptyPartnerForm);
+    setPartnerImage(null);
+    setNomineeImage(null);
+    setPartnerDoc(null);
+    setIsAddModalOpen(true);
+  };
+
   const openEditPartner = (partner: Partner) => {
+    setSelectedPartner(partner);
     setPartnerForm({
-      name: partner.name, phone: partner.phone || '', phone_2: (partner as any).phone_2 || '', address: partner.address || '',
-      share: partner.share_percentage?.toString() || '0', initialInvestment: partner.initial_capital?.toString() || '0'
+      name: partner.name || '',
+      phone: partner.phone || '',
+      phone_2: partner.phone_2 || '',
+      address: partner.address || '',
+      initialInvestment: partner.initial_capital?.toString() || '0',
+      position: partner.position || '',
+      email: partner.email || '',
+      nid: partner.nid || '',
+      nominee_name: partner.nominee_name || '',
+      nominee_mobile: partner.nominee_mobile || '',
+      nominee_address: partner.nominee_address || '',
+      nominee_nid: partner.nominee_nid || '',
     });
     setIsEditing(true);
     setPartnerImage(null);
+    setNomineeImage(null);
     setPartnerDoc(null);
     setIsAddModalOpen(true);
   };
 
   const handleSavePartner = async () => {
-    if (!partnerForm.name) return showToast('পার্টনারের নাম আবশ্যক', 'error');
+    if (!partnerForm.name.trim()) return showToast('পার্টনারের নাম আবশ্যক', 'error');
+    // ধাপ ২: ডুপ্লিকেট সতর্কতা — একই মোবাইল বা একই নামের পার্টনার
+    // আগে থাকলে প্রথমবার সতর্ক করে থামে (মূলধন দুই রেকর্ডে ভাগ হওয়া
+    // ঠেকাতে); সত্যিই আলাদা ব্যক্তি হলে আবার সেভ চাপলে যোগ হবে।
+    if (!isEditing) {
+      const phoneKey = partnerForm.phone.replace(/\D/g, '').slice(-11);
+      const nameKey = partnerForm.name.trim().toLowerCase().replace(/\s+/g, ' ');
+      const dup = partners.find(p =>
+        (phoneKey.length >= 10 && String(p.phone || '').replace(/\D/g, '').slice(-11) === phoneKey) ||
+        String(p.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === nameKey
+      );
+      const warnKey = `${nameKey}|${phoneKey}`;
+      if (dup && duplicateWarnedRef.current !== warnKey) {
+        duplicateWarnedRef.current = warnKey;
+        return showToast(`"${dup.name}" নামে/নম্বরে পার্টনার আগে থেকেই আছেন — একই ব্যক্তি হলে তাঁর রেকর্ডেই বিনিয়োগ যোগ করুন। আলাদা ব্যক্তি হলে আবার সেভ চাপুন।`, 'error');
+      }
+    }
+    if (partnerForm.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(partnerForm.email.trim())) {
+      return showToast('সঠিক ইমেইল ঠিকানা লিখুন', 'error');
+    }
+    // ধাপ ৫: ফর্ম যাচাই — নম্বর দিলে ব্যবহারযোগ্য হতে হবে (WhatsApp-এর জন্যও),
+    // প্রাথমিক বিনিয়োগ পূর্ণ টাকায়।
+    if (partnerForm.phone.trim() && !normalizeWaNumber(partnerForm.phone)) return showToast('সঠিক মোবাইল নম্বর দিন (যেমন 017xxxxxxxx)', 'error');
+    if (partnerForm.phone_2.trim() && !normalizeWaNumber(partnerForm.phone_2)) return showToast('দ্বিতীয় মোবাইল নম্বর সঠিক নয়', 'error');
+    if (partnerForm.nominee_mobile.trim() && !normalizeWaNumber(partnerForm.nominee_mobile)) return showToast('নমিনির মোবাইল নম্বর সঠিক নয়', 'error');
+    const invErr = moneyInputError(partnerForm.initialInvestment, 'প্রাথমিক বিনিয়োগ');
+    if (invErr) return showToast(invErr, 'error');
+
+    const wasEditing = isEditing && !!selectedPartner;
+    // সিদ্ধান্ত: share_percentage কলাম মুছা হয়নি; payload-এ হিসাব করা
+    // মূলধন-অনুপাত (২ দশমিক) পাঠানো হয়, যাতে পুরনো রিপোর্ট/কলাম অর্থবহ থাকে।
+    // তবে UI কখনো এই মান পড়ে না — সবসময় মূলধন থেকে লাইভ হিসাব করে।
+    const calculatedShare = Math.round(prospective.ratioPercent * 100) / 100;
+    const initialCapital = toMoney(partnerForm.initialInvestment);
+
     setIsSaving(true);
     try {
-      let uploadedImageUrl = selectedPartner?.image_url || '';
-      let uploadedDocKey = (selectedPartner as any)?.document_url || '';
+      let savedPartner: Partner;
+      let snapshotPartners: Partner[];
 
-      if (!isDemoMode && activeBusiness?.id) {
-        // ✅ ছবি হলে Supabase-এ WebP হয়ে যাবে
+      if (!isDemoMode) {
+        if (!activeBusiness?.id) throw new Error('সক্রিয় ব্যবসা পাওয়া যায়নি — আবার লগইন করে চেষ্টা করুন');
+
+        let uploadedImageUrl = selectedPartner?.image_url || '';
+        let uploadedNomineePhotoUrl = selectedPartner?.nominee_photo_url || '';
+        let uploadedDocKey = selectedPartner?.document_url || '';
+
         if (partnerImage) uploadedImageUrl = await uploadImageToSupabase(partnerImage, 'partners');
-        
-        // ✅ ডকুমেন্ট PDF হলে Upstash-এ যাবে
+        if (nomineeImage) uploadedNomineePhotoUrl = await uploadImageToSupabase(nomineeImage, 'partner_nominees');
         if (partnerDoc) {
           if (partnerDoc.type === 'application/pdf') {
             const { fileKey } = await uploadPdfToUpstash(partnerDoc);
             uploadedDocKey = fileKey;
           } else {
-            const imgUrl = await uploadImageToSupabase(partnerDoc, 'partner_docs');
-            uploadedImageUrl = imgUrl;
+            uploadedDocKey = await uploadImageToSupabase(partnerDoc, 'partner_docs');
           }
         }
 
         const partnerData: Record<string, any> = {
-          name: partnerForm.name, 
-          phone: partnerForm.phone, 
-          phone_2: partnerForm.phone_2,
-          address: partnerForm.address,
-          share_percentage: Number(partnerForm.share) || 0, 
-          initial_capital: Number(partnerForm.initialInvestment) || 0,
+          name: partnerForm.name.trim(),
+          phone: partnerForm.phone.trim(),
+          phone_2: partnerForm.phone_2.trim(),
+          address: partnerForm.address.trim(),
+          position: partnerForm.position.trim() || null,
+          email: partnerForm.email.trim() || null,
+          nid: partnerForm.nid.trim() || null,
+          nominee_name: partnerForm.nominee_name.trim() || null,
+          nominee_mobile: partnerForm.nominee_mobile.trim() || null,
+          nominee_address: partnerForm.nominee_address.trim() || null,
+          nominee_nid: partnerForm.nominee_nid.trim() || null,
+          nominee_photo_url: uploadedNomineePhotoUrl || null,
+          share_percentage: calculatedShare,
+          initial_capital: initialCapital,
           image_url: uploadedImageUrl,
           document_url: uploadedDocKey,
-          ...(activeBusiness?.id && !isEditing && { business_id: activeBusiness.id })
+          ...(!wasEditing && { business_id: activeBusiness.id }),
         };
 
-        if (isEditing && selectedPartner) {
-          await supabase.from('partners').update(partnerData).eq('id', selectedPartner.id);
-        } else {
-          await supabase.from('partners').insert([partnerData]);
-        }
-        fetchData();
+        const { error: saveErr } = wasEditing && selectedPartner
+          ? await supabase.from('partners').update(partnerData).eq('id', selectedPartner.id)
+          : await supabase.from('partners').insert([partnerData]);
+        if (saveErr) throw saveErr;
+
+        savedPartner = {
+          ...(wasEditing && selectedPartner ? selectedPartner : { transactions: [] as Transaction[] }),
+          id: wasEditing && selectedPartner ? selectedPartner.id : `new-${Date.now()}`,
+          name: partnerData.name,
+          phone: partnerData.phone,
+          phone_2: partnerData.phone_2,
+          address: partnerData.address,
+          position: partnerData.position,
+          email: partnerData.email,
+          nid: partnerData.nid,
+          nominee_name: partnerData.nominee_name,
+          nominee_mobile: partnerData.nominee_mobile,
+          nominee_address: partnerData.nominee_address,
+          nominee_nid: partnerData.nominee_nid,
+          nominee_photo_url: partnerData.nominee_photo_url,
+          share_percentage: calculatedShare,
+          initial_capital: initialCapital,
+          image_url: uploadedImageUrl,
+          document_url: uploadedDocKey,
+          transactions: wasEditing && selectedPartner ? selectedPartner.transactions || [] : [],
+        };
+        snapshotPartners = wasEditing
+          ? partners.map(p => p.id === savedPartner.id ? savedPartner : p)
+          : [savedPartner, ...partners];
+        void fetchData();
       } else {
-        if (isEditing && selectedPartner) {
-          setPartners(partners.map(p => p.id === selectedPartner.id ? { 
-            ...p, 
-            name: partnerForm.name, phone: partnerForm.phone, phone_2: partnerForm.phone_2, address: partnerForm.address,
-            share_percentage: Number(partnerForm.share) || 0, initial_capital: Number(partnerForm.initialInvestment) || 0,
-            image_url: partnerImage ? URL.createObjectURL(partnerImage) : p.image_url,
-            document_url: partnerDoc ? 'dummy-pdf-key' : p.document_url
-          } : p));
-        } else {
-          const newPartner: Partner = {
-            id: Date.now().toString(),
-            name: partnerForm.name,
-            phone: partnerForm.phone,
-            phone_2: partnerForm.phone_2,
-            address: partnerForm.address,
-            share_percentage: Number(partnerForm.share) || 0,
-            initial_capital: Number(partnerForm.initialInvestment) || 0,
-            image_url: partnerImage ? URL.createObjectURL(partnerImage) : '',
-            document_url: partnerDoc ? 'dummy-pdf-key' : '',
-            transactions: []
-          };
-          setPartners([newPartner, ...partners]);
-        }
+        // ডেমো: সব নতুন ঘর লোকাল স্টেটেই সেভ হয়, ডেমো ডাটা ভাঙে না।
+        const base: Partner = {
+          ...(wasEditing && selectedPartner ? selectedPartner : { transactions: [] as Transaction[] }),
+          id: wasEditing && selectedPartner ? selectedPartner.id : Date.now().toString(),
+          name: partnerForm.name.trim(),
+          phone: partnerForm.phone.trim(),
+          phone_2: partnerForm.phone_2.trim(),
+          address: partnerForm.address.trim(),
+          position: partnerForm.position.trim(),
+          email: partnerForm.email.trim(),
+          nid: partnerForm.nid.trim(),
+          nominee_name: partnerForm.nominee_name.trim(),
+          nominee_mobile: partnerForm.nominee_mobile.trim(),
+          nominee_address: partnerForm.nominee_address.trim(),
+          nominee_nid: partnerForm.nominee_nid.trim(),
+          nominee_photo_url: nomineeImage
+            ? URL.createObjectURL(nomineeImage)
+            : (wasEditing && selectedPartner ? selectedPartner.nominee_photo_url || '' : ''),
+          share_percentage: calculatedShare,
+          initial_capital: initialCapital,
+          image_url: partnerImage
+            ? URL.createObjectURL(partnerImage)
+            : (wasEditing && selectedPartner ? selectedPartner.image_url || '' : ''),
+          document_url: partnerDoc
+            ? (partnerDoc.type === 'application/pdf' ? 'dummy-pdf-key' : URL.createObjectURL(partnerDoc))
+            : (wasEditing && selectedPartner ? selectedPartner.document_url || '' : ''),
+          transactions: wasEditing && selectedPartner ? selectedPartner.transactions || [] : [],
+        };
+        savedPartner = base;
+        snapshotPartners = wasEditing
+          ? partners.map(p => p.id === base.id ? base : p)
+          : [base, ...partners];
+        setPartners(snapshotPartners);
+        if (wasEditing) setSelectedPartner(base);
       }
+
       setIsAddModalOpen(false);
-      showToast(isEditing ? 'আপডেট হয়েছে!' : 'যোগ হয়েছে!');
-    } catch (error: any) { showToast(error.message, 'error'); } finally { setIsSaving(false); }
+      if (!wasEditing) {
+        setConfirmation({ partner: savedPartner, partners: snapshotPartners });
+      }
+      showToast(wasEditing ? 'আপডেট হয়েছে!' : 'পার্টনার যোগ হয়েছে!');
+    } catch (error: any) {
+      showToast(friendlyDbError(error, NEW_PARTNER_COLUMNS), 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const openTxModal = (type: TxType) => {
+    setTxType(type);
+    setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+    setIsTxModalOpen(true);
   };
 
   const handleSaveTx = async () => {
-    if (!txForm.amount || Number(txForm.amount) <= 0 || !selectedPartner) return showToast('সঠিক পরিমাণ লিখুন', 'error');
+    if (isSaving) return; // M-30: দ্বিগুণ ক্লিকে ডুপ্লিকেট নয়
+    const amtErr = moneyInputError(txForm.amount, 'পরিমাণ');
+    if (amtErr) return showToast(amtErr, 'error');
+    const txAmount = toMoney(txForm.amount);
+    if (!selectedPartner) return;
+    if (!txForm.amount || txAmount <= 0) return showToast('সঠিক পরিমাণ লিখুন', 'error');
+    if (!txForm.date) return showToast('তারিখ দিন', 'error');
+    if (txForm.date > todayLocalDate()) return showToast('ভবিষ্যৎ তারিখে লেনদেন বসানো যাবে না', 'error');
+    if (!txForm.payment_method) return showToast('মাধ্যম বেছে নিন', 'error');
+
+    const currentMetrics = metricsOf(selectedPartner);
+    if (txType === 'withdrawal' && txAmount > currentMetrics.balance) {
+      return showToast(
+        `উত্তোলন ব্যালান্সের বেশি হতে পারবে না। বর্তমান ব্যালান্স ${moneyText(currentMetrics.balance)} — সর্বোচ্চ ${moneyText(Math.max(0, Math.floor(currentMetrics.balance)))} উত্তোলন করা যাবে।`,
+        'error'
+      );
+    }
+
     setIsSaving(true);
     try {
-      const finalAmount = txType === 'investment' ? Number(txForm.amount) : -Number(txForm.amount);
-      const noteText = txForm.note || (txType === 'investment' ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন');
+      const finalAmount = txType === 'investment' ? txAmount : -txAmount;
+      const noteText = txForm.note.trim() || (txType === 'investment' ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন');
 
       if (isDemoMode) {
-        const newTx = { id: Date.now().toString(), amount: finalAmount, date: new Date().toISOString().split('T')[0], note: noteText };
-        const updatedPartner = { ...selectedPartner, transactions: [newTx, ...(selectedPartner.transactions || [])] };
+        const newTx: Transaction = {
+          id: Date.now().toString(),
+          amount: finalAmount,
+          date: txForm.date,
+          note: noteText,
+          payment_method: txForm.payment_method,
+        };
+        const updatedPartner = {
+          ...selectedPartner,
+          transactions: sortTransactions([newTx, ...(selectedPartner.transactions || [])]),
+        };
         setPartners(partners.map(p => p.id === selectedPartner.id ? updatedPartner : p));
         setSelectedPartner(updatedPartner);
       } else {
-        await supabase.from('partner_transactions').insert([{
-          partner_id: selectedPartner.id, amount: finalAmount, note: noteText, transaction_date: new Date().toISOString().split('T')[0]
+        const { error: txErr } = await supabase.from('partner_transactions').insert([{
+          partner_id: selectedPartner.id,
+          amount: finalAmount,
+          note: noteText,
+          transaction_date: txForm.date,
+          payment_method: txForm.payment_method,
         }]);
-        const { data: newTxs } = await supabase.from('partner_transactions').select('*').eq('partner_id', selectedPartner.id).is('deleted_at', null);
-        setSelectedPartner({ ...selectedPartner, transactions: newTxs || [] });
-        fetchData();
+        if (txErr) throw txErr;
+
+        const { data: newTxs, error: reloadErr } = await supabase
+          .from('partner_transactions')
+          .select('*')
+          .eq('partner_id', selectedPartner.id)
+          .is('deleted_at', null);
+        if (reloadErr) {
+          // M-30: লেনদেন সেভ হয়ে গেছে — reload ব্যর্থ হলেও মোডাল বন্ধ,
+          // যাতে আবার সেভ চেপে ডুপ্লিকেট না হয়।
+          setIsTxModalOpen(false);
+          setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+          showToast('লেনদেন সেভ হয়েছে, তবে তালিকা রিফ্রেশ হয়নি — পেজ আবার খুলুন। আবার সেভ চাপবেন না।', 'error');
+          void fetchData();
+          return;
+        }
+
+        const updatedPartner = {
+          ...selectedPartner,
+          transactions: sortTransactions((newTxs || []).map(normalizeTx)),
+        };
+        setPartners(partners.map(p => p.id === selectedPartner.id ? updatedPartner : p));
+        setSelectedPartner(updatedPartner);
+        void fetchData();
       }
-      setIsTxModalOpen(false); setTxForm({ amount: '', note: '' }); showToast('লেনদেন সফল!');
-    } catch (error: any) { showToast(error.message, 'error'); } finally { setIsSaving(false); }
+      setIsTxModalOpen(false);
+      setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+      showToast('লেনদেন সফল!');
+    } catch (error: any) {
+      showToast(friendlyDbError(error, ['payment_method']), 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleDeletePartner = async () => {
@@ -249,37 +782,205 @@ export default function PartnersPage({ onBack }: Props) {
       if (isDemoMode) {
         setPartners(prev => prev.filter(p => p.id !== selectedPartner.id));
       } else {
-        await supabase.from('partner_transactions').update({ deleted_at: now }).eq('partner_id', selectedPartner.id);
-        await supabase.from('partners').update({ deleted_at: now }).eq('id', selectedPartner.id);
-        fetchData();
+        const { error: txDelErr } = await supabase.from('partner_transactions').update({ deleted_at: now }).eq('partner_id', selectedPartner.id);
+        if (txDelErr) throw txDelErr;
+        const { error: partnerDelErr } = await supabase.from('partners').update({ deleted_at: now }).eq('id', selectedPartner.id);
+        if (partnerDelErr) {
+          await supabase.from('partner_transactions').update({ deleted_at: null }).eq('partner_id', selectedPartner.id);
+          throw partnerDelErr;
+        }
+        void fetchData();
       }
       setSelectedPartner(null);
       setIsDeleteModalOpen(false);
       setIsDetailsModalOpen(false);
       showToast('পার্টনার এবং তার লেনদেনসমূহ রিসাইকেল বিনে সরানো হয়েছে!');
     } catch (error: any) {
-      showToast('ডিলিট করতে সমস্যা: ' + error.message, 'error');
+      showToast('ডিলিট করতে সমস্যা: ' + (error?.message || error), 'error');
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const filteredPartners = useMemo(() => partners.filter(p => p.name.includes(searchQuery) || (p.phone && p.phone.includes(searchQuery))), [partners, searchQuery]);
+  const openWhatsApp = (partner: Partner, list: Partner[] = partners) => {
+    const waNumber = normalizeWaNumber(partner.phone) || normalizeWaNumber(partner.phone_2);
+    if (!waNumber) return showToast('পার্টনারের সঠিক মোবাইল নম্বর নেই — WhatsApp খোলা যাচ্ছে না', 'error');
+    const m = metricsOf(partner, list);
+    const lines = [
+      `আসসালামু আলাইকুম ${partner.name},`,
+      businessName ? `${businessName} থেকে আপনার পার্টনার হিসাবের আপডেট:` : 'আপনার পার্টনার হিসাবের আপডেট:',
+      partner.position ? `পদ: ${partner.position}` : '',
+      `মোট বিনিয়োগকৃত মূলধন: ${moneyText(m.capital)}`,
+      `মূলধন-অনুপাত: ${percentText(m.ratioPercent)} (সবার মোট মূলধন ${moneyText(m.totalCapital)})`,
+      `মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়): ${moneyText(totalBusinessProfit)}`,
+      `আপনার লাভের ভাগ: ${moneyText(m.profitShare)}`,
+      `মোট উত্তোলন: ${moneyText(m.withdrawalTotal)}`,
+      `বর্তমান ব্যালান্স: ${moneyText(m.balance)}`,
+      'সূত্র: লাভের ভাগ = মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন); ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।',
+      `তারিখ: ${formatDate(todayLocalDate())}`,
+    ].filter(Boolean);
+    // অ্যাপ নিজে বার্তা পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলে দেয়।
+    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
+  };
+
+  const openDocument = (snapshot: PartnerSnapshot, exportKind?: ExportKind) => {
+    setDocumentSnapshot(snapshot);
+    setPendingExport(exportKind || null);
+  };
+
+  const downloadBlob = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const exportDocument = async (kind: ExportKind, mode: 'download' | 'share' = 'download') => {
+    if (!documentSnapshot || exportBusy) return;
+    const element = documentRef.current;
+    if (!element) return showToast('ডকুমেন্ট তৈরি হয়নি — আবার চেষ্টা করুন', 'error');
+
+    setExportBusy(`${kind}-${mode}`);
+    try {
+      try { await document.fonts?.ready; } catch { /* ফন্ট অপেক্ষা ব্যর্থ হলেও এগিয়ে যাওয়া যায় */ }
+      // ছবি লোড শেষ না হলে ক্যাপচারে ফাঁকা জায়গা আসতে পারে — সর্বোচ্চ ৩ সেকেন্ড অপেক্ষা।
+      const images = Array.from(element.querySelectorAll('img'));
+      await Promise.race([
+        Promise.all(images.map(img => img.complete
+          ? Promise.resolve()
+          : new Promise<void>(resolve => {
+              img.addEventListener('load', () => resolve(), { once: true });
+              img.addEventListener('error', () => resolve(), { once: true });
+            }))),
+        new Promise<void>(resolve => window.setTimeout(resolve, 3000)),
+      ]);
+      const { default: html2canvas } = await import('html2canvas');
+      const canvas = await html2canvas(element, {
+        scale: 2,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: '#ffffff',
+        logging: false,
+        width: element.scrollWidth,
+        windowWidth: element.scrollWidth,
+      });
+
+      const baseName = `partner-${safeFileName(documentSnapshot.partner.name)}-${todayLocalDate()}`;
+      let blob: Blob;
+      let filename: string;
+      let mimeType: string;
+
+      if (kind === 'png') {
+        blob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(b => b ? resolve(b) : reject(new Error('PNG তৈরি করা যায়নি')), 'image/png');
+        });
+        filename = `${baseName}.png`;
+        mimeType = 'image/png';
+      } else {
+        const { default: jsPDF } = await import('jspdf');
+        const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const pageHeight = pdf.internal.pageSize.getHeight();
+        // ধাপ ৫: পেজ-কাটা — পুরো ছবি অফসেট করে বসানোর বদলে ক্যানভাসকে
+        // পেজ অনুযায়ী টুকরো করে কাটা হয় (চারপাশে মার্জিনসহ), যাতে
+        // শেষে ফাঁকা পেজ না আসে ও প্রতি পেজের ছবি আলাদা/পরিষ্কার থাকে।
+        const margin = 10;
+        const contentWidth = pageWidth - margin * 2;
+        const contentHeight = pageHeight - margin * 2;
+        const sliceHeightPx = Math.floor((canvas.width * contentHeight) / contentWidth);
+        let offsetY = 0;
+        let firstPage = true;
+        while (offsetY < canvas.height) {
+          const sliceH = Math.min(sliceHeightPx, canvas.height - offsetY);
+          const slice = document.createElement('canvas');
+          slice.width = canvas.width;
+          slice.height = sliceH;
+          const ctx = slice.getContext('2d');
+          if (!ctx) throw new Error('PDF তৈরি করা যায়নি');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, slice.width, slice.height);
+          ctx.drawImage(canvas, 0, offsetY, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+          if (!firstPage) pdf.addPage();
+          firstPage = false;
+          pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', margin, margin, contentWidth, (sliceH * contentWidth) / canvas.width, undefined, 'MEDIUM');
+          offsetY += sliceH;
+        }
+        blob = pdf.output('blob');
+        filename = `${baseName}.pdf`;
+        mimeType = 'application/pdf';
+      }
+
+      if (mode === 'share') {
+        const file = new File([blob], filename, { type: mimeType });
+        const nav = navigator as Navigator & {
+          canShare?: (data: { files: File[] }) => boolean;
+          share?: (data: { files: File[]; title?: string; text?: string }) => Promise<void>;
+        };
+        if (nav.share && nav.canShare && nav.canShare({ files: [file] })) {
+          try {
+            await nav.share({
+              files: [file],
+              title: `পার্টনার ডকুমেন্ট — ${documentSnapshot.partner.name}`,
+              text: businessName ? `${businessName} — পার্টনার ডকুমেন্ট` : 'পার্টনার ডকুমেন্ট',
+            });
+            return;
+          } catch (shareError: any) {
+            if (shareError?.name === 'AbortError') return;
+            // শেয়ার ব্যর্থ হলে ডাউনলোড ফলব্যাক।
+          }
+        }
+        downloadBlob(blob, filename);
+        showToast('এই ডিভাইসে ফাইল শেয়ার সাপোর্ট নেই — ডকুমেন্ট ডাউনলোড হয়েছে');
+        return;
+      }
+
+      downloadBlob(blob, filename);
+      showToast(kind === 'pdf' ? 'PDF ডাউনলোড হয়েছে' : 'PNG ডাউনলোড হয়েছে');
+    } catch (error: any) {
+      if (error?.name !== 'AbortError') {
+        showToast('ডকুমেন্ট তৈরি করতে সমস্যা: ' + (error?.message || error), 'error');
+      }
+    } finally {
+      setExportBusy(null);
+    }
+  };
+
+  // কনফার্মেশন থেকে PDF/PNG চাপলে ডকুমেন্ট খুলে রেন্ডার হওয়ার পর অটো-এক্সপোর্ট।
+  useEffect(() => {
+    if (!documentSnapshot || !pendingExport) return;
+    const kind = pendingExport;
+    const timer = window.setTimeout(() => {
+      setPendingExport(null);
+      void exportDocument(kind, 'download');
+    }, 450);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentSnapshot, pendingExport]);
+
+  const filteredPartners = useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q) return partners;
+    return partners.filter(p =>
+      p.name.includes(q)
+      || (p.phone && p.phone.includes(q))
+      || (p.position && p.position.includes(q))
+      || (p.email && p.email.includes(q))
+      || (p.nominee_name && p.nominee_name.includes(q))
+    );
+  }, [partners, searchQuery]);
+
+  const selectedMetrics = selectedPartner ? metricsOf(selectedPartner) : null;
+  const confirmationMetrics = confirmation ? metricsOf(confirmation.partner, confirmation.partners) : null;
+  const documentMetrics = documentSnapshot ? metricsOf(documentSnapshot.partner, documentSnapshot.partners) : null;
 
   return (
     <div className="h-[100dvh] bg-da-bg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
-      
-      <PremiumToast show={toast.show} message={toast.message} type={toast.type} onClose={() => setToast({ ...toast, show: false })} />
 
-      <header className="bg-da-depotNavy text-white shadow-md shrink-0 z-40">
-        <div className="px-3 py-2.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg leading-tight">পার্টনার ম্যানেজমেন্ট</h1>
-          </div>
-          <button onClick={() => showToast('সাহায্য শীঘ্রই আসছে!', 'success')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
-        </div>
-      </header>
+      <PageHeader title="পার্টনার ম্যানেজমেন্ট" onBack={onBack} mode={(activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop'} onHelp={() => showToast('লাভ মূলধনের অনুপাতে হিসাব হয়: মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন)', 'success')} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
         <div className="flex gap-2 shrink-0">
@@ -287,41 +988,63 @@ export default function PartnersPage({ onBack }: Props) {
             <Search size={18} className="text-da-textMuted" />
             <input type="text" placeholder="পার্টনার খুঁজুন..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full outline-none text-sm bg-transparent" />
           </div>
-          <button onClick={() => { setIsEditing(false); setPartnerForm({ name: '', phone: '', phone_2: '', address: '', share: '', initialInvestment: '' }); setPartnerImage(null); setPartnerDoc(null); setIsAddModalOpen(true); }} className="bg-da-depotBlue text-white px-4 rounded-xl font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition shrink-0">
-            <Plus size={18}/> নতুন
+          <button onClick={openAddPartner} className="bg-da-depotBlue text-white px-4 rounded-xl font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition shrink-0">
+            <Plus size={18} /> নতুন
           </button>
         </div>
 
+        {!isLoading && partners.length > 0 && (
+          <div className="bg-white border border-da-cardBorder rounded-xl p-3 shadow-sm shrink-0">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 text-center">
+              <div className="bg-da-depotBg rounded-lg p-2 border border-da-cardBorder/60">
+                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Users size={12} /> সবার মোট মূলধন</p>
+                <p className="font-black text-da-depotBlue">{moneyText(totalCapitalAll)}</p>
+              </div>
+              <div className="bg-da-depotBg rounded-lg p-2 border border-da-cardBorder/60">
+                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Wallet size={12} /> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)</p>
+                <p className={`font-black ${totalBusinessProfit >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(totalBusinessProfit)}</p>
+              </div>
+            </div>
+            <p className="text-[11px] text-da-textMuted font-bold mt-2 leading-relaxed">
+              লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রয় − ক্রয় − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।
+            </p>
+          </div>
+        )}
+
         {isLoading ? (
-          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+          <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32} /></div>
         ) : filteredPartners.length === 0 ? (
           <div className="border-2 border-dashed border-da-cardBorder rounded-xl p-8 flex flex-col items-center justify-center text-center mt-4 bg-white/50">
             <UserPlus size={40} className="text-da-textMuted mb-3" />
             <h3 className="font-bold text-da-textDark text-base">কোনো পার্টনার যুক্ত করা হয়নি</h3>
-            <button onClick={() => setIsAddModalOpen(true)} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md">নতুন পার্টনার</button>
+            <button onClick={openAddPartner} className="mt-4 bg-da-depotBlue text-white px-5 py-2 rounded-lg font-bold text-sm shadow-md">নতুন পার্টনার</button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2 mt-1">
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
             {filteredPartners.map(partner => {
-              const balance = calculateBalance(partner);
+              const m = metricsOf(partner);
               return (
                 <div key={partner.id} onClick={() => { setSelectedPartner(partner); setIsDetailsModalOpen(true); }} className="relative bg-gradient-to-b from-white to-da-depotBg/30 border border-da-cardBorder rounded-2xl p-3 shadow-sm flex flex-col items-center text-center cursor-pointer active:scale-[0.97] transition-transform overflow-hidden">
                   <div className="w-[85px] h-[85px] bg-white rounded-full flex items-center justify-center text-da-depotBlue shrink-0 overflow-hidden border-[3px] border-da-depotBg shadow-sm mb-1.5 mt-0.5">
-                    {partner.image_url ? <img src={partner.image_url} alt="" className="w-full h-full object-cover"/> : <UserPlus size={40} />}
+                    {partner.image_url ? <img src={partner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={40} />}
                   </div>
                   <h3 className="font-bold text-[15px] text-da-textDark truncate w-full leading-tight">{partner.name}</h3>
-                  <p className="text-[10px] text-da-textMuted truncate w-full mt-0.5">{partner.address || 'ঠিকানা দেওয়া হয়নি'}</p>
-                  <span className="text-[10px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-0.5 rounded-full border border-da-depotBlue/20 mt-1.5 flex items-center gap-1">
-                    <Percent size={12}/> {toBangla(partner.share_percentage)}% শেয়ার
+                  <p className="text-[11px] font-bold text-da-depotBlue truncate w-full mt-0.5">{partner.position || partner.address || 'পদ দেওয়া হয়নি'}</p>
+                  <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-0.5 rounded-full border border-da-depotBlue/20 mt-1.5 flex items-center gap-1">
+                    <Percent size={12} /> {percentText(m.ratioPercent)} মূলধন-অনুপাত
                   </span>
                   <div className="w-full mt-1.5 pt-1.5 border-t border-da-cardBorder/60 flex flex-col gap-0.5 bg-white/60 rounded-lg px-1.5 py-1">
                     <div className="flex justify-between items-center w-full">
-                      <span className="text-[10px] text-da-textMuted font-bold">বিনিয়োগ:</span>
-                      <span className="text-[11px] font-bold text-da-textDark">৳{toBangla(partner.initial_capital)}</span>
+                      <span className="text-[11px] text-da-textMuted font-bold">মূলধন:</span>
+                      <span className="text-[11px] font-bold text-da-textDark">{moneyText(m.capital)}</span>
                     </div>
                     <div className="flex justify-between items-center w-full">
-                      <span className="text-[10px] text-da-textMuted font-bold">ব্যালেন্স:</span>
-                      <span className={`text-[13px] font-black ${balance >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>৳{toBangla(Math.abs(balance))}</span>
+                      <span className="text-[11px] text-da-textMuted font-bold">লাভের ভাগ:</span>
+                      <span className={`text-[11px] font-bold ${m.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(m.profitShare)}</span>
+                    </div>
+                    <div className="flex justify-between items-center w-full">
+                      <span className="text-[11px] text-da-textMuted font-bold">ব্যালান্স:</span>
+                      <span className={`text-[13px] font-black ${m.balance >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(m.balance)}</span>
                     </div>
                   </div>
                 </div>
@@ -331,71 +1054,120 @@ export default function PartnersPage({ onBack }: Props) {
         )}
       </main>
 
-      {/* মডাল: পার্টনার ডিটেইলস ও লেজার */}
-      {isDetailsModalOpen && selectedPartner && (
+      {/* মডাল: পার্টনার প্রোফাইল ও লেজার */}
+      {isDetailsModalOpen && selectedPartner && selectedMetrics && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-da-depotBg w-full h-[90dvh] sm:h-auto sm:max-h-[90vh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-da-depotBg w-full h-[92dvh] sm:h-auto sm:max-h-[92vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-4 text-white shrink-0 relative">
               <div className="absolute top-3 right-3 flex gap-2">
-                <button onClick={() => { setIsDetailsModalOpen(false); openEditPartner(selectedPartner); }} className="bg-white/20 px-2 py-1 rounded-md text-[10px] font-bold flex items-center gap-1"><Edit3 size={12}/> এডিট</button>
-                <button onClick={() => setIsDeleteModalOpen(true)} className="bg-red-500/80 px-2 py-1 rounded-md text-[10px] font-bold flex items-center gap-1"><Trash2 size={12}/> ডিলিট</button>
-                <button onClick={() => setIsDetailsModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
+                <button onClick={() => { setIsDetailsModalOpen(false); openEditPartner(selectedPartner); }} className="bg-white/20 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1"><Edit3 size={12} /> এডিট</button>
+                <button onClick={() => setIsDeleteModalOpen(true)} className="bg-red-500/80 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1"><Trash2 size={12} /> ডিলিট</button>
+                <button onClick={() => setIsDetailsModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18} /></button>
               </div>
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center overflow-hidden">
-                  {selectedPartner.image_url ? <img src={selectedPartner.image_url} alt="" className="w-full h-full object-cover"/> : <UserPlus size={24} />}
+              <div className="flex items-center gap-3 pr-28">
+                <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center overflow-hidden shrink-0">
+                  {selectedPartner.image_url ? <img src={selectedPartner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={24} />}
                 </div>
-                <div>
-                  <h2 className="font-bold text-lg">{selectedPartner.name}</h2>
-                  <p className="text-xs text-cyan-200">
-                    {selectedPartner.phone} {(selectedPartner as any).phone_2 ? ` / ${(selectedPartner as any).phone_2}` : ''}
+                <div className="min-w-0">
+                  <h2 className="font-bold text-lg leading-tight truncate">{selectedPartner.name}</h2>
+                  <p className="text-xs font-bold text-cyan-200 truncate">{selectedPartner.position || 'পদ দেওয়া হয়নি'}</p>
+                  <p className="text-[11px] text-cyan-100 truncate">
+                    {selectedPartner.phone}{selectedPartner.phone_2 ? ` / ${selectedPartner.phone_2}` : ''}
                   </p>
                 </div>
               </div>
             </div>
-            <div className="p-3 bg-white border-b shrink-0">
-              <div className="bg-da-depotBg rounded-xl p-3 flex justify-between items-center border border-da-cardBorder">
-                <div>
-                  <p className="text-[10px] font-bold text-da-textMuted mb-0.5">বর্তমান মোট মূলধন</p>
-                  <p className={`font-black text-xl ${calculateBalance(selectedPartner) >= 0 ? 'text-da-depotBlue' : 'text-da-red'}`}>৳ {toBangla(Math.abs(calculateBalance(selectedPartner)))}</p>
+
+            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+              <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <p className="text-[11px] font-bold text-da-textMuted mb-0.5">বর্তমান ব্যালান্স</p>
+                    <p className={`font-black text-xl ${selectedMetrics.balance >= 0 ? 'text-da-depotBlue' : 'text-da-red'}`}>{moneyText(selectedMetrics.balance)}</p>
+                  </div>
+                  <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-1 rounded-full border border-da-depotBlue/20 flex items-center gap-1">
+                    <Percent size={12} /> {percentText(selectedMetrics.ratioPercent)}
+                  </span>
                 </div>
-                <div className="flex flex-col gap-1 text-[10px] font-bold text-right">
-                  <span className="text-da-textMuted">প্রারম্ভিক: ৳{toBangla(selectedPartner.initial_capital)}</span>
-                  <span className="text-green-600">লাভের শেয়ার: ৳{toBangla((totalBusinessProfit * selectedPartner.share_percentage) / 100)}</span>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1 mt-2 text-[11px] font-bold">
+                  <span className="text-da-textMuted">প্রারম্ভিক মূলধন</span><span className="text-right">{moneyText(selectedMetrics.initialCapital)}</span>
+                  <span className="text-da-textMuted">পরবর্তী বিনিয়োগ</span><span className="text-right">{moneyText(selectedMetrics.investmentTotal)}</span>
+                  <span className="text-da-textMuted">মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.capital)}</span>
+                  <span className="text-da-textMuted">সবার মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.totalCapital)}</span>
+                  <span className="text-da-textMuted">মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)</span><span className="text-right">{moneyText(totalBusinessProfit)}</span>
+                  <span className="text-da-textMuted">লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
+                  <span className="text-da-textMuted">মোট উত্তোলন</span><span className="text-right text-da-red">{moneyText(selectedMetrics.withdrawalTotal)}</span>
+                </div>
+                <div className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 mt-2 text-[11px] leading-relaxed text-da-textDark">
+                  <p><b>লাভের ভাগ</b> = {moneyText(totalBusinessProfit)} × ({moneyText(selectedMetrics.capital)} ÷ {moneyText(selectedMetrics.totalCapital)}) = <b>{moneyText(selectedMetrics.profitShare)}</b></p>
+                  <p><b>ব্যালান্স</b> = মূলধন {moneyText(selectedMetrics.capital)} + লাভের ভাগ {moneyText(selectedMetrics.profitShare)} − উত্তোলন {moneyText(selectedMetrics.withdrawalTotal)} = <b>{moneyText(selectedMetrics.balance)}</b></p>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-2">
+                  <button onClick={() => openDocument({ partner: selectedPartner, partners })} className="bg-da-depotNavy text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                    <FileText size={14} /> ডকুমেন্ট দেখুন
+                  </button>
+                  <button onClick={() => openWhatsApp(selectedPartner)} className="bg-green-600 text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                    <MessageCircle size={14} /> WhatsApp আপডেট
+                  </button>
                 </div>
               </div>
 
-              {/* ✅ ডকুমেন্ট দেখার বাটন */}
-              {(selectedPartner as any).document_url && (
-                <div className="bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder text-left flex items-start gap-1.5 mt-2">
-                  <FileText size={14} className="text-da-depotNavy shrink-0 mt-0.5" />
-                  <div className="flex flex-wrap gap-1.5 overflow-x-auto">
-                    <button onClick={() => handleViewDocument((selectedPartner as any).document_url)} disabled={loadingDocKey === (selectedPartner as any).document_url} className="text-[10px] font-bold text-da-depotBlue bg-white px-2 py-1 rounded border border-da-cardBorder whitespace-nowrap flex items-center gap-1 active:scale-95 transition">
-                      {loadingDocKey === (selectedPartner as any).document_url ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} ডকুমেন্ট দেখুন
-                    </button>
+              <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
+                <h3 className="font-bold text-xs text-da-textDark mb-1 flex items-center gap-1.5"><User size={14} /> পার্টনারের তথ্য</h3>
+                <div className="text-[11px] flex flex-col gap-1">
+                  <p className="flex items-center gap-1.5"><BadgeCheck size={13} className="text-da-textMuted" /> পদ: <b>{selectedPartner.position || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5 break-all"><Mail size={13} className="text-da-textMuted shrink-0" /> ইমেইল: <b>{selectedPartner.email || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><FileText size={13} className="text-da-textMuted" /> এনআইডি: <b>{selectedPartner.nid || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><MapPin size={13} className="text-da-textMuted shrink-0" /> ঠিকানা: <b>{selectedPartner.address || 'দেওয়া হয়নি'}</b></p>
+                </div>
+                {selectedPartner.document_url && (
+                  <button onClick={() => handleViewDocument(selectedPartner.document_url!)} disabled={loadingDocKey === selectedPartner.document_url} className="mt-2 text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-2 py-1.5 rounded border border-da-cardBorder flex items-center gap-1 active:scale-95 transition">
+                    {loadingDocKey === selectedPartner.document_url ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} আপলোড করা ডকুমেন্ট দেখুন
+                  </button>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
+                <h3 className="font-bold text-xs text-da-textDark mb-2 flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য</h3>
+                <div className="flex gap-3">
+                  <div className="w-16 h-16 rounded-xl border border-da-cardBorder bg-da-depotBg overflow-hidden flex items-center justify-center text-da-textMuted shrink-0">
+                    {selectedPartner.nominee_photo_url
+                      ? <img src={selectedPartner.nominee_photo_url} alt="" className="w-full h-full object-cover" />
+                      : <User size={28} />}
+                  </div>
+                  <div className="text-[11px] flex flex-col gap-1 min-w-0">
+                    <p>নাম: <b>{selectedPartner.nominee_name || 'দেওয়া হয়নি'}</b></p>
+                    <p className="flex items-center gap-1"><Phone size={12} className="text-da-textMuted" /> মোবাইল: <b>{selectedPartner.nominee_mobile || 'দেওয়া হয়নি'}</b></p>
+                    <p>ঠিকানা: <b>{selectedPartner.nominee_address || 'দেওয়া হয়নি'}</b></p>
+                    <p>এনআইডি: <b>{selectedPartner.nominee_nid || 'দেওয়া হয়নি'}</b></p>
                   </div>
                 </div>
-              )}
-            </div>
-            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
-              <h3 className="font-bold text-[11px] text-da-textDark mb-1">লেনদেনের ইতিহাস</h3>
+              </div>
+
+              <h3 className="font-bold text-[11px] text-da-textDark mt-1">লেনদেনের ইতিহাস</h3>
               {(!selectedPartner.transactions || selectedPartner.transactions.length === 0) ? (
-                <div className="text-center text-da-textMuted mt-6 text-xs flex flex-col items-center"><FileText size={32} className="mb-2 opacity-50"/> কোনো লেনদেন পাওয়া যায়নি</div>
+                <div className="text-center text-da-textMuted mt-4 text-xs flex flex-col items-center"><FileText size={32} className="mb-2 opacity-50" /> কোনো লেনদেন পাওয়া যায়নি</div>
               ) : (
-                selectedPartner.transactions.map(tx => (
-                  <div key={tx.id} className="bg-white border border-da-cardBorder p-2.5 rounded-lg shadow-sm flex justify-between items-center">
-                    <div className="flex items-center gap-2.5">
-                      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.amount > 0 ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>{tx.amount > 0 ? <TrendingUp size={16}/> : <TrendingDown size={16}/>}</div>
-                      <div><p className="font-bold text-[11px] text-da-textDark">{tx.note}</p><p className="text-[9px] text-da-textMuted mt-0.5">{tx.date}</p></div>
+                sortTransactions(selectedPartner.transactions).map(tx => (
+                  <div key={tx.id} className="bg-white border border-da-cardBorder p-2.5 rounded-lg shadow-sm flex justify-between items-center gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.amount > 0 ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>{tx.amount > 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}</div>
+                      <div className="min-w-0">
+                        <p className="font-bold text-[11px] text-da-textDark truncate">{tx.note || (tx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</p>
+                        <p className="text-[11px] text-da-textMuted mt-0.5 flex items-center gap-1">
+                          <CalendarDays size={10} /> {tx.date ? formatDate(tx.date) : 'তারিখ নেই'} • {paymentMethodLabel(tx.payment_method)}
+                        </p>
+                      </div>
                     </div>
-                    <div className={`font-black text-sm ${tx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{tx.amount > 0 ? '+' : '-'}{toBangla(Math.abs(tx.amount))} ৳</div>
+                    <div className={`font-black text-sm shrink-0 ${tx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}</div>
                   </div>
                 ))
               )}
             </div>
+
             <div className="p-3 bg-white border-t flex gap-2 shrink-0">
-              <button onClick={() => { setTxType('withdrawal'); setIsTxModalOpen(true); }} className="flex-1 bg-white border border-da-red text-da-red py-2.5 rounded-xl font-bold shadow-sm text-sm flex justify-center items-center gap-1"><TrendingDown size={16}/> টাকা উত্তোলন</button>
-              <button onClick={() => { setTxType('investment'); setIsTxModalOpen(true); }} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1"><TrendingUp size={16}/> নতুন বিনিয়োগ</button>
+              <button onClick={() => openTxModal('withdrawal')} className="flex-1 bg-white border border-da-red text-da-red py-2.5 rounded-xl font-bold shadow-sm text-sm flex justify-center items-center gap-1"><TrendingDown size={16} /> টাকা উত্তোলন</button>
+              <button onClick={() => openTxModal('investment')} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1"><TrendingUp size={16} /> নতুন বিনিয়োগ</button>
             </div>
           </div>
         </div>
@@ -412,69 +1184,243 @@ export default function PartnersPage({ onBack }: Props) {
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsDeleteModalOpen(false)} disabled={isDeleting} className="flex-1 bg-white border py-2 rounded-xl font-bold text-sm">বাতিল</button>
-              <button onClick={handleDeletePartner} disabled={isDeleting} className="flex-1 bg-red-500 text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center gap-1.5 text-sm">{isDeleting ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} ডিলিট</button>
+              <button onClick={handleDeletePartner} disabled={isDeleting} className="flex-1 bg-red-500 text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center gap-1.5 text-sm">{isDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />} ডিলিট</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* মডাল: নতুন পার্টনার */}
+      {/* মডাল: নতুন/এডিট পার্টনার */}
       {isAddModalOpen && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-auto max-h-[90dvh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-auto max-h-[92dvh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white shrink-0">
               <h2 className="font-bold text-sm">{isEditing ? 'পার্টনার এডিট করুন' : 'নতুন পার্টনার যুক্ত করুন'}</h2>
-              <button onClick={() => setIsAddModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
+              <button onClick={() => setIsAddModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">পার্টনারের নাম *</label><input type="text" value={partnerForm.name} onChange={e => setPartnerForm({...partnerForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">শতাংশ (%)</label><input type="number" inputMode="decimal" value={partnerForm.share} onChange={e => setPartnerForm({...partnerForm, share: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">প্রারম্ভিক মূলধন (৳)</label><input type="number" inputMode="decimal" value={partnerForm.initialInvestment} onChange={e => setPartnerForm({...partnerForm, initialInvestment: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <Field label="পার্টনারের নাম *">
+                <input type="text" value={partnerForm.name} onChange={e => setPartnerForm({ ...partnerForm, name: e.target.value })} className={inputClass} />
+              </Field>
+
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <Field label="পদ (হাতে লিখুন)">
+                  <input type="text" placeholder="যেমন: ব্যবস্থাপনা পরিচালক" value={partnerForm.position} onChange={e => setPartnerForm({ ...partnerForm, position: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="প্রারম্ভিক মূলধন (৳)">
+                  <input type="number" inputMode="decimal" value={partnerForm.initialInvestment} onChange={e => setPartnerForm({ ...partnerForm, initialInvestment: e.target.value })} className={inputClass} />
+                </Field>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মোবাইল নম্বর ১</label><input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.phone} onChange={e => setPartnerForm({...partnerForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মোবাইল নম্বর ২</label><input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.phone_2} onChange={e => setPartnerForm({...partnerForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+
+              <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3">
+                <p className="text-[11px] font-bold text-da-textMuted">মূলধন-অনুপাত (হিসাব করা — হাতে বসাতে হয় না)</p>
+                <p className="font-black text-lg text-da-depotBlue mt-0.5">{percentText(prospective.ratioPercent)}</p>
+                <p className="text-[11px] leading-relaxed text-da-textDark mt-1">
+                  নিজের মূলধন {moneyText(prospective.capital)}
+                  {prospective.existingInvestment > 0 ? ` (প্রারম্ভিক ${moneyText(prospective.initial)} + আগের বিনিয়োগ ${moneyText(prospective.existingInvestment)})` : ''}
+                  {' '}÷ সবার মোট মূলধন {moneyText(prospective.totalCapital)}।
+                  লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) × এই অনুপাত।
+                </p>
               </div>
-              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={partnerForm.address} onChange={e => setPartnerForm({...partnerForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-              
-              <div className="grid grid-cols-2 gap-2 mt-1">
+
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <Field label="মোবাইল নম্বর ১">
+                  <input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.phone} onChange={e => setPartnerForm({ ...partnerForm, phone: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="মোবাইল নম্বর ২">
+                  <input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.phone_2} onChange={e => setPartnerForm({ ...partnerForm, phone_2: e.target.value })} className={inputClass} />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <Field label="ইমেইল">
+                  <input type="email" inputMode="email" placeholder="name@example.com" value={partnerForm.email} onChange={e => setPartnerForm({ ...partnerForm, email: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="এনআইডি নম্বর">
+                  <input type="text" inputMode="numeric" value={partnerForm.nid} onChange={e => setPartnerForm({ ...partnerForm, nid: e.target.value })} className={inputClass} />
+                </Field>
+              </div>
+
+              <Field label="ঠিকানা">
+                <input type="text" value={partnerForm.address} onChange={e => setPartnerForm({ ...partnerForm, address: e.target.value })} className={inputClass} />
+              </Field>
+
+              <div className="border border-da-cardBorder rounded-xl p-3 flex flex-col gap-3 bg-da-depotBg/40">
+                <h3 className="font-bold text-xs text-da-textDark flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য</h3>
+                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                  <Field label="নমিনির নাম">
+                    <input type="text" value={partnerForm.nominee_name} onChange={e => setPartnerForm({ ...partnerForm, nominee_name: e.target.value })} className={inputClass} />
+                  </Field>
+                  <Field label="নমিনির মোবাইল">
+                    <input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.nominee_mobile} onChange={e => setPartnerForm({ ...partnerForm, nominee_mobile: e.target.value })} className={inputClass} />
+                  </Field>
+                </div>
+                <Field label="নমিনির ঠিকানা">
+                  <input type="text" value={partnerForm.nominee_address} onChange={e => setPartnerForm({ ...partnerForm, nominee_address: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="নমিনির এনআইডি">
+                  <input type="text" inputMode="numeric" value={partnerForm.nominee_nid} onChange={e => setPartnerForm({ ...partnerForm, nominee_nid: e.target.value })} className={inputClass} />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 mt-1">
                 <button onClick={() => imageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <ImageIcon size={18} className={partnerImage ? 'text-da-green' : ''} />
-                  <span className="text-[10px] font-bold mt-1 truncate w-full text-center">{partnerImage ? partnerImage.name : 'পার্টনারের ছবি'}</span>
+                  {partnerImage || (isEditing && selectedPartner?.image_url)
+                    ? <img src={partnerImage ? URL.createObjectURL(partnerImage) : selectedPartner!.image_url!} alt="" className="w-10 h-10 rounded-full object-cover" />
+                    : <ImageIcon size={18} />}
+                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{partnerImage ? partnerImage.name : 'পার্টনারের ছবি'}</span>
                 </button>
                 <input type="file" ref={imageInputRef} onChange={e => setPartnerImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                
+
+                <button onClick={() => nomineeImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
+                  {nomineeImage || (isEditing && selectedPartner?.nominee_photo_url)
+                    ? <img src={nomineeImage ? URL.createObjectURL(nomineeImage) : selectedPartner!.nominee_photo_url!} alt="" className="w-10 h-10 rounded-full object-cover" />
+                    : <ImageIcon size={18} />}
+                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{nomineeImage ? nomineeImage.name : 'নমিনির ছবি'}</span>
+                </button>
+                <input type="file" ref={nomineeImageInputRef} onChange={e => setNomineeImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
+
                 <button onClick={() => docInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
                   <FileText size={18} className={partnerDoc ? 'text-da-green' : ''} />
-                  <span className="text-[10px] font-bold mt-1 truncate w-full text-center">{partnerDoc ? partnerDoc.name : 'ডকুমেন্ট (PDF)'}</span>
+                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{partnerDoc ? partnerDoc.name : 'ডকুমেন্ট (PDF)'}</span>
                 </button>
                 <input type="file" ref={docInputRef} onChange={e => setPartnerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
               </div>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               <button onClick={() => setIsAddModalOpen(false)} className="flex-1 bg-white border py-2 rounded-xl font-bold text-sm">বাতিল</button>
-              <button onClick={handleSavePartner} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md text-sm flex justify-center items-center">{isSaving ? <Loader2 size={16} className="animate-spin"/> : 'সেভ করুন'}</button>
+              <button onClick={handleSavePartner} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md text-sm flex justify-center items-center">{isSaving ? <Loader2 size={16} className="animate-spin" /> : 'সেভ করুন'}</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* মডাল: নতুন লেনদেন */}
-      {isTxModalOpen && (
+      {/* মডাল: বিনিয়োগ / উত্তোলন */}
+      {isTxModalOpen && selectedPartner && selectedMetrics && (
         <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white w-full max-w-xs rounded-2xl overflow-hidden flex flex-col shadow-2xl animate-in zoom-in-95 duration-200">
             <div className={`p-3 text-white flex justify-between items-center ${txType === 'investment' ? 'bg-da-depotBlue' : 'bg-da-red'}`}>
               <h2 className="font-bold text-sm">{txType === 'investment' ? 'নতুন বিনিয়োগ যুক্ত করুন' : 'টাকা উত্তোলন করুন'}</h2>
-              <button onClick={() => setIsTxModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
+              <button onClick={() => setIsTxModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <div className="bg-da-depotBg border border-da-cardBorder p-2 text-center rounded-lg"><p className="text-[10px] text-da-textMuted font-bold">পার্টনার: {selectedPartner?.name}</p></div>
-              <div><label className="text-xs font-bold text-da-textDark mb-1 block">টাকার পরিমাণ <span className="text-red-500">*</span></label><input type="number" value={txForm.amount} onChange={e => setTxForm({...txForm, amount: e.target.value})} placeholder="0" className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-lg font-bold outline-none focus:border-da-depotBlue" /></div>
-              <div><label className="text-xs font-bold text-da-textDark mb-1 block">নোট (ঐচ্ছিক)</label><input type="text" value={txForm.note} onChange={e => setTxForm({...txForm, note: e.target.value})} placeholder="লেনদেনের কারণ..." className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div className="bg-da-depotBg border border-da-cardBorder p-2 text-center rounded-lg">
+                <p className="text-[11px] text-da-textMuted font-bold">পার্টনার: {selectedPartner.name}</p>
+                <p className="text-[11px] font-black text-da-depotBlue mt-0.5">বর্তমান ব্যালান্স: {moneyText(selectedMetrics.balance)}</p>
+                {txType === 'withdrawal' && (
+                  <p className="text-[11px] font-bold text-da-red mt-0.5">সর্বোচ্চ উত্তোলন: {moneyText(Math.max(0, Math.floor(selectedMetrics.balance)))}</p>
+                )}
+              </div>
+              <Field label="টাকার পরিমাণ *">
+                <input type="number" inputMode="decimal" value={txForm.amount} onChange={e => setTxForm({ ...txForm, amount: e.target.value })} placeholder="0" className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-lg font-bold outline-none focus:border-da-depotBlue" />
+              </Field>
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <Field label="তারিখ *">
+                  <input type="date" value={txForm.date} onChange={e => setTxForm({ ...txForm, date: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="মাধ্যম *">
+                  <select value={txForm.payment_method} onChange={e => setTxForm({ ...txForm, payment_method: e.target.value })} className={inputClass}>
+                    {PAYMENT_METHODS.map(method => (
+                      <option key={method.value} value={method.value}>{method.label}</option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Field label="নোট (ঐচ্ছিক)">
+                <input type="text" value={txForm.note} onChange={e => setTxForm({ ...txForm, note: e.target.value })} placeholder="লেনদেনের কারণ..." className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+              </Field>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg">
-              <button onClick={handleSaveTx} disabled={isSaving} className={`w-full ${txType === 'investment' ? 'bg-da-depotBlue' : 'bg-da-red'} text-white py-2.5 rounded-lg font-bold shadow-md flex justify-center items-center`}>{isSaving ? <Loader2 size={16} className="animate-spin"/> : 'নিশ্চিত করুন'}</button>
+              <button onClick={handleSaveTx} disabled={isSaving} className={`w-full ${txType === 'investment' ? 'bg-da-depotBlue' : 'bg-da-red'} text-white py-2.5 rounded-lg font-bold shadow-md flex justify-center items-center`}>{isSaving ? <Loader2 size={16} className="animate-spin" /> : 'নিশ্চিত করুন'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* মডাল: যোগ সফল — কনফার্মেশন */}
+      {confirmation && confirmationMetrics && (
+        <div className="fixed inset-0 bg-black/70 z-[130] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="p-5 text-center">
+              <div className="w-14 h-14 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                <CircleCheck size={30} className="text-green-600" />
+              </div>
+              <h3 className="font-black text-base text-da-textDark">পার্টনার যোগ হয়েছে</h3>
+              <p className="text-sm font-bold text-da-depotBlue mt-1">{confirmation.partner.name}</p>
+              <p className="text-[11px] text-da-textMuted font-bold">{confirmation.partner.position || 'পদ দেওয়া হয়নি'}{confirmation.partner.phone ? ` • ${confirmation.partner.phone}` : ''}</p>
+
+              <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3 mt-3 text-left text-[11px] font-bold flex flex-col gap-1">
+                <p className="flex justify-between"><span className="text-da-textMuted">মূলধন</span><span>{moneyText(confirmationMetrics.capital)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">মূলধন-অনুপাত</span><span>{percentText(confirmationMetrics.ratioPercent)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">লাভের ভাগ</span><span className={confirmationMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}>{moneyText(confirmationMetrics.profitShare)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">ব্যালান্স</span><span className="text-da-depotBlue">{moneyText(confirmationMetrics.balance)}</span></p>
+                <p className="text-[11px] text-da-textMuted leading-relaxed mt-1">
+                  লাভের ভাগ = মোট লাভ {moneyText(totalBusinessProfit)} × ({moneyText(confirmationMetrics.capital)} ÷ {moneyText(confirmationMetrics.totalCapital)})।
+                  ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।
+                </p>
+              </div>
+            </div>
+            <div className="px-4 pb-4 flex flex-col gap-2">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <button onClick={() => openDocument(confirmation)} className="bg-da-depotNavy text-white py-2.5 rounded-xl font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                  <Eye size={15} /> ডকুমেন্ট দেখুন
+                </button>
+                <button onClick={() => openWhatsApp(confirmation.partner, confirmation.partners)} className="bg-green-600 text-white py-2.5 rounded-xl font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                  <MessageCircle size={15} /> WhatsApp
+                </button>
+                <button onClick={() => openDocument(confirmation, 'pdf')} className="bg-white border border-da-cardBorder text-da-textDark py-2.5 rounded-xl font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                  <Download size={15} /> PDF ডাউনলোড
+                </button>
+                <button onClick={() => openDocument(confirmation, 'png')} className="bg-white border border-da-cardBorder text-da-textDark py-2.5 rounded-xl font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
+                  <ImageIcon size={15} /> PNG ডাউনলোড
+                </button>
+              </div>
+              <button onClick={() => setConfirmation(null)} className="w-full bg-da-depotBg border border-da-cardBorder py-2.5 rounded-xl font-bold text-sm">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* মডাল: পার্টনার ডকুমেন্ট */}
+      {documentSnapshot && documentMetrics && (
+        <div className="fixed inset-0 bg-black/70 z-[140] flex justify-center items-end sm:items-center backdrop-blur-sm">
+          <div className="bg-white w-full h-[94dvh] sm:h-auto sm:max-h-[94vh] sm:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="bg-da-depotNavy p-3 text-white shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-bold text-sm flex items-center gap-2 min-w-0">
+                  <Building size={16} className="shrink-0" />
+                  <span className="truncate">পার্টনার ডকুমেন্ট — {documentSnapshot.partner.name}</span>
+                </h2>
+                <button onClick={() => { setDocumentSnapshot(null); setPendingExport(null); }} className="p-1 bg-white/20 rounded-full shrink-0"><X size={16} /></button>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5 mt-2.5">
+                <button onClick={() => exportDocument('pdf', 'download')} disabled={!!exportBusy} className="bg-white text-da-depotNavy py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
+                  {exportBusy === 'pdf-download' ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} PDF
+                </button>
+                <button onClick={() => exportDocument('png', 'download')} disabled={!!exportBusy} className="bg-white text-da-depotNavy py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
+                  {exportBusy === 'png-download' ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />} PNG
+                </button>
+                <button onClick={() => exportDocument('pdf', 'share')} disabled={!!exportBusy} className="bg-da-depotBlue text-white py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
+                  {exportBusy === 'pdf-share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />} শেয়ার
+                </button>
+                <button onClick={() => openWhatsApp(documentSnapshot.partner, documentSnapshot.partners)} className="bg-green-600 text-white py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition">
+                  <MessageCircle size={13} /> WhatsApp
+                </button>
+              </div>
+              <p className="text-[11px] text-cyan-100 mt-1.5">শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে PDF ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।</p>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-100 p-2 sm:p-4">
+              {/* নির্দিষ্ট প্রস্থ: মোবাইলেও PDF/PNG ক্যাপচার A4-মানের থাকে (প্রয়োজনে পাশে স্ক্রল)। */}
+              <div className="w-[760px] mx-auto shadow-md">
+                <PartnerDocument
+                  partner={documentSnapshot.partner}
+                  metrics={documentMetrics}
+                  totalBusinessProfit={totalBusinessProfit}
+                  businessName={businessName}
+                  documentDate={todayLocalDate()}
+                  docRef={documentRef}
+                />
+              </div>
             </div>
           </div>
         </div>

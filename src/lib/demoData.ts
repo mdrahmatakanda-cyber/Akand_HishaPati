@@ -364,13 +364,13 @@ export const demoRoles = [
   { 
     id: 'r1', 
     name: 'OWNER', 
-    permissions: { 'কেনা': true, 'বিক্রি করুন': true, 'কেনার খাতা': true, 'বিক্রির খাতা': true, 'বাকি': true, 'খরচ': true, 'যোগাযোগ': true, 'প্রোডাক্ট লিস্ট': true, 'স্টকের হিসাব': true, 'মার্কেটিং': true },
+    permissions: { 'সাধারণ': true, 'কেনা': true, 'বিক্রি করুন': true, 'কেনার খাতা': true, 'বিক্রির খাতা': true, 'বাকি': true, 'খরচ': true, 'যোগাযোগ': true, 'প্রোডাক্ট লিস্ট': true, 'স্টকের হিসাব': true, 'মার্কেটিং': true, 'রিপোর্ট': true, 'ক্যাশবক্স': true, 'পার্টনার': true, 'রিসাইকেল বিন': true, 'প্রিন্টার': true, 'অ্যাপ অ্যাক্সেস': true },
     settings: { 'Shop Reset': true, 'রিসাইকেল বিন': true, 'শপ এডিট': true, 'বিকাশ/নগদ কিউ আর': true }
   },
   { 
     id: 'r2', 
     name: 'MANAGER', 
-    permissions: { 'কেনা': true, 'বিক্রি করুন': true, 'কেনার খাতা': true, 'বিক্রির খাতা': true, 'বাকি': true, 'খরচ': true, 'যোগাযোগ': true, 'প্রোডাক্ট লিস্ট': true, 'স্টকের হিসাব': true, 'মার্কেটিং': false },
+    permissions: { 'সাধারণ': true, 'কেনা': true, 'বিক্রি করুন': true, 'কেনার খাতা': true, 'বিক্রির খাতা': true, 'বাকি': true, 'খরচ': true, 'যোগাযোগ': true, 'প্রোডাক্ট লিস্ট': true, 'স্টকের হিসাব': true, 'মার্কেটিং': false, 'রিপোর্ট': true, 'ক্যাশবক্স': true, 'পার্টনার': false, 'রিসাইকেল বিন': true, 'প্রিন্টার': true, 'অ্যাপ অ্যাক্সেস': false },
     settings: { 'Shop Reset': false, 'রিসাইকেল বিন': true, 'শপ এডিট': false, 'বিকাশ/নগদ কিউ আর': true }
   }
 ];
@@ -401,4 +401,23 @@ export const demoDepotCashbox = [
   { id: 'dc2', source: 'sale', type: 'নগদ বিক্রি', title: 'ডিপো বিক্রি #DA-2026-0001', amount: 35000, isIncome: true, rawDate: Date.now() - 7200000, date: 'আজ | ১০:৩০ AM', note: 'ডিলার নগদ জমা' },
   { id: 'dc3', source: 'expense', type: 'পরিবহন খরচ', title: 'গাড়ি ভাড়া (ড্রাইভার সোহেল)', amount: 1200, isIncome: false, rawDate: Date.now() - 10800000, date: 'আজ | ০৯:১৫ AM', note: 'ডিলার ডেলিভারি ভাড়া' },
   { id: 'dc4', source: 'purchase', type: 'নগদ ক্রয়', title: 'ডিপো স্টক-ইন পেমেন্ট', amount: 18000, isIncome: false, rawDate: Date.now() - 86400000, date: 'গতকাল', note: 'নগদ পরিশোধ' },
+];
+// ধাপ ১ — ভুয়া পেজগুলোর ডেমো ডাটা (শুধু ডেমো মোডে; রিয়েলে আসল টেবিল)।
+export const demoExpiredItems = [
+  { id: 'de1', product_id: null, product_name: 'ক্যালসিয়াম পাউডার', batch_no: 'B-1023', quantity: 5, expiry_date: '2026-10-15', status: 'pending', stock_column: 'stock_quantity' },
+  { id: 'de2', product_id: null, product_name: 'ফিশ ফিড (২৫ কেজি)', batch_no: 'FF-809', quantity: 12, expiry_date: '2026-09-01', status: 'pending', stock_column: 'stock_quantity' },
+  { id: 'de3', product_id: null, product_name: 'ভিটামিন সিরাপ', batch_no: 'V-44', quantity: 24, expiry_date: '2026-11-20', status: 'pending', stock_column: 'stock_quantity' },
+];
+export const demoWarrantyRecords = [
+  { id: 'dw1', product_name: 'গ্রোয়ার ফিড মেশিন (মোটর)', customer_name: 'রহিম মিয়া', phone: '01711000001', purchase_date: '2026-01-10', expiry_date: '2027-01-10', notes: '' },
+  { id: 'dw2', product_name: 'সাবমার্সিবল পাম্প', customer_name: 'করিম উদ্দিন', phone: '01811000002', purchase_date: '2025-05-15', expiry_date: '2026-05-15', notes: '' },
+  { id: 'dw3', product_name: 'অক্সিজেন সিলিন্ডার', customer_name: 'সজীব আহমেদ', phone: '01911000003', purchase_date: '2026-06-01', expiry_date: '2027-06-01', notes: '' },
+];
+export const demoMarkets = [
+  { id: 'dm1', name: 'মধ্য বাড্ডা বাজার', address: 'মধ্য বাড্ডা, ঢাকা' },
+  { id: 'dm2', name: 'উত্তর বাড্ডা রোড', address: 'উত্তর বাড্ডা, ঢাকা' },
+];
+export const demoMarketShops = [
+  { id: 'ds1', market_id: 'dm1', name: 'আল-মদিনা স্টোর', owner_name: 'রহিম উদ্দিন', phone: '01711000001', due_limit: 50000, previous_due: 12000, address: '', notes: '' },
+  { id: 'ds2', market_id: 'dm2', name: 'ভাই ভাই এগ্রো', owner_name: 'করিম উদ্দিন', phone: '01811000002', due_limit: 30000, previous_due: 0, address: '', notes: '' },
 ];

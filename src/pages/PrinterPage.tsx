@@ -189,7 +189,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
           className="bg-white rounded-xl p-4 border border-gray-200 shadow-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition-transform"
         >
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 bg-blue-50 text-da-depotBlue rounded-full flex items-center justify-center shrink-0">
+            <div className="w-12 h-12 bg-da-depotBg text-da-depotBlue rounded-full flex items-center justify-center shrink-0">
               <ReceiptText size={24} />
             </div>
             <div>
@@ -325,22 +325,22 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                     </div>
 
                     <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
-                      <button type="button" onClick={() => setInvoiceFormat('A4')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'A4' ? 'border-da-depotBlue bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                      <button type="button" onClick={() => setInvoiceFormat('A4')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'A4' ? 'border-da-depotBlue bg-da-depotBg' : 'border-gray-200 bg-white'}`}>
                         <FileText size={20} className={invoiceFormat === 'A4' ? 'text-da-depotBlue' : 'text-gray-400'} />
                         <span className="text-[11px] font-bold text-gray-800">A4 পেজ</span>
                       </button>
-                      <button type="button" onClick={() => setInvoiceFormat('A5')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'A5' ? 'border-da-depotBlue bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                      <button type="button" onClick={() => setInvoiceFormat('A5')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'A5' ? 'border-da-depotBlue bg-da-depotBg' : 'border-gray-200 bg-white'}`}>
                         <LayoutTemplate size={20} className={invoiceFormat === 'A5' ? 'text-da-depotBlue' : 'text-gray-400'} />
                         <span className="text-[11px] font-bold text-gray-800">A5 পেজ</span>
                       </button>
-                      <button type="button" onClick={() => setInvoiceFormat('custom')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'custom' ? 'border-da-depotBlue bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                      <button type="button" onClick={() => setInvoiceFormat('custom')} className={`p-2.5 rounded-xl border-2 flex flex-col items-center justify-center gap-1 transition ${invoiceFormat === 'custom' ? 'border-da-depotBlue bg-da-depotBg' : 'border-gray-200 bg-white'}`}>
                         <ReceiptText size={20} className={invoiceFormat === 'custom' ? 'text-da-depotBlue' : 'text-gray-400'} />
                         <span className="text-[11px] font-bold text-gray-800">কাস্টম</span>
                       </button>
                     </div>
 
                     {invoiceFormat === 'custom' && (
-                      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 bg-blue-50/60 p-2.5 rounded-xl border border-blue-200">
+                      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 bg-da-depotBg/60 p-2.5 rounded-xl border border-da-cardBorder">
                         <div>
                           <label className="text-[11px] font-bold text-gray-600 mb-1 block">প্রস্থ (mm)</label>
                           <input
@@ -443,7 +443,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                             <span className="text-xs font-bold text-gray-700 truncate">{logoFile ? logoFile.name : 'লোগো যুক্ত করা হয়েছে'}</span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button type="button" onClick={() => logoInputRef.current?.click()} className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-da-depotBlue text-[11px] font-bold border border-da-depotBlue/20">পরিবর্তন</button>
+                            <button type="button" onClick={() => logoInputRef.current?.click()} className="px-2.5 py-1.5 rounded-lg bg-da-depotBg text-da-depotBlue text-[11px] font-bold border border-da-depotBlue/20">পরিবর্তন</button>
                             <button
                               type="button"
                               onClick={() => {
@@ -607,7 +607,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                             key={idx}
                             type="button"
                             onClick={() => setReceiptSettings({ ...receiptSettings, footerText: preset })}
-                            className={`text-[11px] px-2.5 py-1 rounded-lg border text-left transition ${receiptSettings.footerText === preset ? 'bg-blue-50 border-da-depotBlue text-da-depotBlue font-bold' : 'bg-gray-50 border-gray-200 text-gray-600'}`}
+                            className={`text-[11px] px-2.5 py-1 rounded-lg border text-left transition ${receiptSettings.footerText === preset ? 'bg-da-depotBg border-da-depotBlue text-da-depotBlue font-bold' : 'bg-gray-50 border-gray-200 text-gray-600'}`}
                           >
                             প্রিসেট {toBangla(idx + 1)}
                           </button>
@@ -718,7 +718,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                                   }
                                 }));
                               }}
-                              className={`p-2.5 rounded-xl border text-left transition ${isSelected ? 'bg-blue-50 border-da-depotBlue text-da-depotBlue' : 'bg-gray-50 border-gray-200 text-gray-700'}`}
+                              className={`p-2.5 rounded-xl border text-left transition ${isSelected ? 'bg-da-depotBg border-da-depotBlue text-da-depotBlue' : 'bg-gray-50 border-gray-200 text-gray-700'}`}
                             >
                               <p className="text-[11.5px] font-bold">{fmt.title}</p>
                               <p className="text-[10.5px] opacity-85 mt-0.5">উদাহরণ: <span className="font-bold">{fmt.ex}</span></p>
@@ -885,7 +885,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
               <button
                 type="button"
                 onClick={() => setIsPreviewOpen(true)}
-                className="flex-1 bg-blue-50 text-da-depotBlue border border-da-depotBlue/30 py-3 rounded-xl font-bold shadow-sm flex justify-center items-center gap-1.5 text-xs active:scale-95 transition"
+                className="flex-1 bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 py-3 rounded-xl font-bold shadow-sm flex justify-center items-center gap-1.5 text-xs active:scale-95 transition"
               >
                 <Eye size={16}/> প্রিভিউ ({activeReceiptTab === 'sale' ? 'বিক্রি' : activeReceiptTab === 'purchase' ? 'ক্রয়' : activeReceiptTab === 'transfer' ? 'ট্রান্সফার' : 'খরচ'})
               </button>

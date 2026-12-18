@@ -428,7 +428,7 @@ export default function RecycleBinPage({ onBack }: Props) {
                     <div className="flex gap-1.5">
                       <button
                         onClick={() => { setSelectedItem(item); setIsRestoreModalOpen(true); }}
-                        className="bg-blue-50 text-da-depotBlue border border-da-depotBlue px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
+                        className="bg-da-depotBg text-da-depotBlue border border-da-depotBlue px-2.5 py-1 rounded text-[11px] font-bold flex items-center gap-1 active:scale-95 transition"
                       >
                         <RotateCcw size={12} /> পুনরুদ্ধার
                       </button>

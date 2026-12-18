@@ -517,9 +517,9 @@ export default function DepotOfficerPage({ onBack }: Props) {
                   <span className="text-[11px] font-bold text-da-textMuted">মাসিক টার্গেট</span>
                   <span className="font-black text-sm text-da-depotBlue">৳{formatMoney(selectedOfficer.target_amount || 0)}</span>
                 </div>
-                <div className="col-span-2 bg-blue-50 rounded-lg p-1.5 flex justify-between items-center px-3 border border-blue-100">
-                  <span className="text-[11px] font-bold text-blue-700">কমিশন: {toBangla(selectedOfficer.commission_rate || 0)}%</span>
-                  <span className="text-[11px] font-bold text-blue-700">{selectedOfficer.commission_type || ''}</span>
+                <div className="col-span-2 bg-da-depotBg rounded-lg p-1.5 flex justify-between items-center px-3 border border-da-cardBorder">
+                  <span className="text-[11px] font-bold text-da-depotNavy">কমিশন: {toBangla(selectedOfficer.commission_rate || 0)}%</span>
+                  <span className="text-[11px] font-bold text-da-depotNavy">{selectedOfficer.commission_type || ''}</span>
                 </div>
               </div>
 

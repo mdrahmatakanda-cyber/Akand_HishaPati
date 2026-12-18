@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, lazy, Suspense, Component, type ReactNode, type ErrorInfo } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense, Component, type ComponentType, type ReactNode, type ErrorInfo } from 'react';
 import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail,
   Home, BookOpenText, Boxes, LayoutGrid, Store, Warehouse, ReceiptText, PackagePlus,
   HandCoins, Banknote, Contact, PackageSearch, ClipboardList, TrendingUp, Truck,
@@ -10,49 +10,81 @@ import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail,
 // barrel দিয়ে করলে সব পাতা এক chunk-এ জড়ো হয়ে splitting নষ্ট হতো।
 // AuthPage / SetupBusinessPage ইচ্ছাকৃতভাবে eager: এগুলো লগইন/সেটআপের
 // গেট-স্ক্রিন, প্রথম পেইন্টেই লাগে, আর ছোট।
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
-const DepotDashboardPage = lazy(() => import('./pages/depot/DepotDashboardPage'));
-const DepotStockPage = lazy(() => import('./pages/depot/DepotStockPage'));
-const DepotDealerPage = lazy(() => import('./pages/depot/DepotDealerPage'));
-const DepotOfficerPage = lazy(() => import('./pages/depot/DepotOfficerPage'));
-const DepotBonusPage = lazy(() => import('./pages/depot/DepotBonusPage'));
-const DepotCompanyPage = lazy(() => import('./pages/depot/DepotCompanyPage'));
-const DepotStockInPage = lazy(() => import('./pages/depot/DepotStockInPage'));
-const DepotExpensePage = lazy(() => import('./pages/depot/DepotExpensePage'));
-const DepotReportsPage = lazy(() => import('./pages/depot/DepotReportsPage'));
-const DepotTransferPage = lazy(() => import('./pages/depot/DepotTransferPage'));
-const DepotSalesKhataPage = lazy(() => import('./pages/depot/DepotSalesKhataPage'));
-const DepotPurchaseKhataPage = lazy(() => import('./pages/depot/DepotPurchaseKhataPage'));
 
-const PurchasePage = lazy(() => import('./pages/PurchasePage'));
-const SalePage = lazy(() => import('./pages/SalePage'));
-const PurchaseKhataPage = lazy(() => import('./pages/PurchaseKhataPage'));
-const SaleKhataPage = lazy(() => import('./pages/SaleKhataPage'));
-const DueKhataPage = lazy(() => import('./pages/DueKhataPage'));
-const ExpenseKhataPage = lazy(() => import('./pages/ExpenseKhataPage'));
-const ContactsPage = lazy(() => import('./pages/ContactsPage'));
-const ProductListPage = lazy(() => import('./pages/ProductListPage'));
-const StockPage = lazy(() => import('./pages/StockPage'));
-const ReportsPage = lazy(() => import('./pages/ReportsPage'));
-const SrPage = lazy(() => import('./pages/SrPage'));
-const MarketPage = lazy(() => import('./pages/MarketPage'));
-const CompanyPage = lazy(() => import('./pages/CompanyPage'));
-const CashboxPage = lazy(() => import('./pages/CashboxPage'));
-const PartnersPage = lazy(() => import('./pages/PartnersPage'));
-const MarketingPage = lazy(() => import('./pages/MarketingPage'));
-const AppAccessPage = lazy(() => import('./pages/AppAccessPage'));
-const ExpiredPage = lazy(() => import('./pages/ExpiredPage'));
-const WarrantyPage = lazy(() => import('./pages/WarrantyPage'));
-const PrinterPage = lazy(() => import('./pages/PrinterPage'));
-const RecycleBinPage = lazy(() => import('./pages/RecycleBinPage'));
+// নতুন deploy-এর পর পুরনো ক্যাশের chunk চাইলে import ব্যর্থ হয়
+// ("Failed to fetch dynamically imported module")। তখন session-এ
+// একবার নিজে থেকে reload করে নতুন build নেওয়া হয় — ব্যবহারকারী
+// এরর পেজ দেখে না, অসীম reload-ও হয় না (sessionStorage পতাকা)।
+const CHUNK_RELOAD_KEY = 'hisabpati-chunk-reloaded';
+export function isChunkLoadError(error: unknown): boolean {
+  const msg = String((error as any)?.message || error || '');
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError/i.test(msg);
+}
+export function reloadOnceForNewBuild(): boolean {
+  try {
+    if (sessionStorage.getItem(CHUNK_RELOAD_KEY)) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, '1');
+  } catch { return false; }
+  window.location.reload();
+  return true;
+}
+function lazyWithRetry<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  return lazy(async () => {
+    try {
+      return await load();
+    } catch (error) {
+      if (isChunkLoadError(error) && reloadOnceForNewBuild()) {
+        // reload হচ্ছে — ততক্ষণ লোডিং অবস্থায় থাকুক, এরর নয়।
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw error;
+    }
+  });
+}
 
-const InboxPage = lazy(() => import('./pages/InboxPage'));
-const HelpPage = lazy(() => import('./pages/HelpPage'));
-const MenuPage = lazy(() => import('./pages/MenuPage'));
-const CalculatorPage = lazy(() => import('./pages/CalculatorPage'));
-const TransactionDetailsPage = lazy(() => import('./pages/TransactionDetailsPage'));
-const NewExpensePage = lazy(() => import('./pages/NewExpensePage'));
-const ExpenseHistoryPage = lazy(() => import('./pages/ExpenseHistoryPage'));
+const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage'));
+const DepotDashboardPage = lazyWithRetry(() => import('./pages/depot/DepotDashboardPage'));
+const DepotStockPage = lazyWithRetry(() => import('./pages/depot/DepotStockPage'));
+const DepotDealerPage = lazyWithRetry(() => import('./pages/depot/DepotDealerPage'));
+const DepotOfficerPage = lazyWithRetry(() => import('./pages/depot/DepotOfficerPage'));
+const DepotBonusPage = lazyWithRetry(() => import('./pages/depot/DepotBonusPage'));
+const DepotCompanyPage = lazyWithRetry(() => import('./pages/depot/DepotCompanyPage'));
+const DepotStockInPage = lazyWithRetry(() => import('./pages/depot/DepotStockInPage'));
+const DepotExpensePage = lazyWithRetry(() => import('./pages/depot/DepotExpensePage'));
+const DepotReportsPage = lazyWithRetry(() => import('./pages/depot/DepotReportsPage'));
+const DepotTransferPage = lazyWithRetry(() => import('./pages/depot/DepotTransferPage'));
+const DepotSalesKhataPage = lazyWithRetry(() => import('./pages/depot/DepotSalesKhataPage'));
+const DepotPurchaseKhataPage = lazyWithRetry(() => import('./pages/depot/DepotPurchaseKhataPage'));
+
+const PurchasePage = lazyWithRetry(() => import('./pages/PurchasePage'));
+const SalePage = lazyWithRetry(() => import('./pages/SalePage'));
+const PurchaseKhataPage = lazyWithRetry(() => import('./pages/PurchaseKhataPage'));
+const SaleKhataPage = lazyWithRetry(() => import('./pages/SaleKhataPage'));
+const DueKhataPage = lazyWithRetry(() => import('./pages/DueKhataPage'));
+const ExpenseKhataPage = lazyWithRetry(() => import('./pages/ExpenseKhataPage'));
+const ContactsPage = lazyWithRetry(() => import('./pages/ContactsPage'));
+const ProductListPage = lazyWithRetry(() => import('./pages/ProductListPage'));
+const StockPage = lazyWithRetry(() => import('./pages/StockPage'));
+const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage'));
+const SrPage = lazyWithRetry(() => import('./pages/SrPage'));
+const MarketPage = lazyWithRetry(() => import('./pages/MarketPage'));
+const CompanyPage = lazyWithRetry(() => import('./pages/CompanyPage'));
+const CashboxPage = lazyWithRetry(() => import('./pages/CashboxPage'));
+const PartnersPage = lazyWithRetry(() => import('./pages/PartnersPage'));
+const MarketingPage = lazyWithRetry(() => import('./pages/MarketingPage'));
+const AppAccessPage = lazyWithRetry(() => import('./pages/AppAccessPage'));
+const ExpiredPage = lazyWithRetry(() => import('./pages/ExpiredPage'));
+const WarrantyPage = lazyWithRetry(() => import('./pages/WarrantyPage'));
+const PrinterPage = lazyWithRetry(() => import('./pages/PrinterPage'));
+const RecycleBinPage = lazyWithRetry(() => import('./pages/RecycleBinPage'));
+
+const InboxPage = lazyWithRetry(() => import('./pages/InboxPage'));
+const HelpPage = lazyWithRetry(() => import('./pages/HelpPage'));
+const MenuPage = lazyWithRetry(() => import('./pages/MenuPage'));
+const CalculatorPage = lazyWithRetry(() => import('./pages/CalculatorPage'));
+const TransactionDetailsPage = lazyWithRetry(() => import('./pages/TransactionDetailsPage'));
+const NewExpensePage = lazyWithRetry(() => import('./pages/NewExpensePage'));
+const ExpenseHistoryPage = lazyWithRetry(() => import('./pages/ExpenseHistoryPage'));
 import AuthPage from './pages/AuthPage';
 import SetupBusinessPage from './pages/SetupBusinessPage';
 
@@ -69,6 +101,8 @@ class PageErrorBoundary extends Component<{ children: ReactNode }, { hasError: b
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('পাতা লোড করতে সমস্যা:', error, info.componentStack);
+    // পুরনো ক্যাশের chunk — session-এ একবার নিজে reload করে সেরে ওঠা।
+    if (isChunkLoadError(error)) reloadOnceForNewBuild();
   }
 
   render() {

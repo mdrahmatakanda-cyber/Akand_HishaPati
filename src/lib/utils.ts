@@ -1,3 +1,37 @@
+
+// ব্যবহারকারীর জন্য বাংলা এরর বার্তা: ডাটাবেজ/নেটওয়ার্কের ইংরেজি
+// কারিগরি এরর (column ... does not exist, RLS, JWT ইত্যাদি) সরাসরি
+// দেখানো হবে না — বাংলায় কারণ ও করণীয়। ইতিমধ্যে বাংলা বার্তা হলে
+// অপরিবর্তিত থাকে। মূল এরর console-এ রাখা কলারের দায়িত্ব।
+export function friendlyErrorMessage(raw: unknown, fallback = 'কাজটি করা যায়নি — আবার চেষ্টা করুন।'): string {
+  const msg = String((raw as any)?.message || raw || '').trim();
+  if (!msg) return fallback;
+  if (/column .* does not exist|relation .* does not exist|schema cache|Could not find the .* column/i.test(msg)) {
+    return 'ডাটাবেজে দরকারি তথ্যের ঘর এখনো তৈরি হয়নি — সর্বশেষ SQL চালানো হয়েছে কিনা দেখুন, তারপর আবার চেষ্টা করুন।';
+  }
+  if (/row-level security|permission denied|not authorized|JWT|invalid.*token|session.*expired/i.test(msg)) {
+    return 'এই কাজের অনুমতি নেই বা লগইনের মেয়াদ শেষ — আবার লগইন করে চেষ্টা করুন।';
+  }
+  if (/Failed to fetch|NetworkError|network|timeout|timed out/i.test(msg)) {
+    return 'ইন্টারনেট সংযোগে সমস্যা — সংযোগ ঠিক করে আবার চেষ্টা করুন।';
+  }
+  if (/duplicate key|unique constraint|already exists/i.test(msg)) {
+    return 'এই তথ্য আগেই আছে — ডুপ্লিকেট করা যাবে না।';
+  }
+  if (/violates.*constraint|foreign key|check constraint/i.test(msg)) {
+    return 'তথ্যের মধ্যে অমিল আছে — মানগুলো যাচাই করে আবার চেষ্টা করুন।';
+  }
+  if (/insufficient.*stock|stock.*insufficient/i.test(msg)) {
+    return 'স্টকে যথেষ্ট মাল নেই।';
+  }
+  if (/invalid login credentials/i.test(msg)) return 'ইমেইল বা পাসওয়ার্ড ঠিক নয়।';
+  if (/user already registered/i.test(msg)) return 'এই ইমেইলে আগেই অ্যাকাউন্ট আছে — লগইন করুন।';
+  if (/password should be/i.test(msg)) return 'পাসওয়ার্ড আরও শক্তিশালী দিন (কমপক্ষে ৬ অক্ষর)।';
+  // বাংলা অক্ষর থাকলে বার্তাটি ইতিমধ্যে ব্যবহারকারীর জন্য — হুবহু রাখা।
+  if (/[\u0980-\u09FF]/.test(msg)) return msg;
+  return fallback;
+}
+
 export function toBangla(num: number | string): string {
   const bnDigits = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   return num.toString().replace(/\d/g, (d) => bnDigits[parseInt(d, 10)]);

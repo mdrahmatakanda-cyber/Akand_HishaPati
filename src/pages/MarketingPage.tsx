@@ -300,7 +300,7 @@ export default function MarketingPage({ onBack }: Props) {
                     <div 
                       key={contact.id} 
                       onClick={() => toggleContact(contact)}
-                      className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer border transition ${isSelected ? 'bg-blue-50 border-da-depotBlue' : 'bg-white border-gray-200 hover:bg-gray-50'}`}
+                      className={`flex items-center justify-between p-2.5 rounded-lg cursor-pointer border transition ${isSelected ? 'bg-da-depotBg border-da-depotBlue' : 'bg-white border-gray-200 hover:bg-gray-50'}`}
                     >
                       <div>
                         <p className="font-bold text-sm text-gray-800">{contact.name}</p>
@@ -317,7 +317,7 @@ export default function MarketingPage({ onBack }: Props) {
 
             {/* লিমিট ওয়ার্নিং (স্ক্রিনশট ১ এর মতো) */}
             {selectedContacts.length >= 10 && (
-              <div className="mx-3 mb-2 p-2 border-2 border-dashed border-da-depotBlue rounded-lg bg-blue-50 text-center flex flex-col items-center justify-center gap-1">
+              <div className="mx-3 mb-2 p-2 border-2 border-dashed border-da-depotBlue rounded-lg bg-da-depotBg text-center flex flex-col items-center justify-center gap-1">
                 <p className="text-xs font-bold text-red-500 flex items-center gap-1"><Info size={14}/> আপনি ১০ জনের লিমিট অতিক্রম করেছেন!</p>
                 <p className="text-[11px] text-da-depotBlue font-bold">সাবস্ক্রিপশন আপগ্রেড করুন ➔</p>
               </div>

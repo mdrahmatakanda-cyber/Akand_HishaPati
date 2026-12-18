@@ -4,7 +4,7 @@ import {
   Map, Table, Users, Shield, X, 
   ChevronDown, CheckSquare, Square, Navigation, UserPlus
 } from 'lucide-react';
-import { toBangla, toMoney, moneyInputError } from '../lib/utils';
+import { toBangla, toMoney, moneyInputError, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -98,7 +98,7 @@ export default function OfficerPage({ onBack }: Props) {
       })));
       if (!roleRes.error) setRolesList(roleRes.data || []);
     } catch (err: any) {
-      setLoadError('ডাটা লোড করতে সমস্যা: ' + err.message);
+      setLoadError('ডাটা লোড করতে সমস্যা — ' + friendlyErrorMessage(err));
     } finally { setIsLoading(false); }
   }, [isDemoMode, activeBusiness?.id]);
 

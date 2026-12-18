@@ -130,22 +130,22 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
           <button onClick={handleClear} className="bg-[#FEE2E2] text-da-red rounded-xl font-bold text-xl active:scale-95 transition shadow-sm">C</button>
           <button onClick={handleDelete} className="bg-da-depotBg text-da-textDark rounded-xl font-bold text-xl flex items-center justify-center active:scale-95 transition shadow-sm"><Delete size={22}/></button>
           <button onClick={handlePercent} className="bg-da-depotBg text-da-textDark rounded-xl font-bold text-xl active:scale-95 transition shadow-sm">%</button>
-          <button onClick={() => handleOperator('/')} className="bg-blue-50 text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">÷</button>
+          <button onClick={() => handleOperator('/')} className="bg-da-depotBg text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">÷</button>
 
           <button onClick={() => handleNumber('7')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৭</button>
           <button onClick={() => handleNumber('8')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৮</button>
           <button onClick={() => handleNumber('9')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৯</button>
-          <button onClick={() => handleOperator('*')} className="bg-blue-50 text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">×</button>
+          <button onClick={() => handleOperator('*')} className="bg-da-depotBg text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">×</button>
 
           <button onClick={() => handleNumber('4')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৪</button>
           <button onClick={() => handleNumber('5')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৫</button>
           <button onClick={() => handleNumber('6')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৬</button>
-          <button onClick={() => handleOperator('-')} className="bg-blue-50 text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">−</button>
+          <button onClick={() => handleOperator('-')} className="bg-da-depotBg text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">−</button>
 
           <button onClick={() => handleNumber('1')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">১</button>
           <button onClick={() => handleNumber('2')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">২</button>
           <button onClick={() => handleNumber('3')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">৩</button>
-          <button onClick={() => handleOperator('+')} className="bg-blue-50 text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">+</button>
+          <button onClick={() => handleOperator('+')} className="bg-da-depotBg text-da-depotBlue rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm">+</button>
 
           <button onClick={() => handleNumber('0')} className="col-span-2 bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">০</button>
           <button onClick={() => handleNumber('.')} className="bg-white text-da-textDark rounded-xl font-bold text-2xl active:scale-95 transition shadow-sm border border-gray-100">.</button>

@@ -90,7 +90,7 @@ export default function SetupBusinessPage() {
           <div>
             <label className="text-xs font-bold text-gray-600 mb-1.5 block">ব্যবসার ধরন</label>
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-              <button type="button" onClick={() => setShopType('shop')} className={`py-3 rounded-xl font-bold text-sm border flex flex-col items-center gap-1.5 transition ${shopType === 'shop' ? 'bg-blue-50 border-da-depotBlue text-da-depotBlue shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500'}`}>
+              <button type="button" onClick={() => setShopType('shop')} className={`py-3 rounded-xl font-bold text-sm border flex flex-col items-center gap-1.5 transition ${shopType === 'shop' ? 'bg-da-depotBg border-da-depotBlue text-da-depotBlue shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500'}`}>
                 <Store size={20} /> রিটেইল দোকান
               </button>
               <button type="button" onClick={() => setShopType('depot')} className={`py-3 rounded-xl font-bold text-sm border flex flex-col items-center gap-1.5 transition ${shopType === 'depot' ? 'bg-da-depotBg border-da-depotBlue text-da-depotBlue shadow-sm' : 'bg-gray-50 border-gray-200 text-gray-500'}`}>

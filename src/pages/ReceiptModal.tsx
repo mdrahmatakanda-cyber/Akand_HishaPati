@@ -838,7 +838,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({ isOpen, onClose, onF
               <button onClick={handlePrint} className="flex-1 bg-stone-100 hover:bg-stone-200 text-stone-700 font-medium py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors text-sm">
                 <Printer className="w-4 h-4" /> {previewOnly ? 'টেস্ট প্রিন্ট' : 'প্রিন্ট'}
               </button>
-              <button onClick={handleDownload} disabled={isDownloading} className="flex-1 bg-blue-50 hover:bg-blue-100 text-blue-700 font-medium py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors text-sm border border-blue-200 disabled:opacity-60">
+              <button onClick={handleDownload} disabled={isDownloading} className="flex-1 bg-da-depotBg hover:bg-da-depotBg text-da-depotNavy font-medium py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors text-sm border border-da-cardBorder disabled:opacity-60">
                 {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} PDF
               </button>
               <button onClick={handleShare} disabled={isSharing} className="flex-1 bg-green-50 hover:bg-green-100 text-green-700 font-medium py-2 rounded-lg flex items-center justify-center gap-1.5 transition-colors text-sm border border-green-200 disabled:opacity-60">

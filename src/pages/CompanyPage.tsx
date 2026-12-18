@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ModeBadge, storedAppMode } from '../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
   Users, ShoppingBag, CheckCircle, FileText, X, 
@@ -260,7 +261,7 @@ export default function CompanyPage({ onBack }: Props) {
           <div className="flex items-center gap-3">
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
             <div>
-              <h1 className="font-bold text-lg leading-tight">কোম্পানি ও সাপ্লায়ার</h1>
+              <h1 className="font-bold text-lg leading-tight">কোম্পানি ও সাপ্লায়ার</h1><ModeBadge mode={storedAppMode()} />
               <p className="text-[11px] text-cyan-200">Manage companies, suppliers & stock</p>
             </div>
           </div>

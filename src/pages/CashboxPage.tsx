@@ -398,7 +398,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             <Search size={16} className="text-gray-400" />
             <input type="text" placeholder="লেনদেন বা নোট খুঁজুন..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full outline-none text-xs bg-transparent" />
           </div>
-          <button onClick={() => setIsFilterModalOpen(true)} className={`flex items-center gap-1 px-3 rounded-xl border text-xs font-bold shadow-sm ${filterType !== 'সব' ? 'bg-blue-50 border-blue-400 text-blue-700' : 'bg-white border-gray-200 text-gray-700'}`}>
+          <button onClick={() => setIsFilterModalOpen(true)} className={`flex items-center gap-1 px-3 rounded-xl border text-xs font-bold shadow-sm ${filterType !== 'সব' ? 'bg-da-depotBg border-blue-400 text-da-depotNavy' : 'bg-white border-gray-200 text-gray-700'}`}>
             <Filter size={14} /> {filterType === 'সব' ? 'ফিল্টার' : filterType}
           </button>
         </div>
@@ -414,7 +414,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
               <div
                 key={tx.id}
                 onClick={() => handleTxClick(tx)}
-                className="bg-white hover:bg-blue-50/40 p-3 rounded-xl border border-gray-200/80 shadow-sm flex justify-between items-center gap-2 cursor-pointer active:scale-[0.98] transition-all"
+                className="bg-white hover:bg-da-depotBg/40 p-3 rounded-xl border border-gray-200/80 shadow-sm flex justify-between items-center gap-2 cursor-pointer active:scale-[0.98] transition-all"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${tx.isIncome ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
@@ -513,9 +513,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
               <button onClick={() => setCashModalMode(null)} className="p-1 bg-white/20 rounded-full"><X size={18} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <div className="bg-blue-50 border border-blue-200 rounded-xl p-2.5 text-center">
-                <p className="text-xs text-blue-700 font-bold">বর্তমান ব্যালেন্স</p>
-                <p className="text-lg font-black text-blue-800">{toBangla(balance)} ৳</p>
+              <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-2.5 text-center">
+                <p className="text-xs text-da-depotNavy font-bold">বর্তমান ব্যালেন্স</p>
+                <p className="text-lg font-black text-da-depotNavy">{toBangla(balance)} ৳</p>
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">টাকার পরিমাণ *</label>

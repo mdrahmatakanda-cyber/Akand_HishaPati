@@ -1,9 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
+import { ModeBadge, storedAppMode } from '../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Store, 
   MapPin, Layers, X, ChevronDown, FileText, CheckCircle, Edit3, Trash2, AlertTriangle, Loader2
 } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, moneyInputError } from '../lib/utils';
+import { toBangla, toMoney, toSignedMoney, moneyInputError, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -100,7 +101,7 @@ export default function MarketPage({ onBack }: Props) {
         address: s.address || '', notes: s.notes || '',
       })));
     } catch (err: any) {
-      setLoadError(isTableMissing(err) ? SQL_HINT : 'ডাটা লোড করতে সমস্যা: ' + err.message);
+      setLoadError(isTableMissing(err) ? SQL_HINT : 'ডাটা লোড করতে সমস্যা — ' + friendlyErrorMessage(err));
     } finally { setIsLoading(false); }
   }, [isDemoMode, activeBusiness?.id]);
 
@@ -278,7 +279,7 @@ export default function MarketPage({ onBack }: Props) {
           <div className="flex items-center gap-3">
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
             <div>
-              <h1 className="font-bold text-lg leading-tight">মার্কেট ও ডিস্ট্রিবিউশন</h1>
+              <h1 className="font-bold text-lg leading-tight">মার্কেট ও ডিস্ট্রিবিউশন</h1><ModeBadge mode={storedAppMode()} />
               <p className="text-[11px] text-cyan-200">Manage markets, roads and shops</p>
             </div>
           </div>
@@ -327,7 +328,7 @@ export default function MarketPage({ onBack }: Props) {
               <div className="flex flex-col gap-2 mt-1">
                 {filteredMarkets.map(m => (
                   <div key={m.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-center gap-3">
-                    <div className="w-10 h-10 bg-blue-50 rounded-lg flex items-center justify-center text-da-depotBlue shrink-0">
+                    <div className="w-10 h-10 bg-da-depotBg rounded-lg flex items-center justify-center text-da-depotBlue shrink-0">
                       <MapPin size={20}/>
                     </div>
                     <div className="flex-1 min-w-0">

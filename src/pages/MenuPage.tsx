@@ -242,23 +242,40 @@ export default function MenuPage({
     showToast('মোড সেটিংস সেভ হয়েছে — রিলোডেও থাকবে!');
   };
 
-  // ধাপ ২: শেয়ার সত্যিই হয় — Web Share, না হলে লিংক ক্লিপবোর্ডে কপি।
-  const handleShareApp = async () => {
-    const url = window.location.origin + window.location.pathname;
+  // শেয়ার: চাপ দিলেই সঙ্গে সঙ্গে মোডাল খোলে (লিংক + কপি + শেয়ার বোতাম)।
+  // আগে navigator.share/clipboard promise ঝুলে থাকলে কোনো প্রতিক্রিয়াই
+  // দেখা যেত না (লাইভে দুই রাউন্ডে নীরব) — এখন দৃশ্যমান প্রতিক্রিয়া নিশ্চিত,
+  // আর প্রতিটি চেষ্টায় timeout আছে যাতে promise ঝুলে না থাকে।
+  const shareUrl = () => window.location.origin + window.location.pathname;
+  const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T> =>
+    Promise.race([promise, new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
+
+  const handleShareApp = () => {
+    setShareFallbackUrl(shareUrl());
+  };
+
+  const handleNativeShare = async () => {
+    const url = shareFallbackUrl || shareUrl();
     const text = 'আকন্দ হিসাবপাতি — দোকান ও ডিপোর হিসাব এক জায়গায়';
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: 'আকন্দ হিসাবপাতি', text, url });
-        showToast('শেয়ার করা হয়েছে!');
-        return;
-      } catch (error: any) {
-        if (error?.name === 'AbortError') return; // ইউজার নিজে বাতিল করেছেন
-        // শেয়ার ব্যর্থ — নিচে ক্লিপবোর্ড/ম্যানুয়াল কপির পথে যাও
-      }
+    if (!navigator.share) {
+      showToast('এই ব্রাউজারে সরাসরি শেয়ার নেই — লিংক কপি করে পাঠান।', 'error');
+      return;
     }
     try {
+      await withTimeout(navigator.share({ title: 'আকন্দ হিসাবপাতি', text, url }), 15000);
+      showToast('শেয়ার করা হয়েছে!');
+      setShareFallbackUrl('');
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return; // ইউজার নিজে বাতিল করেছেন
+      showToast('শেয়ার করা যায়নি — লিংক কপি করে পাঠান।', 'error');
+    }
+  };
+
+  const handleCopyShareLink = async () => {
+    const url = shareFallbackUrl || shareUrl();
+    try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
+        await withTimeout(navigator.clipboard.writeText(url), 3000);
       } else {
         const ta = document.createElement('textarea');
         ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -268,9 +285,9 @@ export default function MenuPage({
         if (!ok) throw new Error('copy failed');
       }
       showToast('লিংক কপি হয়েছে!');
+      setShareFallbackUrl('');
     } catch {
-      // কপিও ব্যর্থ — লিংক দেখিয়ে ম্যানুয়াল কপির সুযোগ দাও
-      setShareFallbackUrl(url);
+      showToast('স্বয়ংক্রিয়ভাবে কপি করা যায়নি — লিংকটি সিলেক্ট করে ম্যানুয়ালি কপি করুন।', 'error');
     }
   };
 
@@ -371,18 +388,18 @@ export default function MenuPage({
         <SectionTitle title={t('mode_control')} />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
         <div className="p-1.5 flex gap-1 border-b border-gray-100">
-          <button onClick={() => handleModeChange('shop')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'shop' ? 'bg-blue-50 text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Store size={16}/> দোকান</button>
+          <button onClick={() => handleModeChange('shop')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'shop' ? 'bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Store size={16}/> দোকান</button>
           <button onClick={() => handleModeChange('depot')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'depot' ? 'bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Building2 size={16}/> ডিপো</button>
           <button onClick={() => handleModeChange('general')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'general' ? 'bg-gray-100 text-gray-800 border border-gray-300 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Layers size={16}/> সাধারণ</button>
         </div>
-          <MenuItem icon={Settings} color="text-indigo-600" bg="bg-indigo-50" label="মোড কাস্টমাইজেশন" onClick={() => { setTempConfig(modeConfig); setIsCustomizeModalOpen(true); }} />
-          <MenuItem icon={Store} color="text-da-depotBlue" bg="bg-blue-50" label="দোকান/ডিপো ম্যানেজ" onClick={() => setIsShopModalOpen(true)} />
+          <MenuItem icon={Settings} color="text-da-depotNavy" bg="bg-da-depotBg" label="মোড কাস্টমাইজেশন" onClick={() => { setTempConfig(modeConfig); setIsCustomizeModalOpen(true); }} />
+          <MenuItem icon={Store} color="text-da-depotBlue" bg="bg-da-depotBg" label="দোকান/ডিপো ম্যানেজ" onClick={() => setIsShopModalOpen(true)} />
         </div>
 
         {/* অ্যাপ সেটিংস */}
         <SectionTitle title="অ্যাপ সেটিংস" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={Globe} color="text-blue-600" bg="bg-blue-50" label={t('language')} value={language === 'bn' ? 'বাংলা' : 'English'} onClick={() => setIsLanguageModalOpen(true)} />
+          <MenuItem icon={Globe} color="text-da-depotNavy" bg="bg-da-depotBg" label={t('language')} value={language === 'bn' ? 'বাংলা' : 'English'} onClick={() => setIsLanguageModalOpen(true)} />
           <div className="flex items-center justify-between p-3 border-b border-gray-100">
             <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">{isDarkMode ? <Moon size={16}/> : <Sun size={16}/>}</div><span className="text-sm font-bold text-gray-700">ডার্ক মোড</span></div>
             <button onClick={toggleDarkMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDarkMode ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDarkMode ? 'left-5' : 'left-0.5'}`}></div></button>
@@ -396,7 +413,7 @@ export default function MenuPage({
             <button onClick={toggleAppLock} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isAppLockOn ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isAppLockOn ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
           <div className="flex items-center justify-between p-3">
-            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমু ডাটা (Demo Mode)</span><span className="text-[11px] text-gray-500 block">চালু করলে সব জায়গায় ডেমু তথ্য দেখাবে</span></div></div>
+            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-da-depotBg text-da-depotNavy flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমু ডাটা (Demo Mode)</span><span className="text-[11px] text-gray-500 block">চালু করলে সব জায়গায় ডেমু তথ্য দেখাবে</span></div></div>
             <button onClick={toggleDemoMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDemoMode ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDemoMode ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
         </div>
@@ -404,16 +421,16 @@ export default function MenuPage({
         {/* সিস্টেম টুলস */}
         <SectionTitle title="সিস্টেম টুলস" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={Printer} color="text-purple-600" bg="bg-purple-50" label="প্রিন্টার সেটিংস" onClick={() => onNavigate('printer')} />
+          <MenuItem icon={Printer} color="text-da-depotNavy" bg="bg-da-depotBg" label="প্রিন্টার সেটিংস" onClick={() => onNavigate('printer')} />
           {showAppAccess && <MenuItem icon={ShieldCheck} color="text-green-600" bg="bg-green-50" label="ইউজার ও অ্যাক্সেস ম্যানেজমেন্ট" onClick={() => onNavigate('app_access')} />}
           <MenuItem icon={Trash2} color="text-red-600" bg="bg-red-50" label="রিসাইকেল বিন" onClick={() => onNavigate('recycle_bin')} />
-          <MenuItem icon={Calculator} color="text-cyan-600" bg="bg-cyan-50" label="ক্যালকুলেটর" onClick={() => onNavigate('calculator')} />
+          <MenuItem icon={Calculator} color="text-da-depotNavy" bg="bg-da-depotBg" label="ক্যালকুলেটর" onClick={() => onNavigate('calculator')} />
         </div>
 
         {/* সাহায্য ও তথ্য */}
         <SectionTitle title="সাহায্য ও তথ্য" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
-          <MenuItem icon={HelpCircle} color="text-da-depotBlue" bg="bg-blue-50" label={t('help_support')} onClick={() => onNavigate('help')} />
+          <MenuItem icon={HelpCircle} color="text-da-depotBlue" bg="bg-da-depotBg" label={t('help_support')} onClick={() => onNavigate('help')} />
           <MenuItem icon={Share2} color="text-amber-600" bg="bg-amber-50" label={t('share_app')} onClick={handleShareApp} />
           <MenuItem icon={Star} color="text-amber-500" bg="bg-amber-50" label={t('rate_app')} value={rating ? `${toBangla(rating)}★` : undefined} onClick={() => setIsRateModalOpen(true)} />
         </div>
@@ -495,7 +512,7 @@ export default function MenuPage({
                   
                   <div className="flex flex-col gap-1.5 shrink-0 items-end">
                     {!bizActive && (
-                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-blue-50 text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
+                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-da-depotBg text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
                     )}
                     {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
@@ -628,9 +645,9 @@ export default function MenuPage({
 
       {/* শেয়ার/কপি ব্যর্থ হলে ম্যানুয়াল কপির লিংক */}
       {shareFallbackUrl && (
-        <Modal title="অ্যাপের লিংক কপি করুন" onClose={() => setShareFallbackUrl('')}>
+        <Modal title="অ্যাপটি শেয়ার করুন" onClose={() => setShareFallbackUrl('')}>
           <div className="flex flex-col gap-3">
-            <p className="text-sm text-da-textMuted">স্বয়ংক্রিয়ভাবে কপি করা যায়নি। নিচের লিংকটি চেপে ধরে সিলেক্ট করে কপি করুন:</p>
+            <p className="text-sm text-da-textMuted">নিচের লিংকটি কপি করে পাঠান, অথবা শেয়ার বোতামে চাপ দিন:</p>
             <input
               readOnly
               autoFocus
@@ -640,13 +657,16 @@ export default function MenuPage({
               className="w-full border border-da-cardBorder rounded-lg p-2.5 text-sm bg-da-depotBg outline-none"
             />
             <button
-              onClick={async () => {
-                try { await navigator.clipboard.writeText(shareFallbackUrl); showToast('শেয়ার লিংক কপি হয়েছে!'); setShareFallbackUrl(''); }
-                catch { showToast('কপি করা যায়নি — লিংকটি সিলেক্ট করে ম্যানুয়ালি কপি করুন।', 'error'); }
-              }}
+              onClick={handleCopyShareLink}
               className="w-full bg-da-depotNavy text-white py-3 rounded-xl font-bold active:scale-95 transition"
             >
-              আবার কপি করার চেষ্টা করুন
+              লিংক কপি করুন
+            </button>
+            <button
+              onClick={handleNativeShare}
+              className="w-full bg-white border border-da-cardBorder text-da-depotNavy py-3 rounded-xl font-bold active:scale-95 transition"
+            >
+              শেয়ার করুন
             </button>
           </div>
         </Modal>

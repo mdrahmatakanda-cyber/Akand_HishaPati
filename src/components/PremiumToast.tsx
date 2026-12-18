@@ -1,5 +1,6 @@
 import { CheckCircle2, AlertTriangle, X } from 'lucide-react';
 import { useEffect, useState, useCallback } from 'react';
+import { friendlyErrorMessage } from '../lib/utils';
 
 interface PremiumToastProps {
   show: boolean;
@@ -106,7 +107,8 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
 }
 
 export function showAppToast(message: string, type: 'success' | 'error' = 'success') {
-  window.dispatchEvent(new CustomEvent('app-toast', { detail: { message, type } }));
+  const safe = type === 'error' ? friendlyErrorMessage(message) : message;
+  window.dispatchEvent(new CustomEvent('app-toast', { detail: { message: safe, type } }));
 }
 
 export function GlobalToast() {

@@ -322,11 +322,11 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
 
         {/* মূল মডিউল গ্রিড (১৩টি) */}
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm overflow-hidden shrink-0 mt-1">
-          <div className="bg-gradient-to-r from-blue-50 to-white px-3 py-2 border-b border-da-cardBorder flex items-center gap-2">
+          <div className="bg-gradient-to-r from-da-depotBg to-white px-3 py-2 border-b border-da-cardBorder flex items-center gap-2">
             <div className="w-1.5 h-4 bg-gradient-to-b from-da-depotAmber to-da-depotBlue rounded-full"></div>
             <h3 className="font-bold text-[12px] text-da-depotNavy">ডিপো অপারেশনস</h3>
           </div>
-          <div className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-blue-50">
+          <div className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
             <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />
             <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />
             <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('sr')} />
@@ -377,7 +377,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
           ) : recentActivities.length === 0 ? (
             <div className="flex flex-col items-center py-4">
-              <div className="w-12 h-12 rounded-full bg-blue-50 flex items-center justify-center mb-2">
+              <div className="w-12 h-12 rounded-full bg-da-depotBg flex items-center justify-center mb-2">
                 <ReceiptText size={22} className="text-da-depotBlue/60" />
               </div>
               <div className="text-center text-[11px] text-da-textMuted font-bold">
@@ -394,10 +394,10 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
                     else if (act.type === 'purchase') onNavigate('purchase_details', act.id);
                     else onNavigate('expense_khata');
                   }}
-                  className="flex justify-between items-center bg-da-depotBg hover:bg-blue-50/50 p-2 rounded-xl border border-da-cardBorder cursor-pointer active:scale-[0.98] transition-all"
+                  className="flex justify-between items-center bg-da-depotBg hover:bg-da-depotBg/50 p-2 rounded-xl border border-da-cardBorder cursor-pointer active:scale-[0.98] transition-all"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${act.type === 'sale' ? 'bg-emerald-100 text-emerald-700' : act.type === 'purchase' ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'}`}>
+                    <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${act.type === 'sale' ? 'bg-emerald-100 text-emerald-700' : act.type === 'purchase' ? 'bg-da-depotBg text-da-depotNavy' : 'bg-red-100 text-red-700'}`}>
                       {act.type === 'sale' ? <ReceiptText size={16} /> : act.type === 'purchase' ? <ShoppingBag size={16} /> : <Banknote size={16} />}
                     </div>
                     <div className="min-w-0">
@@ -405,7 +405,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
                       <p className="text-[11px] text-da-textMuted mt-0.5">{act.date ? new Date(act.date).toLocaleDateString('en-GB') : ''}</p>
                     </div>
                   </div>
-                  <span className={`font-black text-[12px] shrink-0 pl-2 ${act.type === 'sale' ? 'text-emerald-700' : act.type === 'purchase' ? 'text-blue-700' : 'text-red-700'}`}>
+                  <span className={`font-black text-[12px] shrink-0 pl-2 ${act.type === 'sale' ? 'text-emerald-700' : act.type === 'purchase' ? 'text-da-depotNavy' : 'text-red-700'}`}>
                     {act.type === 'sale' ? '+' : '-'} ৳{formatMoney(act.amount)}
                   </span>
                 </div>

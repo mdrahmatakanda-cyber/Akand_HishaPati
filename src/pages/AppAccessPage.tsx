@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { ModeBadge, storedAppMode } from '../components/ui';
 import {
   ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus,
   Check, Calendar, Image as ImageIcon, Save,
   ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
-import { toBangla } from '../lib/utils';
+import { toBangla, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -144,7 +145,7 @@ export default function AppAccessPage({ onBack }: Props) {
         setPendingUsers(scoped);
       }
     } catch (error: any) {
-      setLoadError(error.message || 'তথ্য আনা যায়নি');
+      setLoadError(friendlyErrorMessage(error, 'তথ্য আনা যায়নি'));
     } finally {
       setIsLoading(false);
     }
@@ -578,7 +579,7 @@ export default function AppAccessPage({ onBack }: Props) {
               {view === 'add_user' && 'নতুন ইউজার যুক্ত করুন'}
               {view === 'responsibility' && 'ইউজারের দায়িত্ব সেট করুন'}
               {view === 'add_role' && 'নতুন পদবী যোগ করুন'}
-            </h1>
+            </h1><ModeBadge mode={storedAppMode()} />
           </div>
           <button onClick={() => showToast('স্টাফ আমন্ত্রণ করুন বা অ্যাকাউন্ট তৈরি করুন; অপেক্ষমাণ স্টাফ এখান থেকেই অনুমোদন পাবে। পদবীর দায়িত্ব থেকে কোন স্ক্রিনে অনুমতি থাকবে তা ঠিক করুন।')} aria-label="সাহায্য" className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
         </div>

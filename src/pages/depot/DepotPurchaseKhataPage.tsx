@@ -5,7 +5,7 @@ import TransactionDetailsPage from '../TransactionDetailsPage';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals } from '../../lib/utils';
+import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals, friendlyErrorMessage } from '../../lib/utils';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
 import { ModeBadge } from '../../components/ui';
 import { fetchCompaniesWithDue, queryWithFallbacks } from '../../lib/db';
@@ -83,10 +83,10 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
       const warnings: string[] = [];
       if ((purPart as any).error) {
         console.error('Depot purchases fetch error:', (purPart as any).error);
-        setLoadError((purPart as any).error?.message || String((purPart as any).error));
+        setLoadError(friendlyErrorMessage((purPart as any).error));
       }
-      if ((supPart as any).error) warnings.push(`সাপ্লায়ারের দেনা লোড হয়নি: ${(supPart as any).error.message || (supPart as any).error}`);
-      if ((compPart as any).error) warnings.push(`কোম্পানির দেনা লোড হয়নি: ${(compPart as any).error.message || (compPart as any).error}`);
+      if ((supPart as any).error) warnings.push('সাপ্লায়ারের দেনা লোড হয়নি — ' + friendlyErrorMessage((supPart as any).error));
+      if ((compPart as any).error) warnings.push('কোম্পানির দেনা লোড হয়নি — ' + friendlyErrorMessage((compPart as any).error));
       if ((compPart as any).warning) warnings.push((compPart as any).warning);
       setLoadWarnings(warnings);
       // M-17: বাকির মোট পার্টি ব্যালেন্স থেকে (সাপ্লায়ার + কোম্পানি) —
@@ -113,7 +113,13 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
 
   const totalPurchaseAmount = filteredPurchases.reduce((a, p) => a + Number(p.total_amount ?? p.grand_total ?? 0), 0);
   const totalPaidAmount = filteredPurchases.reduce((a, p) => a + Number(p.paid_amount ?? 0), 0);
-  const totalDueAmount = partyTotals.due;
+  // ড্যাশবোর্ডের দেনার একই নিয়ম: পার্টি ব্যালেন্সের বাইরে খোলা কেনার
+  // বাকি (কোম্পানি-হিসাব নয়, সাপ্লায়ার ব্যালেন্সে ধরা নয়) — না হলে
+  // এই কার্ডে ০ আর ড্যাশবোর্ডে আসল দেনা দেখিয়ে বিভ্রান্তি হতো।
+  const unlinkedDue = purchases
+    .filter((x: any) => Number(x.due_amount || 0) > 0 && !String(x.note || '').includes('[কোম্পানি-হিসাব:') && !x.company_id)
+    .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
+  const totalDueAmount = partyTotals.due + unlinkedDue;
 
   if (selectedPurchaseId) {
     return (
@@ -167,7 +173,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
               <div className="bg-white border border-da-cardBorder rounded-xl px-3 py-2 shadow-sm shrink-0 flex justify-between items-center text-[11px] font-bold">
                 <span className="text-da-textMuted">মোট ক্রয়: <span className="text-da-red">৳{formatMoney(totalPurchaseAmount)}</span></span>
                 <span className="text-da-textMuted">জমা: <span className="text-da-textDark">৳{formatMoney(totalPaidAmount)}</span></span>
-                <span className="text-da-textMuted">বর্তমান দেনা (সাপ্লায়ার+কোম্পানি): <span className="text-da-red">৳{formatMoney(totalDueAmount)}</span>{partyTotals.advance > 0 ? ` • অগ্রিম ৳${formatMoney(partyTotals.advance)}` : ''}</span>
+                <span className="text-da-textMuted">মোট দেনা (সাপ্লায়ার+কোম্পানি+খোলা কেনার বাকি, ড্যাশবোর্ডের মতোই): <span className="text-da-red">৳{formatMoney(totalDueAmount)}</span>{partyTotals.advance > 0 ? ` • অগ্রিম ৳${formatMoney(partyTotals.advance)}` : ''}</span>
               </div>
             )}
 

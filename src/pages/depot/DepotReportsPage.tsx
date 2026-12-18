@@ -400,11 +400,11 @@ export default function DepotReportsPage({ onBack }: Props) {
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 shrink-0">
-          <SummaryCard title="মোট ইনভেস্ট (প্রারম্ভিক+পরের, সর্বমোট)" value={reportData.totalInvestment} icon={Wallet} color="#1565C0" bg="bg-gradient-to-br from-[#FAF5FF] to-white" border="border-purple-200" textColor="text-purple-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'investment', title: 'মোট ইনভেস্টের বিস্তারিত (সর্বমোট)' }); setIsDetailModalOpen(true); }} />
-          <SummaryCard title="মোট ক্রয়" value={reportData.totalPurchases} icon={ShoppingBag} color="#1565C0" bg="bg-gradient-to-br from-blue-50 to-white" border="border-blue-200" textColor="text-blue-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'purchases', title: 'মোট ক্রয়ের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title="মোট ইনভেস্ট (প্রারম্ভিক+পরের, সর্বমোট)" value={reportData.totalInvestment} icon={Wallet} color="#1565C0" bg="bg-gradient-to-br from-da-depotBg to-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'investment', title: 'মোট ইনভেস্টের বিস্তারিত (সর্বমোট)' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title="মোট ক্রয়" value={reportData.totalPurchases} icon={ShoppingBag} color="#1565C0" bg="bg-gradient-to-br from-da-depotBg to-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'purchases', title: 'মোট ক্রয়ের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট বিক্রি" value={reportData.totalSales} icon={TrendingUp} color="#2E7D32" bg="bg-gradient-to-br from-[#F0FDF4] to-white" border="border-green-200" textColor="text-green-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'sales', title: 'মোট বিক্রির বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট খরচ" value={reportData.totalExpenses} icon={Banknote} color="#D32F2F" bg="bg-gradient-to-br from-[#FEF2F2] to-white" border="border-red-200" textColor="text-red-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'expenses', title: 'মোট খরচের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
-          <SummaryCard title="গাড়ি ভাড়া উদ্বৃত্ত" value={reportData.transportSurplus} icon={Truck} color="#0891B2" bg="bg-gradient-to-br from-[#ECFEFF] to-white" border="border-cyan-200" textColor="text-cyan-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title="গাড়ি ভাড়া উদ্বৃত্ত" value={reportData.transportSurplus} icon={Truck} color="#0891B2" bg="bg-gradient-to-br from-[#ECFEFF] to-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট লাভ (ডিপো, নির্বাচিত সময়)" value={reportData.totalProfit} icon={Target} color="#047857" bg="bg-gradient-to-br from-[#F0FDFA] to-white" border="border-teal-200" textColor="text-teal-700" isLoading={isLoading} onClick={() => { setDetailType({ key: 'profit', title: 'লাভ-ক্ষতির হিসাব' }); setIsDetailModalOpen(true); }} />
         </div>
 
@@ -428,10 +428,10 @@ export default function DepotReportsPage({ onBack }: Props) {
                     else if (tx.type === 'purchase') setSelectedTx({ id: String(tx.id), type: 'purchase' });
                     else openExpenseReceipt(tx);
                   }}
-                  className="flex justify-between items-center bg-da-depotBg hover:bg-blue-50/40 p-2 rounded-xl border border-da-cardBorder cursor-pointer active:scale-[0.98] transition-all"
+                  className="flex justify-between items-center bg-da-depotBg hover:bg-da-depotBg/40 p-2 rounded-xl border border-da-cardBorder cursor-pointer active:scale-[0.98] transition-all"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.type === 'sale' ? 'bg-green-100 text-green-600' : tx.type === 'purchase' ? 'bg-blue-100 text-blue-600' : 'bg-red-100 text-red-600'}`}>
+                    <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.type === 'sale' ? 'bg-green-100 text-green-600' : tx.type === 'purchase' ? 'bg-da-depotBg text-da-depotNavy' : 'bg-red-100 text-red-600'}`}>
                       {tx.type === 'sale' ? <TrendingUp size={14} /> : tx.type === 'purchase' ? <ShoppingBag size={14} /> : <Banknote size={14} />}
                     </div>
                     <div className="min-w-0">
@@ -440,7 +440,7 @@ export default function DepotReportsPage({ onBack }: Props) {
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0 pl-2">
-                    <span className={`font-black text-[12px] ${tx.type === 'sale' ? 'text-green-600' : tx.type === 'purchase' ? 'text-blue-600' : 'text-red-600'}`}>
+                    <span className={`font-black text-[12px] ${tx.type === 'sale' ? 'text-green-600' : tx.type === 'purchase' ? 'text-da-depotNavy' : 'text-red-600'}`}>
                       {tx.type === 'sale' ? '+' : '-'} ৳ {formatMoney(tx.amount)}
                     </span>
                     <ChevronRight size={14} className="text-gray-400" />
@@ -533,7 +533,7 @@ export default function DepotReportsPage({ onBack }: Props) {
                       else if (row.id === 'pr3') setDetailType({ key: 'expenses', title: 'মোট খরচের বিস্তারিত' });
                       else if (row.id === 'pr4') setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' });
                     }}
-                    className={`bg-white p-3 rounded-xl border border-da-cardBorder flex justify-between items-center font-bold text-sm ${row.id !== 'pr5' ? 'cursor-pointer hover:bg-blue-50/40 active:scale-[0.98]' : 'bg-emerald-50/40 border-emerald-200'} transition-all`}
+                    className={`bg-white p-3 rounded-xl border border-da-cardBorder flex justify-between items-center font-bold text-sm ${row.id !== 'pr5' ? 'cursor-pointer hover:bg-da-depotBg/40 active:scale-[0.98]' : 'bg-emerald-50/40 border-emerald-200'} transition-all`}
                   >
                     <span className="flex items-center gap-1.5">{row.label} {row.id !== 'pr5' && <ChevronRight size={14} className="text-gray-400" />}</span>
                     <span className={row.id === 'pr5' ? 'text-emerald-700 font-black' : 'text-da-depotBlue'}>৳ {formatMoney(row.value)}</span>
@@ -560,7 +560,7 @@ export default function DepotReportsPage({ onBack }: Props) {
                         openExpenseReceipt(item);
                       }
                     }}
-                    className={`bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm flex justify-between items-center ${detailType.key !== 'investment' ? 'cursor-pointer hover:bg-blue-50/40 active:scale-[0.98]' : ''} transition-all`}
+                    className={`bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm flex justify-between items-center ${detailType.key !== 'investment' ? 'cursor-pointer hover:bg-da-depotBg/40 active:scale-[0.98]' : ''} transition-all`}
                   >
                     <div className="min-w-0 pr-2">
                       <p className="font-bold text-sm text-da-textDark truncate">{item.title || item.receipt_no || item.challan_no || item.expense_type || item.name || 'লেনদেন'}</p>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { ModeBadge } from '../../components/ui';
 import { 
   ArrowLeft, Plus, Search, Loader2, X, Gift, 
   Trash2, FileText, ArrowDownLeft, ArrowUpRight, ChevronRight
@@ -307,7 +308,7 @@ export default function DepotBonusPage({ onBack }: Props) {
         <div className="px-3 py-2.5 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
-            <h1 className="font-bold text-lg">ডিপো বোনাস খাতা</h1>
+            <h1 className="font-bold text-lg">ডিপো বোনাস খাতা</h1><ModeBadge mode="depot" />
           </div>
           <button
             onClick={() => {
@@ -348,8 +349,8 @@ export default function DepotBonusPage({ onBack }: Props) {
             <span className="text-[11px] font-bold text-red-800">মোট বিতরণ বোনাস</span>
             <span className="font-black text-sm text-red-600 mt-0.5">-{toBangla(totalOutwardBags)} পিস</span>
           </div>
-          <div className="bg-blue-50 border border-blue-200 rounded-xl p-2 flex flex-col items-center text-center">
-            <span className="text-[11px] font-bold text-blue-800">অবশিষ্ট বোনাস</span>
+          <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-2 flex flex-col items-center text-center">
+            <span className="text-[11px] font-bold text-da-depotNavy">অবশিষ্ট বোনাস</span>
             <span className="font-black text-sm text-da-depotBlue mt-0.5">{toBangla(surplusBags)} পিস</span>
           </div>
         </div>
@@ -380,7 +381,7 @@ export default function DepotBonusPage({ onBack }: Props) {
                 <div 
                   key={entry.id} 
                   onClick={() => { setSelectedEntry(entry); setIsDetailModalOpen(true); }}
-                  className="bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition-transform hover:bg-blue-50/30"
+                  className="bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition-transform hover:bg-da-depotBg/30"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${entry.entry_type === 'inward' ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>

@@ -196,7 +196,7 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
                     <p className="text-[11px] text-gray-600 truncate mt-0.5">{item.itemNames}</p>
                     <div className="flex gap-1 mt-1">
                       <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{item.category}</span>
-                      <span className="text-[11px] font-bold text-da-depotBlue bg-blue-50 px-1.5 py-0.5 rounded border border-da-cardBorder">{item.company}</span>
+                      <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">{item.company}</span>
                     </div>
                   </div>
                   <div className="text-right flex flex-col items-end shrink-0">
@@ -239,9 +239,9 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
               <div>
                 <p className="text-xs font-bold text-gray-600 mb-2 border-b pb-1">কোম্পানি</p>
                 <div className="flex flex-col gap-1.5">
-                  <button onClick={() => setSelectedCompany(null)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${!selectedCompany ? 'border-da-depotBlue bg-blue-50 text-da-depotBlue' : 'border-gray-200 text-gray-700'}`}>সব কোম্পানি {!selectedCompany && <Check size={16}/>}</button>
+                  <button onClick={() => setSelectedCompany(null)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${!selectedCompany ? 'border-da-depotBlue bg-da-depotBg text-da-depotBlue' : 'border-gray-200 text-gray-700'}`}>সব কোম্পানি {!selectedCompany && <Check size={16}/>}</button>
                   {allCompanies.map(comp => (
-                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-da-depotBlue bg-blue-50 text-da-depotBlue' : 'border-gray-200 text-gray-700'}`}>{comp} {selectedCompany === comp && <Check size={16}/>}</button>
+                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-da-depotBlue bg-da-depotBg text-da-depotBlue' : 'border-gray-200 text-gray-700'}`}>{comp} {selectedCompany === comp && <Check size={16}/>}</button>
                   ))}
                 </div>
               </div>

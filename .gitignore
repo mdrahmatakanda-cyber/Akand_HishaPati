@@ -27,4 +27,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Zip files never go to GitHub
 *.zip

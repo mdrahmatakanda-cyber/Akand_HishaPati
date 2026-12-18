@@ -8,6 +8,7 @@ import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_ME
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
 import { showAppToast } from './PremiumToast';
+import { ModeBadge, storedAppMode } from './ui';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, dedupeNamed } from '../lib/db';
 import { ReceiptModal, getMergedReceiptSettings, formatReceiptNumber, type ReceiptData, type ReceiptTypeKey } from '../pages/ReceiptModal';
@@ -360,7 +361,7 @@ export default function TransactionEngine({
             </button>
             <div>
               <h2 className="font-bold text-base sm:text-lg">{isGatePassReady ? "রিসিপ্ট প্রিভিউ" : `${title} - ধাপ ${toBangla(step)}`}</h2>
-              <p className="text-[11px] text-cyan-200">আকন্দ হিসাবপাতি</p>
+              <p className="text-[11px] text-white/75 flex items-center gap-2">আকন্দ হিসাবপাতি <ModeBadge mode={storedAppMode()} /></p>
             </div>
           </div>
           
@@ -621,7 +622,7 @@ export default function TransactionEngine({
                 <p className="text-xs font-bold text-gray-500 mb-2 border-b border-gray-200 pb-1">কোম্পানি</p>
                 <div className="flex flex-col gap-1.5">
                   {allCompanies.map(comp => (
-                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-da-depotNavy bg-blue-50 text-da-textDark font-bold' : 'border-gray-200 text-gray-500'}`}>
+                    <button key={comp} onClick={() => setSelectedCompany(comp)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCompany === comp ? 'border-da-depotNavy bg-da-depotBg text-da-textDark font-bold' : 'border-gray-200 text-gray-500'}`}>
                       {comp} {selectedCompany === comp && <CheckCircle size={16}/>}
                     </button>
                   ))}

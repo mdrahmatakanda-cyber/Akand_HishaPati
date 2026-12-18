@@ -444,7 +444,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                         <h3 className="font-bold text-sm text-gray-800 truncate">{prod.name}</h3>
                         <div className="flex flex-wrap gap-1 mt-1">
                           <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{catName}</span>
-                          <span className="text-[11px] font-bold text-da-depotBlue bg-blue-50 px-1.5 py-0.5 rounded border border-da-cardBorder">{compName}</span>
+                          <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">{compName}</span>
                         </div>
                       </div>
                     </div>
@@ -546,7 +546,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                   <select value={formData.category_id} onChange={e => setFormData({...formData, category_id: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="">সিলেক্ট করুন</option>{categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
                 </div>
                 <div>
-                  <div className="flex justify-between items-center mb-1"><label className="text-xs font-bold text-gray-600">কোম্পানি <span className="text-red-500">*</span></label><button onClick={() => { setModalType('master_data'); setMasterTab('company'); }} className="text-[11px] font-bold text-da-depotBlue bg-blue-50 px-1.5 py-0.5 rounded border border-da-cardBorder flex items-center gap-0.5"><Plus size={10}/> নতুন</button></div>
+                  <div className="flex justify-between items-center mb-1"><label className="text-xs font-bold text-gray-600">কোম্পানি <span className="text-red-500">*</span></label><button onClick={() => { setModalType('master_data'); setMasterTab('company'); }} className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder flex items-center gap-0.5"><Plus size={10}/> নতুন</button></div>
                   <select value={formData.company_id} onChange={e => setFormData({...formData, company_id: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="">সিলেক্ট করুন</option>{companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
                 </div>
               </div>

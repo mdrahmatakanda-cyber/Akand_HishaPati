@@ -165,7 +165,7 @@ export default function ContactsPage({ onBack }: Props) {
               {pagedContacts.map((contact) => (
               <div key={contact.id} className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 bg-blue-50 rounded-full flex items-center justify-center text-da-depotBlue shrink-0">
+                  <div className="w-10 h-10 bg-da-depotBg rounded-full flex items-center justify-center text-da-depotBlue shrink-0">
                     <User size={20} />
                   </div>
                   <div className="min-w-0">

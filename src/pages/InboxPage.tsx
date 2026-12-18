@@ -67,7 +67,7 @@ export default function InboxPage({ onBack }: InboxProps) {
       case 'success': return { icon: CheckCircle2, color: "text-green-500", bg: "bg-green-50" };
       case 'warning': return { icon: AlertCircle, color: "text-amber-500", bg: "bg-amber-50" };
       case 'error': return { icon: AlertCircle, color: "text-red-500", bg: "bg-red-50" };
-      default: return { icon: MessageSquare, color: "text-blue-500", bg: "bg-blue-50" };
+      default: return { icon: MessageSquare, color: "text-blue-500", bg: "bg-da-depotBg" };
     }
   };
 
@@ -109,7 +109,7 @@ export default function InboxPage({ onBack }: InboxProps) {
                   <p className="text-xs text-gray-600 leading-relaxed">{item.message}</p>
                 </div>
                 {!item.is_read && (
-                  <div className="w-2 h-2 rounded-full bg-blue-500 mt-1 shrink-0"></div>
+                  <div className="w-2 h-2 rounded-full bg-da-depotBg0 mt-1 shrink-0"></div>
                 )}
               </div>
             );

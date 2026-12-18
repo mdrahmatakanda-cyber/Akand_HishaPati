@@ -49,14 +49,14 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
 
   const reportItems = [
     { title: 'বিক্রির রিপোর্ট', icon: TrendingUp, color: 'text-green-600', bg: 'bg-green-100', type: 'sale' },
-    { title: 'ক্রয়ের রিপোর্ট', icon: ShoppingBag, color: 'text-blue-600', bg: 'bg-blue-100', type: 'purchase' },
+    { title: 'ক্রয়ের রিপোর্ট', icon: ShoppingBag, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'purchase' },
     { title: 'স্টকের রিপোর্ট', icon: Box, color: 'text-orange-600', bg: 'bg-orange-100', type: 'stock' },
     { title: 'পণ্য রিপোর্ট', icon: Box, color: 'text-amber-600', bg: 'bg-amber-100', type: 'product' },
-    { title: 'সেরা কাস্টমার', icon: Users, color: 'text-indigo-600', bg: 'bg-indigo-100', type: 'best_customer' },
-    { title: 'সেরা কর্মচারী', icon: UserSquare2, color: 'text-purple-600', bg: 'bg-purple-100', type: 'best_employee' },
+    { title: 'সেরা কাস্টমার', icon: Users, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'best_customer' },
+    { title: 'সেরা কর্মচারী', icon: UserSquare2, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'best_employee' },
     { title: 'লাভ ক্ষতি রিপোর্ট', icon: ArrowDownUp, color: 'text-red-600', bg: 'bg-red-100', type: 'profit_loss' },
     { title: 'খরচের রিপোর্ট', icon: Wallet, color: 'text-yellow-600', bg: 'bg-yellow-100', type: 'expense' },
-    { title: 'সাপ্লায়ার রিপোর্ট', icon: Truck, color: 'text-cyan-600', bg: 'bg-cyan-100', type: 'supplier' },
+    { title: 'সাপ্লায়ার রিপোর্ট', icon: Truck, color: 'text-da-depotNavy', bg: 'bg-da-depotBg', type: 'supplier' },
     { title: 'আয়ের রিপোর্ট', icon: Banknote, color: 'text-emerald-600', bg: 'bg-emerald-100', type: 'income' },
   ];
 
@@ -371,7 +371,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                             </div>
                           </div>
                         ))}
-                        <div className="bg-blue-50 border border-da-depotBlue/30 rounded-lg p-2.5 flex justify-between items-center mt-1">
+                        <div className="bg-da-depotBg border border-da-depotBlue/30 rounded-lg p-2.5 flex justify-between items-center mt-1">
                           <span className="font-bold text-sm text-gray-800">সর্বমোট কোম্পানি লাভ/লস:</span>
                           <span className={`font-black text-base ${totalCompanyProfit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                             ৳{formatMoney(Math.abs(totalCompanyProfit))}

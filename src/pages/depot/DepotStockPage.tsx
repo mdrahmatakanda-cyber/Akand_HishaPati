@@ -4,7 +4,7 @@ import {
   X, ScanBarcode, Tag, Building2, Package, Loader2, List, Truck, ReceiptText, Plus, Edit2, Printer, Share2, Download, ShieldCheck, Percent, AlignLeft, AlertCircle
 } from 'lucide-react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock } from '../../lib/utils';
+import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -114,6 +114,13 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, total_amount, created_at')
               .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`)
               .order('created_at', { ascending: false }).limit(50),
+            // destination_depot_id কলাম না থাকলে (SQL 09-এর আগে) to_depot_id দিয়ে,
+            // তাও না থাকলে শুধু এই ডিপো থেকে পাঠানো ট্রান্সফার — ইতিহাস ভাঙবে না।
+            () => supabase.from('depot_transfers').select('id, from_depot_id, to_depot_id, total_amount, created_at')
+              .or(`from_depot_id.eq.${bizId},to_depot_id.eq.${bizId}`)
+              .order('created_at', { ascending: false }).limit(50),
+            () => supabase.from('depot_transfers').select('*')
+              .eq('from_depot_id', bizId).limit(50),
           ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
           supabase.from('suppliers').select('id, name').eq('business_id', bizId),
           supabase.from('customers').select('id, name').eq('business_id', bizId),
@@ -122,7 +129,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
         const failed = [purPart, salePart, trnPart].filter((x: any) => x.error) as any[];
         if (failed.length) {
-          setHistoryWarning('স্টক ইতিহাসের কিছু অংশ লোড হয়নি: ' + failed.map(x => x.error?.message || x.error).join(' | '));
+          setHistoryWarning('স্টক ইতিহাসের কিছু অংশ লোড হয়নি — ' + friendlyErrorMessage(failed[0].error));
         }
         const supMap = new Map((supRes.data || []).map((x: any) => [x.id, x.name]));
         const custMap = new Map((custRes.data || []).map((x: any) => [x.id, x.name]));
@@ -140,7 +147,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
         setHistoryData(combined);
       })().catch((error: any) => {
-        setHistoryWarning('স্টক ইতিহাস লোড হয়নি: ' + (error?.message || error));
+        setHistoryWarning('স্টক ইতিহাস লোড হয়নি — ' + friendlyErrorMessage(error));
       });
 
       // ধাপ ৫: db.ts helper — শূন্য-স্টকের পণ্যও আসে (ফিল্টার নেই),
@@ -163,7 +170,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       void historyPromise;
     } catch (error: any) {
       console.error("Stock fetch error:", error);
-      setLoadError(error?.message || String(error));
+      setLoadError(friendlyErrorMessage(error));
       setIsLoading(false);
     }
   };
@@ -346,7 +353,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
   const getTypeIcon = (type: string) => {
     if (type === 'stock_in') return <Package size={20} className="text-green-600" />;
-    if (type === 'sale') return <ReceiptText size={20} className="text-blue-600" />;
+    if (type === 'sale') return <ReceiptText size={20} className="text-da-depotNavy" />;
     if (type === 'transfer_in') return <Truck size={20} className="text-teal-600" />;
     return <Truck size={20} className="text-orange-600" />;
   };
@@ -361,7 +368,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
   const getTypeColor = (type: string) => {
     if (type === 'stock_in') return 'bg-green-50 text-green-700 border-green-200';
-    if (type === 'sale') return 'bg-blue-50 text-blue-700 border-blue-200';
+    if (type === 'sale') return 'bg-da-depotBg text-da-depotNavy border-da-cardBorder';
     if (type === 'transfer_in') return 'bg-teal-50 text-teal-700 border-teal-200';
     return 'bg-orange-50 text-orange-700 border-orange-200';
   };
@@ -489,7 +496,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           <button onClick={handlePrintHistory} className="flex-1 max-w-[150px] bg-gray-100 text-gray-800 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-gray-200 transition">
             <Printer size={18} /> প্রিন্ট
           </button>
-          <button onClick={handleDownloadHistory} className="flex-1 max-w-[150px] bg-blue-50 text-blue-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-blue-100 border border-blue-200 transition">
+          <button onClick={handleDownloadHistory} className="flex-1 max-w-[150px] bg-da-depotBg text-da-depotNavy py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-da-depotBg border border-da-cardBorder transition">
             <Download size={18} /> PDF
           </button>
           <button onClick={handleShareHistory} className="flex-1 max-w-[150px] bg-green-50 text-green-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-green-100 border border-green-200 transition">
@@ -530,14 +537,14 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                 <h2 className="font-bold text-lg text-gray-800 leading-tight">{selectedProductDetails.name}</h2>
                 <div className="flex gap-1.5 mt-2 flex-wrap">
                   <span className="text-[11px] font-bold bg-teal-50 text-teal-700 px-2 py-0.5 rounded border border-teal-200">{selectedProductDetails.category}</span>
-                  <span className="text-[11px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-200">{selectedProductDetails.company}</span>
+                  <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{selectedProductDetails.company}</span>
                   <span className="text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-300">একক: {selectedProductDetails.unit || 'পিস'}</span>
                 </div>
               </div>
             </div>
 
-            <div className="bg-blue-50 border border-blue-200 p-3 rounded-lg mt-3">
-              <label className="text-xs font-bold text-blue-900 mb-1.5 flex items-center gap-1"><AlertCircle size={14}/> স্টক আপডেট</label>
+            <div className="bg-da-depotBg border border-da-cardBorder p-3 rounded-lg mt-3">
+              <label className="text-xs font-bold text-da-depotNavy mb-1.5 flex items-center gap-1"><AlertCircle size={14}/> স্টক আপডেট</label>
               <div className="flex gap-2">
                 <input 
                   type="number" 

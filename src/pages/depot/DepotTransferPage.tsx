@@ -356,12 +356,21 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
         // ডিপো-টু-ডিপো: শুধু উৎস ডিপোর স্টক কমে (source-only minus)।
         if (!data.partyId) throw new Error('গন্তব্য ডিপো নির্বাচন করুন');
         if (data.partyId === bizId) throw new Error('নিজের ডিপোতে ট্রান্সফার করা যাবে না');
-        const { data: trnData, error: trnErr } = await supabase.from('depot_transfers').insert([{
-          from_depot_id: bizId,
-          to_depot_id: data.partyId,
-          destination_depot_id: data.partyId,
-          total_amount: total,
-        }]).select('id').single();
+        // destination/to কলামের যেকোনোটি না থাকলে (SQL 09-এর আগে) বাদ দিয়ে
+        // আবার চেষ্টা — ট্রান্সফার আটকাবে না।
+        let trnData: any = null; let trnErr: any = null;
+        const trnPayloads: any[] = [
+          { from_depot_id: bizId, to_depot_id: data.partyId, destination_depot_id: data.partyId, total_amount: total },
+          { from_depot_id: bizId, to_depot_id: data.partyId, total_amount: total },
+          { from_depot_id: bizId, destination_depot_id: data.partyId, total_amount: total },
+          { from_depot_id: bizId, total_amount: total },
+        ];
+        for (const payload of trnPayloads) {
+          const res = await supabase.from('depot_transfers').insert([payload]).select('id').single();
+          trnData = res.data; trnErr = res.error;
+          if (!trnErr) break;
+          if (!/does not exist|schema cache/i.test(String(trnErr.message || ''))) break;
+        }
         if (trnErr) throw trnErr;
         const transferId = (trnData as any)?.id;
         const changedStock: { id: string; prev: number }[] = [];

@@ -365,7 +365,7 @@ export default function DepotExpensePage({ onBack }: Props) {
                         {loadingDocKey === item.receipt_url ? <Loader2 size={14} className="animate-spin" /> : <ExternalLink size={14} />}
                       </button>
                     )}
-                    <button onClick={(e) => { e.stopPropagation(); openForm(item); }} className="p-1 text-da-depotBlue hover:bg-blue-50 rounded" title="এডিট">
+                    <button onClick={(e) => { e.stopPropagation(); openForm(item); }} className="p-1 text-da-depotBlue hover:bg-da-depotBg rounded" title="এডিট">
                       <Edit3 size={14} />
                     </button>
                     <button onClick={(e) => { e.stopPropagation(); setDeleteConfirmId(item.id); }} className="p-1 text-da-textMuted hover:text-da-red" title="ডিলিট">

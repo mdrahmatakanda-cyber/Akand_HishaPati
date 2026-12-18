@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { ModeBadge } from '../../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
   X, Loader2, Phone, MapPin, FileText, Image as ImageIcon, Edit3,
@@ -1367,7 +1368,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             <div>
               <h1 className="font-bold text-lg leading-tight">
                 {selectedCompany ? 'কোম্পানি প্রোফাইল' : selectedSupplier ? 'সাপ্লায়ার প্রোফাইল' : 'কোম্পানি ও সাপ্লায়ার'}
-              </h1>
+              </h1><ModeBadge mode="depot" />
             </div>
           </div>
           {!selectedCompany && !selectedSupplier && (
@@ -1607,9 +1608,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">{receivableFromCompany < 0 ? 'পাওনা খাত (সমন্বয় বেশি — ঋণাত্মক)' : 'পাওনা খাত (কমিশন/ভাড়া/বেতন ইত্যাদি)'}</span>
                   <span className={`font-black text-sm ${receivableFromCompany < 0 ? 'text-da-red' : 'text-emerald-700'}`}>৳{formatMoney(receivableFromCompany)}</span>
                 </div>
-                <div className="bg-blue-50 p-2 rounded-lg border border-blue-200 flex flex-col items-center text-center">
-                  <span className="text-[11px] font-bold text-blue-700 mb-0.5">মোট পেমেন্ট করেছি</span>
-                  <span className="font-black text-sm text-blue-700">৳{formatMoney(totalPaidToCompany)}</span>
+                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                  <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">মোট পেমেন্ট করেছি</span>
+                  <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalPaidToCompany)}</span>
                 </div>
                 <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-da-textMuted mb-0.5">ডিলার/ডিপোতে পাঠানো পণ্যের মোট মূল্য</span>

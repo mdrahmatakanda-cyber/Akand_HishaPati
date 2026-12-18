@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { ModeBadge } from '../../components/ui';
 import { 
   ArrowLeft, Search, Plus, X, Loader2, 
   User, Phone, MapPin, Wallet, 
@@ -213,10 +214,22 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     if (!activeBusiness?.id) return;
     setDepotSummaryLoading(true);
     try {
-      const { data, error } = await supabase.from('depot_transfers').select('*')
-        .or(`from_depot_id.eq.${depotId},destination_depot_id.eq.${depotId},to_depot_id.eq.${depotId}`)
-        .order('created_at', { ascending: false }).limit(10);
-      if (!error) setDepotTransfers(data || []);
+      // destination/to কলাম না থাকলে (SQL 09-এর আগে) সরল রূপে fallback —
+      // সারাংশ খালি দেখাবে না, অন্তত এই ডিপো থেকে পাঠানো ট্রান্সফার আসবে।
+      const attempts = [
+        () => supabase.from('depot_transfers').select('*')
+          .or(`from_depot_id.eq.${depotId},destination_depot_id.eq.${depotId},to_depot_id.eq.${depotId}`)
+          .order('created_at', { ascending: false }).limit(10),
+        () => supabase.from('depot_transfers').select('*')
+          .or(`from_depot_id.eq.${depotId},to_depot_id.eq.${depotId}`).limit(10),
+        () => supabase.from('depot_transfers').select('*')
+          .eq('from_depot_id', depotId).limit(10),
+      ];
+      for (const attempt of attempts) {
+        const { data, error } = await attempt();
+        if (!error) { setDepotTransfers(data || []); break; }
+        if (!/does not exist|schema cache/i.test(String(error.message || ''))) break;
+      }
     } catch (err) {
       console.error('Depot summary fetch error:', err);
     } finally {
@@ -775,7 +788,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
             </button>
             <h1 className="font-bold text-lg">
               {selectedDealer ? 'ডিলার বিস্তারিত' : selectedDepot ? 'ডিপো বিস্তারিত' : 'ডিলার ও ডিপো'}
-            </h1>
+            </h1><ModeBadge mode="depot" />
           </div>
           {selectedDealer && (
             <button onClick={() => openProfileModal(selectedDealer)} className="flex items-center gap-1.5 bg-white/10 hover:bg-white/20 px-2.5 py-1.5 rounded-lg transition active:scale-95">
@@ -998,9 +1011,9 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <ReceiptText size={14} className="text-da-depotBlue"/> সংক্ষিপ্ত হিসাব {selectedDealer.dealer_code ? `(${selectedDealer.dealer_code})` : ''}
               </h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-blue-50 p-2 rounded-lg border border-blue-200 flex flex-col items-center text-center">
-                  <span className="text-[11px] font-bold text-blue-700 mb-0.5">মোট মাল ট্রান্সফার</span>
-                  <span className="font-black text-sm text-blue-700">৳{formatMoney(totalTransferred)}</span>
+                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                  <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">মোট মাল ট্রান্সফার</span>
+                  <span className="font-black text-sm text-da-depotNavy">৳{formatMoney(totalTransferred)}</span>
                 </div>
                 <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">মোট পেমেন্ট / জমা</span>
@@ -1126,9 +1139,9 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <ArrowRightLeft size={16} className="text-da-depotBlue"/> ডিপোর হিসাব
               </h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div className="bg-blue-50 p-2 rounded-lg border border-blue-200 flex flex-col items-center text-center">
-                  <span className="text-[11px] font-bold text-blue-700 mb-0.5">এই ডিপো থেকে পাঠানো</span>
-                  <span className="font-black text-sm text-blue-700">{toBangla(depotOutTransfers.length)} বার • ৳{formatMoney(depotOutTotal)}</span>
+                <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
+                  <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">এই ডিপো থেকে পাঠানো</span>
+                  <span className="font-black text-sm text-da-depotNavy">{toBangla(depotOutTransfers.length)} বার • ৳{formatMoney(depotOutTotal)}</span>
                 </div>
                 <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200 flex flex-col items-center text-center">
                   <span className="text-[11px] font-bold text-emerald-700 mb-0.5">এই ডিপোতে পাওয়া</span>
@@ -1354,9 +1367,9 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                     <div className="bg-white rounded-xl border border-da-cardBorder p-2.5">
                       <h3 className="font-bold text-[11px] text-da-textDark mb-2 flex items-center gap-1.5 border-b border-da-cardBorder pb-1.5"><ReceiptText size={14} className="text-da-depotBlue"/> সংক্ষিপ্ত হিসাব</h3>
                       <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 text-center">
-                        <div className="bg-blue-50 p-2 rounded-lg border border-blue-200">
-                          <span className="block text-[11px] font-bold text-blue-700 mb-0.5">মোট ট্রান্সফার</span>
-                          <span className="font-black text-xs text-blue-700">৳{formatMoney(totalTransferred)}</span>
+                        <div className="bg-da-depotBg p-2 rounded-lg border border-da-cardBorder">
+                          <span className="block text-[11px] font-bold text-da-depotNavy mb-0.5">মোট ট্রান্সফার</span>
+                          <span className="font-black text-xs text-da-depotNavy">৳{formatMoney(totalTransferred)}</span>
                         </div>
                         <div className="bg-emerald-50 p-2 rounded-lg border border-emerald-200">
                           <span className="block text-[11px] font-bold text-emerald-700 mb-0.5">মোট পেমেন্ট</span>

@@ -13,6 +13,15 @@ import { demoPurchases, demoSuppliers, demoCompaniesList } from '../../lib/demoD
 
 interface Props { onBack: () => void; }
 
+// কোম্পানির মাল-গ্রহণে supplier_id থাকে না — নাম আসে companies join
+// থেকে; পুরনো এন্ট্রিতে company_id না থাকলে নোটের
+// [কোম্পানি-হিসাব: id=...;name=...] মার্কার থেকে। না হলে
+// "সাধারণ সাপ্লায়ার" দেখাত (fix round 6)।
+const companyNameFromNote = (note: any): string =>
+  String(note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || '';
+const purchasePartyName = (p: any): string =>
+  p.companies?.name || companyNameFromNote(p.note) || p.suppliers?.name || p.party_name || 'সাধারণ সাপ্লায়ার';
+
 export default function DepotPurchaseKhataPage({ onBack }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
@@ -62,11 +71,11 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
       const [purPart, payablePart] = await Promise.all([
         queryWithFallbacks<any[]>([
           () => supabase.from('purchases')
-            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name)')
+            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name), companies(name)')
             .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
             .order('purchase_date', { ascending: false }),
           () => supabase.from('purchases')
-            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, supplier_id, suppliers(name)')
+            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name)')
             .eq('business_id', bizId).eq('is_depot', true)
             .order('purchase_date', { ascending: false }),
           () => supabase.from('purchases')
@@ -98,8 +107,11 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
 
   const filteredPurchases = purchases.filter(p => {
     const no = p.receipt_no || p.challan_no || p.invoice_no || '';
-    const matchSearch = no.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.suppliers?.name?.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.toLowerCase();
+    const matchSearch = no.toLowerCase().includes(q) ||
+      purchasePartyName(p).toLowerCase().includes(q) ||
+      (p.suppliers?.name || '').toLowerCase().includes(q) ||
+      (p.companies?.name || '').toLowerCase().includes(q);
     return matchSearch && inPeriod(p.purchase_date, activeFilter);
   });
 
@@ -154,7 +166,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
             </div>
             <div className="bg-white border border-da-cardBorder rounded-xl px-3 py-2 flex items-center gap-2 shadow-sm shrink-0">
               <Search size={18} className="text-da-textMuted" />
-              <input type="text" placeholder="চালান বা সাপ্লায়ার খুঁজুন..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full outline-none text-sm bg-transparent" />
+              <input type="text" placeholder="চালান, কোম্পানি বা সাপ্লায়ার খুঁজুন..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="w-full outline-none text-sm bg-transparent" />
             </div>
 
             {(filteredPurchases.length > 0 || totalDueAmount > 0) && (
@@ -206,7 +218,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
                         <div className="w-10 h-10 bg-da-depotBg rounded-lg flex items-center justify-center text-da-depotBlue"><ShoppingBag size={20} /></div>
                         <div>
                           <h3 className="font-bold text-sm text-da-textDark">{invNo}</h3>
-                          <p className="text-[11px] text-da-textMuted mt-0.5">{purchase.suppliers?.name || 'সাধারণ সাপ্লায়ার'} | {formatDate(purchase.purchase_date)}</p>
+                          <p className="text-[11px] text-da-textMuted mt-0.5">{purchasePartyName(purchase)} | {formatDate(purchase.purchase_date)}</p>
                         </div>
                       </div>
                       <div className="text-right">

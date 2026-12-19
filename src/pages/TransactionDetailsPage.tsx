@@ -152,6 +152,20 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
           const paidAmt = Number(dbData.paid_amount ?? totalAmt);
           const dueAmt = Number(dbData.due_amount ?? Math.max(0, totalAmt - paidAmt));
 
+          // কোম্পানির মাল-গ্রহণে supplier থাকে না — নাম companies
+          // থেকে, না পেলে নোটের কোম্পানি-মার্কার থেকে; আগে
+          // "দেওয়া হয়নি" দেখাত (fix round 6)।
+          let companyPartyName = '';
+          if (type === 'purchase' && !partyData?.name) {
+            const markerName = String(dbData.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || '';
+            if (dbData.company_id) {
+              const { data: compRow } = await supabase.from('companies').select('name').eq('id', dbData.company_id).maybeSingle();
+              companyPartyName = compRow?.name || markerName;
+            } else {
+              companyPartyName = markerName;
+            }
+          }
+
           const mappedData = {
             receiptNo: dbData.receipt_no || dbData.challan_no || dbData.invoice_no || dbData.id.substring(0, 8).toUpperCase(),
             amount: totalAmt,
@@ -165,7 +179,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
             partyId: type === 'purchase' ? dbData.supplier_id : dbData.customer_id,
             dealerId: dbData.dealer_id || null,
             companyId: dbData.company_id || null,
-            partyName: partyData?.name || 'দেওয়া হয়নি',
+            partyName: partyData?.name || companyPartyName || 'দেওয়া হয়নি',
             partyBalance: Number(partyData?.due_balance) || 0,
             vehicleNo: dbData.vehicle_no || 'N/A',
             driverName: dbData.driver_name || 'N/A',

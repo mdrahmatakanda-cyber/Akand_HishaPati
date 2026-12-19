@@ -1640,7 +1640,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       <span className="text-da-red">− ৳{formatMoney(pawna.goodsReceiptOffset)}</span>
                     </div>
                     <div className="flex justify-between border-t border-da-cardBorder pt-1">
-                      <span>{pawna.net < 0 ? 'মোট পাওনা (নিট ঋণাত্মক)' : 'মোট পাওনা (নিট)'}</span>
+                      <span>{pawna.net < 0 ? 'পাওনা খাতের নিট (ঋণাত্মক)' : 'পাওনা খাতের নিট'}</span>
                       <span className={pawna.net < 0 ? 'text-da-red' : 'text-emerald-700'}>৳{formatMoney(pawna.net)}</span>
                     </div>
                   </div>

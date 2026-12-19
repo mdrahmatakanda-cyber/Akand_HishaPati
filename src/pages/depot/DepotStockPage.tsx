@@ -93,6 +93,11 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       const historyPromise = (async () => {
         const [purPart, salePart, trnPart, supRes, custRes, bizRes] = await Promise.all([
           queryWithFallbacks<any[]>([
+            // কোম্পানির মাল-গ্রহণে supplier_id থাকে না — companies
+            // join ছাড়া ইতিহাসে শুধু "সাপ্লায়ার" দেখাত (fix round 6)।
+            () => supabase.from('purchases').select('id, supplier_id, company_id, total_amount, challan_no, purchase_date, note, companies(name)')
+              .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
+              .order('purchase_date', { ascending: false }).limit(50),
             () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, purchase_date, note')
               .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
               .order('purchase_date', { ascending: false }).limit(50),
@@ -136,7 +141,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         const bizMap = new Map((bizRes.data || []).map((x: any) => [x.id, x.name]));
 
         const combined = [
-          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
+          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: d.companies?.name || String(d.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
           ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.sale_date, reference_no: d.receipt_no || 'INV' })),
           ...((trnPart as any).value || []).map((d: any) => {
             const isOut = d.from_depot_id === bizId;

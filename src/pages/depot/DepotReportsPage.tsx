@@ -189,7 +189,7 @@ export default function DepotReportsPage({ onBack }: Props) {
           setDetailTotalCount(count ?? (data || []).length);
           setDetailListData(data || []);
         } else if (detailType.key === 'purchases') {
-          const { data, error, count } = await supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, suppliers(name)', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startLocal).lte('purchase_date', endLocal).order('purchase_date', { ascending: false }).limit(50);
+          const { data, error, count } = await supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, note, suppliers(name), companies(name)', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startLocal).lte('purchase_date', endLocal).order('purchase_date', { ascending: false }).limit(50);
           if (error) throw error;
           setDetailTotalCount(count ?? (data || []).length);
           setDetailListData(data || []);
@@ -567,8 +567,8 @@ export default function DepotReportsPage({ onBack }: Props) {
                       <p className="text-[11px] text-da-textMuted mt-0.5 truncate">
                         {item.sale_date || item.purchase_date || item.date || item.created_at ? formatDate(item.sale_date || item.purchase_date || item.date || item.created_at) : ''}
                         {item.customers?.name ? ` | ${item.customers.name}` : ''}
-                        {item.suppliers?.name ? ` | ${item.suppliers.name}` : ''}
-                        {item.note ? ` | ${item.note}` : ''}
+                        {item.companies?.name || String(item.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || item.suppliers?.name ? ` | ${item.companies?.name || String(item.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || item.suppliers?.name}` : ''}
+                        {item.note && String(item.note).replace(/\[কোম্পানি-হিসাব:[^\]]*\]/, '').trim() ? ` | ${String(item.note).replace(/\[কোম্পানি-হিসাব:[^\]]*\]/, '').trim()}` : ''}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 pl-2">

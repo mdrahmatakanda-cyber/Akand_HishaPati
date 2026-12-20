@@ -9,7 +9,8 @@ import { toBangla, formatMoney, toMoney, toSignedMoney, friendlyErrorMessage, lo
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments } from '../lib/demoData';
+import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments, demoRestoreDealerTransferLine, demoRestoreDepotTransfer, demoRestoreOfficerTx, demoRestoreStaffMember, demoRestoreRole, demoPermanentDelete, demoStaffMembers } from '../lib/demoData';
+import { restoreDealerTransferLine, restoreDepotTransfer } from '../lib/transferDelete';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
 
@@ -49,6 +50,7 @@ export const RECYCLE_TYPES: Record<
   Expired:   { label: 'মেয়াদোত্তীর্ণ', icon: Package,         table: 'expired_items', nameField: 'product_name' },
   Notification:{ label: 'নোটিফিকেশন', icon: FileText,        table: 'notifications', nameField: 'title' },
   Role:      { label: 'পদবী',          icon: Users,           table: 'custom_roles', nameField: 'name' },
+  Staff:     { label: 'স্টাফ',          icon: Users,           table: 'staff_members', nameField: 'name' },
 };
 
 type TransferCfg = {
@@ -91,19 +93,23 @@ const TRANSFER_TABLES: Record<string, TransferCfg> = {
         ? `ডিপো ট্রান্সফার (ড্রাইভার: ${r.driver_name})`
         : `ডিপো ট্রান্সফার #${String(r.id).slice(0, 6).toUpperCase()}`,
     fetchRows: async (bizId) => {
-      const { data: depots } = await supabase
-        .from('depots')
-        .select('id')
-        .eq('business_id', bizId);
-      const depotIds = (depots || []).map((d: any) => d.id);
-      if (!depotIds.length) return [];
-      const inClause = depotIds.join(',');
-      const { data } = await supabase
-        .from('depot_transfers')
-        .select('*')
-        .or(`from_depot_id.in.(${inClause}),to_depot_id.in.(${inClause})`)
-        .not('deleted_at', 'is', null);
-      return data || [];
+      // from/to/destination-এ ব্যবসার id-ই থাকে (depots টেবিলের id নয়)।
+      const attempts = [
+        () => supabase.from('depot_transfers').select('*')
+          .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId},to_depot_id.eq.${bizId}`)
+          .not('deleted_at', 'is', null),
+        () => supabase.from('depot_transfers').select('*')
+          .or(`from_depot_id.eq.${bizId},to_depot_id.eq.${bizId}`)
+          .not('deleted_at', 'is', null),
+        () => supabase.from('depot_transfers').select('*')
+          .eq('from_depot_id', bizId).not('deleted_at', 'is', null),
+      ];
+      for (const attempt of attempts) {
+        const { data, error } = await attempt();
+        if (!error) return data || [];
+        if (!/does not exist|schema cache/i.test(String(error.message || ''))) return [];
+      }
+      return [];
     },
   },
 };
@@ -182,7 +188,7 @@ export default function RecycleBinPage({ onBack }: Props) {
                 type: 'Transfer',
                 sourceTable: tbl,
                 name: cfg.nameFn(row),
-                amount: 0,
+                amount: Number(row.total_amount || 0),
                 deletedAt: row.deleted_at,
                 rawDeletedAt: new Date(row.deleted_at).getTime(),
               }));
@@ -226,10 +232,9 @@ export default function RecycleBinPage({ onBack }: Props) {
   const formatDate = (val: string | number) => {
     const d = new Date(val);
     if (isNaN(d.getTime())) return String(val);
-    return d.toLocaleString('en-GB', {
-      day: '2-digit', month: 'short', year: 'numeric',
-      hour: '2-digit', minute: '2-digit', hour12: true,
-    });
+    const months = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+    const h = d.getHours();
+    return `${toBangla(d.getDate())} ${months[d.getMonth()]} ${toBangla(d.getFullYear())}, ${toBangla(h % 12 || 12)}:${toBangla(String(d.getMinutes()).padStart(2, '0'))} ${h < 12 ? 'পূর্বাহ্ণ' : 'অপরাহ্ণ'}`;
   };
 
   /* ============== ACTIONS ============== */
@@ -520,8 +525,45 @@ export default function RecycleBinPage({ onBack }: Props) {
             }
             throw restoreErr;
           }
-        } else if (selectedItem.type === 'DealerLedger' || selectedItem.type === 'CompanyLedger') {
+        } else if (selectedItem.type === 'DealerLedger') {
+          // ট্রান্সফার লাইন/অগ্রিম হলে স্টক+বাকি আবার প্রয়োগ হয়;
+          // অন্য লেজার এন্ট্রি (পেমেন্ট/রিটার্ন/সমন্বয়) বন্ধ থাকে।
+          await restoreDealerTransferLine(selectedItem.id);
+        } else if (selectedItem.type === 'CompanyLedger') {
           throw new Error('লেজার এন্ট্রি সরাসরি ফেরানো যাবে না — হিসাব মেলাতে সংশ্লিষ্ট প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
+        } else if (selectedItem.type === 'Transfer') {
+          if (selectedItem.sourceTable === 'depot_transfers') {
+            await restoreDepotTransfer(selectedItem.id, allBizIds);
+          } else {
+            throw new Error('এটি পুরনো ধরনের ট্রান্সফার এন্ট্রি — এর স্টক/বাকির হিসাব জানা নেই বলে সরাসরি ফেরানো বন্ধ রাখা হলো। হিসাব মেলাতে নতুন ট্রান্সফার এন্ট্রি দিন।');
+          }
+        } else if (selectedItem.type === 'Staff' || selectedItem.type === 'Role') {
+          // ফেরানোর আগে দ্বন্দ্ব যাচাই: একই ইমেইলের সক্রিয় স্টাফ /
+          // একই নামের সক্রিয় পদবী থাকলে ফেরালে দ্বিগুণ হয়ে যেত।
+          const table = selectedItem.type === 'Staff' ? 'staff_members' : 'custom_roles';
+          const { data: row, error: rowErr } = await supabase.from(table)
+            .select('*').eq('id', selectedItem.id).maybeSingle();
+          if (rowErr) throw rowErr;
+          if (!row || !(row as any).deleted_at) throw new Error('ডাটাটি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+          if (selectedItem.type === 'Staff' && (row as any).email) {
+            const escaped = String((row as any).email).replace(/[%_\\]/g, '\\$&');
+            const { data: dup, error: dupErr } = await supabase.from('staff_members')
+              .select('id').eq('business_id', (row as any).business_id)
+              .ilike('email', escaped).is('deleted_at', null).neq('id', selectedItem.id);
+            if (dupErr) throw dupErr;
+            if (dup?.length) throw new Error(`এই ইমেইলের স্টাফ এখন আছেই — আগে তাকে মুছুন, তারপর এই স্টাফ ফেরান।`);
+          }
+          if (selectedItem.type === 'Role') {
+            const { data: dup, error: dupErr } = await supabase.from('custom_roles')
+              .select('id').eq('business_id', (row as any).business_id)
+              .eq('name', (row as any).name).is('deleted_at', null).neq('id', selectedItem.id);
+            if (dupErr) throw dupErr;
+            if (dup?.length) throw new Error(`"${(row as any).name}" নামে পদবী এখন আছেই — আগে সেটির নাম বদলান বা মুছুন, তারপর ফেরান।`);
+          }
+          const { data: updRows, error } = await supabase.from(table)
+            .update({ deleted_at: null }).eq('id', selectedItem.id).not('deleted_at', 'is', null).select('id');
+          if (error) throw error;
+          if (!updRows?.length) throw new Error('ডাটাটি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
         } else {
           const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
           if (!table) throw new Error('এই ধরনের ডাটা পুনরুদ্ধার করা যাচ্ছে না।');
@@ -539,18 +581,33 @@ export default function RecycleBinPage({ onBack }: Props) {
             if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু পার্টনার লেনদেন ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
           }
 
-          // ✅ যদি টাইপ 'Officer' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
+          // অফিসার ফেরালে শুধু অফিসারের সাথে একই সময়ে মোছা
+          // লেনদেন ফেরে — আগে আলাদাভাবে মোছা লেনদেন বিনেই থাকে।
           if (selectedItem.type === 'Officer') {
             const { error: childErr } = await supabase
               .from('officer_transactions')
               .update({ deleted_at: null })
-              .eq('employee_id', selectedItem.id);
+              .eq('employee_id', selectedItem.id)
+              .eq('deleted_at', selectedItem.deletedAt);
             if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু অফিসার লেনদেন ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
           }
         }
       }
       if (isDemoMode && selectedItem.type === 'Loan') demoRestoreLoan(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'LoanPayment') demoRestoreLoanPayment(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'DealerLedger') demoRestoreDealerTransferLine(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'Transfer') demoRestoreDepotTransfer(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'OfficerTx') demoRestoreOfficerTx(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'Staff') {
+        const snap = (demoDeletedItems.find((d: any) => String(d.id) === String(selectedItem.id) && d.type === 'Staff') as any)?.row;
+        if (snap?.email && demoStaffMembers.some((u: any) =>
+          String(u.email || '').toLowerCase() === String(snap.email).toLowerCase() &&
+          String(u.business_id) === String(snap.business_id))) {
+          throw new Error('এই ইমেইলের স্টাফ এখন আছেই — আগে তাকে মুছুন, তারপর এই স্টাফ ফেরান।');
+        }
+        demoRestoreStaffMember(selectedItem.id);
+      }
+      if (isDemoMode && selectedItem.type === 'Role') demoRestoreRole(selectedItem.id);
       setItems((prev) => prev.filter((i) => !(i.id === selectedItem.id && i.type === selectedItem.type)));
       showToast(`"${selectedItem.name}" সম্পূর্ণ তথ্যসহ পুনরুদ্ধার হয়েছে!`, 'success');
       setIsRestoreModalOpen(false);
@@ -594,6 +651,11 @@ export default function RecycleBinPage({ onBack }: Props) {
           Loan: ['loan_payments', 'loan_id'], Bonus: ['bonus_items', 'bonus_entry_id'],
           Market: ['market_shops', 'market_id'],
         };
+        if (selectedItem.sourceTable === 'depot_transfers') {
+          const { error: childErr } = await supabase.from('depot_transfer_items')
+            .delete().eq('transfer_id', selectedItem.id);
+          if (childErr && !/does not exist|schema cache/i.test(String(childErr.message || ''))) throw childErr;
+        }
         const child = childMap[selectedItem.type];
         if (child) {
           const { error: childErr } = await supabase.from(child[0]).delete().eq(child[1], selectedItem.id);
@@ -616,6 +678,7 @@ export default function RecycleBinPage({ onBack }: Props) {
         if (pi >= 0) demoLoanPayments.splice(pi, 1);
       }
       if (isDemoMode) {
+        demoPermanentDelete(selectedItem.type, selectedItem.id);
         const di = demoDeletedItems.findIndex((d: any) => String(d.id) === String(selectedItem.id) && d.type === selectedItem.type);
         if (di >= 0) demoDeletedItems.splice(di, 1);
       }
@@ -651,6 +714,21 @@ export default function RecycleBinPage({ onBack }: Props) {
           const { error: childErr } = await supabase.from('officer_transactions').delete().in('employee_id', groups['employees']);
           if (childErr) throw childErr;
         }
+        if (groups['depot_transfers']?.length) {
+          const { error: childErr } = await supabase.from('depot_transfer_items').delete().in('transfer_id', groups['depot_transfers']);
+          if (childErr && !/does not exist|schema cache/i.test(String(childErr.message || ''))) throw childErr;
+        }
+        // sale/purchase/loan/bonus/market-এর child row আগে
+        const clearChildMap: Record<string, [string, string]> = {
+          sales: ['sale_items', 'sale_id'], purchases: ['purchase_items', 'purchase_id'],
+          loans: ['loan_payments', 'loan_id'], bonus_entries: ['bonus_items', 'bonus_entry_id'],
+          markets: ['market_shops', 'market_id'],
+        };
+        for (const [table, [childTable, fk]] of Object.entries(clearChildMap)) {
+          if (!groups[table]?.length) continue;
+          const { error: childErr } = await supabase.from(childTable).delete().in(fk, groups[table]);
+          if (childErr && !/does not exist|schema cache/i.test(String(childErr.message || ''))) throw childErr;
+        }
         let deletedCount = 0;
         for (const [table, ids] of Object.entries(groups)) {
           if (!ids.length) continue;
@@ -666,6 +744,10 @@ export default function RecycleBinPage({ onBack }: Props) {
           await fetchDeletedItems();
           throw new Error(`সব মুছেনি — ${toBangla(deletedCount)}টি মুছেছে, ${toBangla(expected - deletedCount)}টি রয়ে গেছে (আগেই মুছে/ফিরে গিয়ে থাকতে পারে)। তালিকা রিফ্রেশ করা হয়েছে।`);
         }
+      }
+      if (isDemoMode) {
+        items.forEach((it) => demoPermanentDelete(it.type, it.id));
+        demoDeletedItems.splice(0, demoDeletedItems.length);
       }
       setItems([]);
       showToast('রিসাইকেল বিন খালি করা হয়েছে!', 'success');
@@ -815,7 +897,7 @@ export default function RecycleBinPage({ onBack }: Props) {
             </div>
             <div className="p-4 text-xs text-gray-700 flex flex-col gap-2.5 leading-relaxed">
               <p><strong>রিসাইকেল বিন কী?</strong> অন্যান্য পেজ থেকে ডিলিট করা ডাটা (বিক্রি, ক্রয়, প্রোডাক্ট ইত্যাদি) সাময়িকভাবে এখানে জমা থাকে।</p>
-              <p><strong>পুনরুদ্ধার:</strong> ডাটাটি আবার মূল জায়গায় ফিরিয়ে আনা হয় (soft-restore)।</p>
+              <p><strong>পুনরুদ্ধার:</strong> ডাটাটি আবার মূল জায়গায় ফিরিয়ে আনা হয়।</p>
               <p><strong>স্থায়ীভাবে মুছুন:</strong> ডাটাবেস থেকে চিরতরে মুছে যায় — আর ফেরানো যাবে না।</p>
               <p><strong>সব মুছুন:</strong> রিসাইকেল বিনের সব ডাটা একবারে স্থায়ীভাবে মুছে ফেলে।</p>
               <InfoTip text="টিপস: সার্চ ও ফিল্টার দিয়ে দ্রুত নির্দিষ্ট ডাটা খুঁজে বের করুন।" />
@@ -839,6 +921,8 @@ export default function RecycleBinPage({ onBack }: Props) {
               <p className="text-xs text-gray-600 mt-1">
                 আপনি কি <strong>{selectedItem.name}</strong> ডাটাটি পুনরুদ্ধার করতে চান?
                 {(selectedItem.type === 'Sale' || selectedItem.type === 'Purchase') && ' স্টক ও পার্টির বাকিও ডিলিটের আগের হিসাবে ফিরে যাবে।'}
+                {(selectedItem.type === 'Transfer' || selectedItem.type === 'DealerLedger') && ' স্টক ও ডিলারের বাকিও ডিলিটের আগের হিসাবে ফিরে যাবে।'}
+                {selectedItem.type === 'Staff' && ' স্টাফের অ্যাপ অ্যাক্সেস আবার চালু হবে।'}
               </p>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">

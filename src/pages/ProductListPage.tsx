@@ -58,6 +58,8 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
   });
   
   const [masterTab, setMasterTab] = useState<'category' | 'company'>('category');
+  const [masterDetail, setMasterDetail] = useState<{ type: 'category' | 'company'; id: string; name: string } | null>(null);
+  const [masterName, setMasterName] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
   const [newCategoryName, setNewCategoryName] = useState('');
@@ -213,6 +215,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
           fetchData();
         }
         if (selectedCategoryFilter === id) setSelectedCategoryFilter('all');
+        setMasterDetail(null);
         showToast('ক্যাটাগরি মুছে ফেলা হয়েছে!', 'success');
       } catch (error: any) {
         showToast('ডিলিট করতে সমস্যা: ' + error.message, 'error');
@@ -262,12 +265,41 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
           fetchData();
         }
         if (selectedCompanyFilter === id) setSelectedCompanyFilter('all');
+        setMasterDetail(null);
         showToast('কোম্পানি মুছে ফেলা হয়েছে!', 'success');
       } catch (error: any) {
         showToast('ডিলিট করতে সমস্যা: ' + error.message, 'error');
       } finally {
         setIsSaving(false);
       }
+  };
+
+  // ক্যাটাগরি/কোম্পানি নাম এডিট (ডিলিটও এই এডিট মোডালের ভিতরে)
+  const handleRenameMaster = async () => {
+    if (!masterDetail) return;
+    const name = masterName.trim();
+    if (!name) return showToast('নাম লিখুন', 'error');
+    const list = masterDetail.type === 'category' ? categories : companies;
+    if (list.some((x: any) => x.id !== masterDetail.id && x.name.trim().toLowerCase() === name.toLowerCase()))
+      return showToast(masterDetail.type === 'category' ? 'এই ক্যাটাগরি আগে থেকেই আছে' : 'এই কোম্পানি আগে থেকেই আছে', 'error');
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        if (masterDetail.type === 'category') setCategories(categories.map(c => c.id === masterDetail.id ? { ...c, name } : c));
+        else setCompanies(companies.map(c => c.id === masterDetail.id ? { ...c, name } : c));
+      } else {
+        const { error } = await supabase.from(masterDetail.type === 'category' ? 'categories' : 'companies')
+          .update({ name }).eq('id', masterDetail.id);
+        if (error) throw error;
+        fetchData();
+      }
+      setMasterDetail(null);
+      showToast('নাম আপডেট হয়েছে!', 'success');
+    } catch (error: any) {
+      showToast('নাম সেভ করতে সমস্যা: ' + error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleOpenAddProduct = () => {
@@ -405,6 +437,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
           fetchData();
         }
         setSelectedProduct(null);
+        setModalType('none');
         showToast('পণ্যটি মুছে ফেলা হয়েছে!', 'success');
       } catch (error: any) {
         showToast('ডিলিট করতে সমস্যা: ' + error.message, 'error');
@@ -511,9 +544,9 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                   </div>
                   <div className="flex flex-col gap-2 mt-2">
                     {categories.map((cat, idx) => (
-                      <div key={cat.id} className="flex justify-between items-center bg-gray-50 border border-gray-200 p-3 rounded-lg">
+                      <div key={cat.id} onClick={() => { setMasterDetail({ type: 'category', id: cat.id, name: cat.name }); setMasterName(cat.name); }} className="flex justify-between items-center bg-gray-50 border border-gray-200 p-3 rounded-lg cursor-pointer active:scale-[0.99] transition">
                         <span className="font-bold text-sm text-gray-800">{toBangla(idx+1)}. {cat.name}</span>
-                        <button onClick={() => handleDeleteCategory(cat.id)} className="p-1.5 text-red-500 hover:bg-red-100 rounded-lg transition"><Trash2 size={16}/></button>
+                        <span className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold"><Edit2 size={12}/> এডিট</span>
                       </div>
                     ))}
                   </div>
@@ -527,9 +560,9 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                   </div>
                   <div className="flex flex-col gap-2 mt-2">
                     {companies.map((comp, idx) => (
-                      <div key={comp.id} className="flex justify-between items-center bg-gray-50 border border-gray-200 p-3 rounded-lg">
+                      <div key={comp.id} onClick={() => { setMasterDetail({ type: 'company', id: comp.id, name: comp.name }); setMasterName(comp.name); }} className="flex justify-between items-center bg-gray-50 border border-gray-200 p-3 rounded-lg cursor-pointer active:scale-[0.99] transition">
                         <span className="font-bold text-sm text-gray-800">{toBangla(idx+1)}. {comp.name}</span>
-                        <button onClick={() => handleDeleteCompany(comp.id)} className="p-1.5 text-red-500 hover:bg-red-100 rounded-lg transition"><Trash2 size={16}/></button>
+                        <span className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold"><Edit2 size={12}/> এডিট</span>
                       </div>
                     ))}
                   </div>
@@ -607,8 +640,30 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
             </div>
 
             <div className="p-3 bg-white border-t border-gray-200 shrink-0 flex gap-2">
+              {selectedProduct && <button onClick={() => handleDeleteProduct(selectedProduct.id)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>}
               <button onClick={() => setModalType('none')} className="flex-1 bg-gray-200 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleSaveProduct} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-2">{isSaving ? <><Loader2 size={18} className="animate-spin"/> সেভ হচ্ছে...</> : 'সেভ করুন'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {masterDetail && (
+        <div className="fixed inset-0 bg-black/50 z-[110] flex justify-center items-end sm:items-center backdrop-blur-sm">
+          <div className="bg-white w-full sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="bg-da-depotBlue text-white p-3 flex justify-between items-center shrink-0">
+              <h2 className="font-bold text-base">{masterDetail.type === 'category' ? 'ক্যাটাগরি' : 'কোম্পানি'} এডিট</h2>
+              <button onClick={() => setMasterDetail(null)} className="p-1 bg-white/10 rounded-full hover:bg-white/20"><X size={18}/></button>
+            </div>
+            <div className="p-4 flex flex-col gap-2">
+              <label className="text-xs font-bold text-gray-600">নাম</label>
+              <input type="text" value={masterName} onChange={e => setMasterName(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+              <p className="text-xs text-gray-500 font-bold">এই {masterDetail.type === 'category' ? 'ক্যাটাগরির' : 'কোম্পানির'} অধীনে পণ্য: {toBangla(products.filter(p => masterDetail.type === 'category' ? p.category_id === masterDetail.id : p.company_id === masterDetail.id).length)}টি</p>
+            </div>
+            <div className="p-3 bg-white border-t border-gray-200 shrink-0 flex gap-2">
+              <button onClick={() => masterDetail.type === 'category' ? handleDeleteCategory(masterDetail.id) : handleDeleteCompany(masterDetail.id)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
+              <button onClick={() => setMasterDetail(null)} className="flex-1 bg-gray-200 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
+              <button onClick={handleRenameMaster} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold flex justify-center items-center">{isSaving ? <Loader2 size={16} className="animate-spin"/> : 'সেভ করুন'}</button>
             </div>
           </div>
         </div>
@@ -637,7 +692,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                 <div className="flex-1">
                   <h3 className="font-bold text-base text-gray-800">{selectedProduct.name}</h3>
                   <p className="text-sm font-bold text-gray-700 mt-1">৳{formatMoney(selectedProduct.sale_price)} / {selectedProduct.unit || ''}</p>
-                  <div className="flex gap-2 mt-2"><button onClick={() => handleDeleteProduct(selectedProduct.id)} className="p-1.5 border border-red-200 text-red-500 bg-red-50 rounded shadow-sm"><Trash2 size={16}/></button><button onClick={() => handleOpenEditProduct(selectedProduct)} className="flex-1 border border-da-depotBlue text-da-depotBlue bg-white rounded shadow-sm flex items-center justify-center gap-1 text-xs font-bold py-1"><Edit2 size={14}/> এডিট করুন</button></div>
+                  <div className="flex gap-2 mt-2"><button onClick={() => handleOpenEditProduct(selectedProduct)} className="flex-1 border border-da-depotBlue text-da-depotBlue bg-white rounded shadow-sm flex items-center justify-center gap-1 text-xs font-bold py-1"><Edit2 size={14}/> এডিট করুন</button></div>
                 </div>
               </div>
               <hr className="border-gray-300"/>

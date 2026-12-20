@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { FileText, Search, ChevronLeft, ChevronRight, CalendarDays, Loader2, X, Check, Banknote, Trash2 } from 'lucide-react';
-import { toBangla, inPeriod, friendlyErrorMessage } from '../lib/utils';
+// খরচের এডিট নেই — লাইনে চাপ দিলে বিস্তারিত মোডাল, ডিলিট তার ভিতরে।
+import { toBangla, inPeriod, friendlyErrorMessage, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -24,6 +25,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
   const [loadError, setLoadError] = useState(false);
   const [confirmDlg, setConfirmDlg] = useState<{ message: string; action: () => void } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [selectedExpense, setSelectedExpense] = useState<any | null>(null);
 
   // Custom Date States
   const [isCustomDateOpen, setIsCustomDateOpen] = useState(false);
@@ -48,7 +50,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
               reason: e.reason || e.expense_type || 'খরচ',
               amount: Number(e.amount),
               note: e.note || '',
-              date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+              date: formatDate(d),
               rawDate: d.getTime()
             };
           }));
@@ -88,6 +90,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
         fetchHistory();
       }
       showAppToast('খরচ ডিলিট হয়েছে!', 'success');
+      setSelectedExpense(null);
     } catch (error: any) {
       showAppToast(friendlyErrorMessage(error, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
@@ -167,7 +170,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
           ) : filteredList.length > 0 ? (
             <>
               {pagedList.map((item) => (
-              <div key={item.id} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center">
+              <div key={item.id} onClick={() => setSelectedExpense(item)} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center cursor-pointer active:scale-[0.98] transition">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 bg-red-50 rounded-full flex items-center justify-center text-red-500 shrink-0">
                     <Banknote size={20} />
@@ -177,11 +180,9 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
                     <p className="text-[11px] text-gray-500 mt-0.5">{item.note || 'কোনো নোট নেই'} | {item.date}</p>
                   </div>
                 </div>
-                <div className="text-right flex flex-col items-end">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <p className="font-black text-red-500">{toBangla(item.amount)} ৳</p>
-                  <button onClick={() => handleDelete(item.id)} disabled={deletingId !== null} className="text-gray-400 hover:text-red-500 mt-1 transition disabled:opacity-40">
-                    <Trash2 size={14}/>
-                  </button>
+                  <ChevronRight size={16} className="text-gray-400" />
                 </div>
               </div>
             ))}
@@ -192,6 +193,40 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
           )}
         </div>
       </main>
+
+      {/* খরচের বিস্তারিত — ডিলিট এই মোডালের ভিতরে */}
+      {selectedExpense && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm flex items-center gap-2"><Banknote size={16} /> খরচের বিস্তারিত</h2>
+              <button onClick={() => setSelectedExpense(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-3">
+              <div className="text-center p-3 rounded-2xl bg-red-50 border border-red-100">
+                <p className="font-bold text-sm text-gray-800">{selectedExpense.reason}</p>
+                <p className="text-2xl font-black text-red-500 mt-1">{toBangla(selectedExpense.amount)} ৳</p>
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
+                <div className="flex justify-between gap-2 border-b pb-1.5">
+                  <span className="text-gray-500 font-bold shrink-0">তারিখ:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedExpense.date}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500 font-bold shrink-0">নোট:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedExpense.note || 'কোনো নোট নেই'}</span>
+                </div>
+              </div>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => handleDelete(selectedExpense.id)} disabled={deletingId !== null} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-40">
+                <Trash2 size={14} /> ডিলিট
+              </button>
+              <button onClick={() => setSelectedExpense(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Custom Date Modal */}
       {isCustomDateOpen && (

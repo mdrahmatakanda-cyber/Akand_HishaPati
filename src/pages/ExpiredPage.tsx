@@ -191,6 +191,20 @@ export default function ExpiredPage({ onBack }: Props) {
     } finally { setIsSaving(false); }
   };
 
+  // রেকর্ড ডিলিট (safe delete → রিসাইকেল বিন, স্টকে বদল নয়) —
+  // কার্ডে আলাদা বোতাম নয়, ডিসপোজ মোডালের ভিতরে থাকে।
+  const handleDeleteRecord = async (item: ExpiredItem) => {
+    if (!window.confirm('এই রেকর্ড রিসাইকেল বিনে যাবে — স্টকে কোনো বদল হবে না। ডিলিট করবেন?')) return;
+    try {
+      if (isDemoMode) { const i = demoExpiredItems.findIndex((d: any) => String(d.id) === String(item.id)); if (i >= 0) demoExpiredItems.splice(i, 1); }
+      else { const { error } = await supabase.from('expired_items').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
+      showAppToast('রেকর্ড রিসাইকেল বিনে সরানো হয়েছে', 'success');
+      setIsDisposeModalOpen(false);
+      setSelectedItem(null);
+      load();
+    } catch (e: any) { showAppToast('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।', 'error'); }
+  };
+
   const filteredItems = items.filter(item =>
     item.productName.includes(searchQuery) || item.batchNo.includes(searchQuery));
   // সতর্ক ব্যানার শুধু সত্যিই মেয়াদোত্তীর্ণ বা আসন্ন (৩০ দিনের মধ্যে)
@@ -262,16 +276,6 @@ export default function ExpiredPage({ onBack }: Props) {
                   </div>
                 </div>
                 <div className="flex justify-end gap-2 mt-2 pt-2 border-t border-gray-100">
-                  {!item.fromProduct && (
-                    <button onClick={async () => {
-                      if (!window.confirm('এই রেকর্ড রিসাইকেল বিনে যাবে — স্টকে কোনো বদল হবে না। ডিলিট করবেন?')) return;
-                      try {
-                        if (isDemoMode) { const i = demoExpiredItems.findIndex((d: any) => String(d.id) === String(item.id)); if (i >= 0) demoExpiredItems.splice(i, 1); }
-                        else { const { error } = await supabase.from('expired_items').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
-                        showAppToast('রেকর্ড রিসাইকেল বিনে সরানো হয়েছে', 'success'); load();
-                      } catch (e: any) { showAppToast('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।', 'error'); }
-                    }} className="bg-white text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition"><Trash2 size={12} /> ডিলিট</button>
-                  )}
                   <button onClick={() => { setSelectedItem(item); setIsDisposeModalOpen(true); }}
                     className="bg-red-50 text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition">
                     <Trash2 size={12} /> ডিসপোজ করুন
@@ -334,6 +338,12 @@ export default function ExpiredPage({ onBack }: Props) {
               <div className="w-14 h-14 bg-red-100 rounded-full flex items-center justify-center text-red-600 mb-3"><Trash2 size={28} /></div>
               <h2 className="font-bold text-lg text-red-600">ডিসপোজ করবেন?</h2>
               <p className="text-xs text-gray-600 mt-1"><strong>{selectedItem.productName}</strong> ({toBangla(selectedItem.quantity)} পিস) স্টক থেকে বাদ যাবে।</p>
+              <p className="text-[11px] text-gray-500 font-bold mt-1">ব্যাচ: {selectedItem.batchNo || '—'} | মেয়াদ: {selectedItem.expiryDate ? toBangla(selectedItem.expiryDate) : 'তারিখ নেই'}</p>
+              {!selectedItem.fromProduct && (
+                <button onClick={() => handleDeleteRecord(selectedItem)} disabled={isSaving} className="mt-3 bg-white text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50">
+                  <Trash2 size={12} /> শুধু রেকর্ড মুছুন (স্টকে বদল হবে না)
+                </button>
+              )}
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsDisposeModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold shadow-sm text-sm">বাতিল</button>

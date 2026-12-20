@@ -4,7 +4,7 @@ import {
   ArrowLeft, Plus, Search, Loader2, X, Gift, 
   Trash2, FileText, ArrowDownLeft, ArrowUpRight, ChevronRight
 } from 'lucide-react';
-import { toBangla, clampQty, qtyInputError, friendlyErrorMessage } from '../../lib/utils';
+import { toBangla, clampQty, qtyInputError, friendlyErrorMessage, formatDate } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -125,7 +125,7 @@ export default function DepotBonusPage({ onBack }: Props) {
           party_name: e.entry_type === 'outward'
             ? (dealList.find((d: any) => d.id === e.dealer_id)?.name || 'ডিলার')
             : (compList.find((c: any) => c.id === e.company_id)?.name || 'কোম্পানি'),
-          date: new Date(e.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(new Date(e.date)),
           rawDate: new Date(e.date).getTime(),
           note: e.note,
           items: (bonusItemsByEntry.get(String(e.id)) || []).map((i: any) => ({

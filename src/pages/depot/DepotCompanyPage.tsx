@@ -73,6 +73,52 @@ interface Supplier {
   documents?: string[];
 }
 
+// একজনের দুই নম্বর: নম্বর ১ (phone) ও নম্বর ২ (phone_2) আলাদা ঘরে।
+// পুরনো ডাটায় এক ঘরে দুই নম্বর থাকলে (কমা/স্ল্যাশ/সেমিকোলন/স্পেস দিয়ে)
+// এডিট খোলা ও কার্ড/প্রোফাইল দেখানোর সময় দুই নম্বরে ভাগ হয় — ডাটা ভাঙে না,
+// দুইয়ের বেশি থাকলে বাড়তিগুলো নম্বর ২-এর ঘরেই থেকে যায়।
+const splitPhones = (phone?: string | null, phone2?: string | null): { phone: string; phone_2: string } => {
+  const p1 = String(phone || '').trim();
+  const p2 = String(phone2 || '').trim();
+  if (p2) return { phone: p1, phone_2: p2 };
+  const parts = p1.split(/[,;/|\n]+/).map(x => x.trim()).filter(Boolean);
+  if (parts.length > 1) return { phone: parts[0], phone_2: parts.slice(1).join(', ') };
+  const found = p1.match(/(?:\+?880|0)1[3-9]\d{8}/g);
+  if (found && found.length > 1) return { phone: found[0], phone_2: found.slice(1).join(', ') };
+  return { phone: p1, phone_2: '' };
+};
+const phonesOf = (row: { phone?: string | null; phone_2?: string | null }): string[] => {
+  const { phone, phone_2 } = splitPhones(row?.phone, row?.phone_2);
+  return [phone, phone_2].filter(Boolean);
+};
+// খোঁজ: নাম/যোগাযোগকারী/নম্বর ১/নম্বর ২ — যেকোনোটা মিললেই পাওয়া যাবে।
+const matchesSearch = (q: string, ...fields: (string | null | undefined)[]): boolean => {
+  const query = q.trim().toLowerCase();
+  if (!query) return true;
+  const qDigits = query.replace(/\D/g, '');
+  return fields.some(f => {
+    const v = String(f || '');
+    return v.toLowerCase().includes(query) || (!!qDigits && v.replace(/\D/g, '').includes(qDigits));
+  });
+};
+// SQL ১৪ না চললে phone_2 কলাম না-ও থাকতে পারে — তখন সেভ ভাঙবে না:
+// দুই নম্বর এক ঘরে (কমা দিয়ে) রেখে আবার সেভ হয়, পরে এডিটে ভাগ হয়ে আসে।
+const isPhone2ColumnError = (error: any): boolean =>
+  /phone_2/.test(String(error?.message || '')) && (error?.code === 'PGRST204' || error?.code === '42703' || /column/i.test(String(error?.message || '')));
+const saveRowWithPhone2 = async (table: string, payload: any, editingId: string | null) => {
+  const run = (data: any) => editingId
+    ? supabase.from(table).update(data).eq('id', editingId).select().single()
+    : supabase.from(table).insert([data]).select().single();
+  const first = await run(payload);
+  if (!first.error) return { data: first.data, phone2Fallback: false };
+  if (!isPhone2ColumnError(first.error)) throw first.error;
+  const { phone_2, ...rest } = payload;
+  const merged = { ...rest, phone: [payload.phone, phone_2].filter(Boolean).join(', ') };
+  const second = await run(merged);
+  if (second.error) throw second.error;
+  return { data: second.data, phone2Fallback: true };
+};
+
 // আপডেট ২ — হিসাবের মডেল:
 // companies.due_balance: ধনাত্মক = কোম্পানিকে বাকি দিতে হবে,
 // ঋণাত্মক = অগ্রিম পেমেন্ট জমা। পাওনা খাত ledger-এর category দিয়ে:
@@ -196,8 +242,10 @@ const dedupeCompanies = (rows: Company[], activeBusinessId?: string | null): Com
     }
     const mergedIds = [...new Set([...(found._mergedIds || [String(found.id)]), String(row.id)])];
     if (activeBusinessId && row.business_id === activeBusinessId && found.business_id !== activeBusinessId) {
-      out[out.indexOf(found)] = { ...row, _mergedIds: mergedIds };
+      out[out.indexOf(found)] = { ...row, phone: row.phone || found.phone, phone_2: row.phone_2 || found.phone_2, _mergedIds: mergedIds };
     } else {
+      if (!found.phone && row.phone) found.phone = row.phone;
+      if (!found.phone_2 && row.phone_2) found.phone_2 = row.phone_2;
       found._mergedIds = mergedIds;
     }
   });
@@ -737,7 +785,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         }
         // M-7: ক্রয়মূল্য ০ হলে মাল ফ্রি বেরিয়ে যেত — আটকানো হলো।
         if (l.rate <= 0) {
-          return showToast(`${l.name}-এর ক্রয়মূল্য (purchase_price) সেট করা নেই (৳০) — আগে প্রোডাক্টে দাম দিন, তারপর পাঠান/ফেরত দিন`, 'error');
+          return showToast(`${l.name}-এর ক্রয়মূল্য সেট করা নেই (৳০) — আগে প্রোডাক্টে দাম দিন, তারপর পাঠান/ফেরত দিন`, 'error');
         }
       }
       total = cartTotal;
@@ -1186,6 +1234,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   // --- কোম্পানি সেভ ---
   const handleSaveCompany = async () => {
     if (!companyForm.name) return showToast('কোম্পানির নাম আবশ্যক', 'error');
+    let phone2Fallback = false;
     setIsSaving(true);
     try {
       const editing = editingCompany;
@@ -1202,6 +1251,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           uploadedDocKey = fileKey;
         }
 
+        const phones = splitPhones(companyForm.phone, companyForm.phone_2);
         const companyData = {
           business_id: activeBusiness.id,
           name: companyForm.name,
@@ -1209,8 +1259,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           commission: Math.min(100, Math.max(0, Number(companyForm.commission) || 0)),
           max_discount: Math.min(100, Math.max(0, Number(companyForm.maxDiscount) || 0)),
           contact_person: companyForm.contactPerson,
-          phone: companyForm.phone,
-          phone_2: companyForm.phone_2,
+          phone: phones.phone,
+          phone_2: phones.phone_2,
           address: companyForm.address,
           notes: companyForm.notes,
           // Wave 2 (7j): খালি ফিল্ড খালিই সেভ হয় (0) — কোনো হার্ডকোড ডিফল্ট নয়।
@@ -1229,11 +1279,12 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           documents: uploadedDocKey ? [uploadedDocKey] : []
         };
 
-        const { data, error } = editing
-          ? await supabase.from('companies').update(companyData).eq('id', editing.id).select().single()
-          : await supabase.from('companies').insert([companyData]).select().single();
-
-        if (error) throw new Error(update2ColumnError(error));
+        let savedCompany: { data: any; phone2Fallback: boolean };
+        try {
+          savedCompany = await saveRowWithPhone2('companies', companyData, editing?.id || null);
+        } catch (err: any) { throw new Error(update2ColumnError(err)); }
+        const data = savedCompany.data;
+        phone2Fallback = savedCompany.phone2Fallback;
         if (data && editing) setCompanies(prev => prev.map(c => c.id === editing.id ? { ...c, ...data } : c));
         fetchData();
         // লিস্ট থেকে এডিট করলে লিস্টেই থাকা হয়; প্রোফাইল থেকে করলে প্রোফাইলে।
@@ -1243,9 +1294,11 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         if (companyUploads.logoFile) uploadedImageUrl = URL.createObjectURL(companyUploads.logoFile);
         if (companyUploads.docImageFile) uploadedDocImage = URL.createObjectURL(companyUploads.docImageFile);
         if (companyUploads.docFile) uploadedDocKey = URL.createObjectURL(companyUploads.docFile);
+        const demoPhones = splitPhones(companyForm.phone, companyForm.phone_2);
         const newC: Company = {
           ...(editing || {}),
           ...companyForm,
+          phone: demoPhones.phone, phone_2: demoPhones.phone_2,
           // এডিটে id ও বাকি আগেরটাই থাকে — আগে নতুন id তৈরি হয়ে
           // লোকাল ledger (পাওনা/পেমেন্ট) হারিয়ে যেত।
           due_balance: editing ? editing.due_balance : 0,
@@ -1279,7 +1332,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
       }
       
-      showToast(editingCompany ? 'কোম্পানি এডিট সেভ হয়েছে!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!');
+      showToast((editingCompany ? 'কোম্পানি এডিট সেভ হয়েছে!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!') + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''));
       setShowCompanyModal(false);
       setIsEditingCompany(false); setEditingCompany(null);
       setCompanyUploads(emptyCompanyUploads());
@@ -1293,6 +1346,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   // --- সাপ্লায়ার সেভ ---
   const handleSaveSupplier = async () => {
     if (!supplierForm.name) return showToast('সাপ্লায়ারের নাম আবশ্যক', 'error');
+    let phone2Fallback = false;
     setIsSaving(true);
     try {
       const editing = editingSupplier;
@@ -1312,11 +1366,12 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           }
         }
 
+        const phones = splitPhones(supplierForm.phone, supplierForm.phone_2);
         const supplierData = {
           business_id: activeBusiness.id,
           name: supplierForm.name,
-          phone: supplierForm.phone,
-          phone_2: supplierForm.phone_2,
+          phone: phones.phone,
+          phone_2: phones.phone_2,
           address: supplierForm.address,
           due_balance: toSignedMoney(supplierForm.previousDue),
           notes: supplierForm.notes,
@@ -1324,16 +1379,15 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           documents: uploadedDocKey ? [uploadedDocKey] : []
         };
 
-        const { data, error } = editing
-          ? await supabase.from('suppliers').update(supplierData).eq('id', editing.id).select().single()
-          : await supabase.from('suppliers').insert([supplierData]).select().single();
-
-        if (error) throw error;
+        const savedSupplier = await saveRowWithPhone2('suppliers', supplierData, editing?.id || null);
+        const data = savedSupplier.data;
+        phone2Fallback = savedSupplier.phone2Fallback;
         if (data && editing) setSuppliers(prev => prev.map(x => x.id === editing.id ? { ...x, ...data } : x));
         fetchData();
         if (data && (!editing || selectedSupplier?.id === editing.id)) setSelectedSupplier(data);
       } else {
-        const newS: Supplier = { ...(editing || {}), ...supplierForm, id: editing ? editing.id : Date.now().toString(), due_balance: toSignedMoney(supplierForm.previousDue), image_url: uploadedImageUrl, documents: uploadedDocKey ? [uploadedDocKey] : [] };
+        const demoPhones = splitPhones(supplierForm.phone, supplierForm.phone_2);
+        const newS: Supplier = { ...(editing || {}), ...supplierForm, phone: demoPhones.phone, phone_2: demoPhones.phone_2, id: editing ? editing.id : Date.now().toString(), due_balance: toSignedMoney(supplierForm.previousDue), image_url: uploadedImageUrl, documents: uploadedDocKey ? [uploadedDocKey] : [] };
         if (editing) {
           setSuppliers(prev => prev.map(x => x.id === editing.id ? newS : x));
           if (selectedSupplier?.id === editing.id) setSelectedSupplier(newS);
@@ -1345,7 +1399,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
       }
       
-      showToast(editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!');
+      showToast((editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!') + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''));
       setShowSupplierModal(false);
       setIsEditingSupplier(false); setEditingSupplier(null);
       setSupplierImage(null); setSupplierDoc(null);
@@ -1357,9 +1411,10 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   };
 
   const openEditCompany = (c: Company) => {
+    const phones = splitPhones(c.phone, c.phone_2);
     setCompanyForm({
       name: c.name, commission: c.commission.toString(), maxDiscount: c.max_discount.toString(),
-      contactPerson: c.contact_person || '', phone: c.phone || '', phone_2: (c as any).phone_2 || '', address: c.address || '', notes: c.notes || '',
+      contactPerson: c.contact_person || '', phone: phones.phone, phone_2: phones.phone_2, address: c.address || '', notes: c.notes || '',
       commission_upto_100: c.commission_rate_upto_100.toString(), commission_above_100: c.commission_rate_above_100.toString(),
       loading_rate: c.loading_unloading_rate_per_ton.toString(), delivery_rate: c.delivery_rent_per_ton.toString(),
       transport_allowance: (c.transport_allowance_per_ton ?? '').toString(),
@@ -1376,7 +1431,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   };
 
   const openEditSupplier = (s: Supplier) => {
-    setSupplierForm({ name: s.name, phone: s.phone || '', phone_2: (s as any).phone_2 || '', address: s.address || '', previousDue: s.due_balance.toString(), notes: s.notes || '' });
+    const phones = splitPhones(s.phone, s.phone_2);
+    setSupplierForm({ name: s.name, phone: phones.phone, phone_2: phones.phone_2, address: s.address || '', previousDue: s.due_balance.toString(), notes: s.notes || '' });
     setIsEditingSupplier(true); setEditingSupplier(s);
     setSupplierImage(null); setSupplierDoc(null);
     setShowSupplierModal(true);
@@ -1414,6 +1470,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         fetchData();
       }
       if (selectedCompany?.id === target.id) setSelectedCompany(null);
+      setShowCompanyModal(false); setIsEditingCompany(false); setEditingCompany(null);
       setPendingFees(prev => prev.filter(f => f.companyId !== target.id));
       setDeleteTarget(null);
       showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`);
@@ -1437,13 +1494,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         fetchData();
       }
       if (selectedSupplier?.id === target.id) setSelectedSupplier(null);
+      setShowSupplierModal(false); setIsEditingSupplier(false); setEditingSupplier(null);
       setDeleteTarget(null);
       showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`);
     } catch (error: any) { showToast('মুছতে সমস্যা: ' + error.message, 'error'); } finally { setIsDeleting(false); }
   };
 
-  const filteredCompanies = companies.filter(c => c.name.toLowerCase().includes(searchQuery.toLowerCase()));
-  const filteredSuppliers = suppliers.filter(s => s.name.toLowerCase().includes(searchQuery.toLowerCase()) || (s.phone && s.phone.includes(searchQuery)));
+  const filteredCompanies = companies.filter(c => matchesSearch(searchQuery, c.name, c.contact_person, c.phone, c.phone_2));
+  const filteredSuppliers = suppliers.filter(s => matchesSearch(searchQuery, s.name, s.phone, s.phone_2));
 
   // Wave 2 (7i) — তালিকাগুলোতে পেজিনেশন (২০টি করে)।
   const { page: compPage, setPage: setCompPage, totalPages: compTotalPages, pagedItems: pagedCompanies } = usePagination(filteredCompanies, `${activeTab}|${searchQuery}`);
@@ -1554,7 +1612,18 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     </div>
                     <div className="flex-1 min-w-0">
                       <h3 className="font-bold text-sm text-da-textDark truncate">{c.name}</h3>
-                      <p className="text-[11px] text-da-textMuted truncate mt-0.5">যোগাযোগ: {c.contact_person || 'নেই'}{c.phone ? ` • ${c.phone}` : ''}</p>
+                      <p className="text-[11px] text-da-textMuted truncate mt-0.5">যোগাযোগ: {c.contact_person || 'নেই'}{phonesOf(c).length ? ` • ${phonesOf(c).join(' / ')}` : ''}</p>
+                      {phonesOf(c).map((num, idx) => {
+                        const wa = normalizeWaNumber(num);
+                        return (
+                          <div key={idx} className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-da-textDark">
+                            <Phone size={10} className="text-da-depotBlue shrink-0" />
+                            <span className="flex-1 min-w-0 truncate">{c.contact_person ? `${c.contact_person} — ` : ''}{num}</span>
+                            <a href={`tel:${num}`} onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-da-green px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><Phone size={11}/> কল</a>
+                            {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-emerald-600 px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><MessageCircle size={11}/> WhatsApp</a>}
+                          </div>
+                        );
+                      })}
                       <div className="grid grid-cols-2 gap-1 mt-1.5 border-t border-da-cardBorder/50 pt-1.5 text-[11px] font-bold">
                         <div className="flex flex-col"><span className="text-da-textMuted">{net.label}</span><span className={net.cls}>৳{formatMoney(net.value)}</span></div>
                         <div className="flex flex-col"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStockValue(c.name) : (companyStockMap[c.id] || 0))}</span></div>
@@ -1562,7 +1631,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       </div>
                       <div className="flex gap-1.5 mt-1.5">
                         <button onClick={(e) => { e.stopPropagation(); openEditCompany(c); }} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
-                        <button onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'company', id: c.id, name: c.name }); }} className="flex items-center gap-1 text-da-red bg-da-red/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                       </div>
                     </div>
                   </div>
@@ -1581,7 +1649,18 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       {c.image_url ? <img src={c.image_url} alt={`${c.name} লোগো`} className="w-full h-full object-cover"/> : <Building2 size={32}/>}
                     </div>
                     <h3 className="font-bold text-sm text-da-textDark truncate w-full">{c.name}</h3>
-                    <p className="text-[11px] text-da-textMuted truncate w-full">যোগাযোগ: {c.contact_person || 'নেই'}{c.phone ? ` • ${c.phone}` : ''}</p>
+                    <p className="text-[11px] text-da-textMuted truncate w-full">যোগাযোগ: {c.contact_person || 'নেই'}{phonesOf(c).length ? ` • ${phonesOf(c).join(' / ')}` : ''}</p>
+                    {phonesOf(c).map((num, idx) => {
+                      const wa = normalizeWaNumber(num);
+                      return (
+                        <div key={idx} className="flex items-center gap-1.5 w-full text-[11px] font-bold text-da-textDark">
+                          <Phone size={10} className="text-da-depotBlue shrink-0" />
+                          <span className="flex-1 min-w-0 truncate text-left">{c.contact_person ? `${c.contact_person} — ` : ''}{num}</span>
+                          <a href={`tel:${num}`} onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-da-green px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><Phone size={11}/> কল</a>
+                          {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-emerald-600 px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><MessageCircle size={11}/> WhatsApp</a>}
+                        </div>
+                      );
+                    })}
                     <div className="w-full border-t border-da-cardBorder/50 pt-1.5 flex flex-col gap-0.5 text-[11px] font-bold">
                       <div className="flex justify-between"><span className="text-da-textMuted">{net.label}</span><span className={net.cls}>৳{formatMoney(net.value)}</span></div>
                       <div className="flex justify-between"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStockValue(c.name) : (companyStockMap[c.id] || 0))}</span></div>
@@ -1589,7 +1668,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     </div>
                     <div className="flex gap-1.5 w-full">
                       <button onClick={(e) => { e.stopPropagation(); openEditCompany(c); }} className="flex-1 flex items-center justify-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
-                      <button onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'company', id: c.id, name: c.name }); }} className="flex-1 flex items-center justify-center gap-1 text-da-red bg-da-red/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                     </div>
                   </div>
                     );
@@ -1609,7 +1687,17 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       </div>
                       <div>
                         <h3 className="font-bold text-sm text-da-textDark">{s.name}</h3>
-                        <p className="text-[11px] text-da-textMuted mt-0.5 flex items-center gap-1"><Phone size={10}/> {s.phone} {s.phone_2 ? ` / ${s.phone_2}` : ''}</p>
+                        <p className="text-[11px] text-da-textMuted mt-0.5 flex items-center gap-1"><Phone size={10}/> {phonesOf(s).length ? phonesOf(s).join(' / ') : 'ফোন নেই'}</p>
+                        {phonesOf(s).map((num, idx) => {
+                          const wa = normalizeWaNumber(num);
+                          return (
+                            <div key={idx} className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-da-textDark">
+                              <span className="truncate">{s.name} — {num}</span>
+                              <a href={`tel:${num}`} onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-da-green px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><Phone size={11}/> কল</a>
+                              {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()} className="flex items-center gap-1 text-[11px] font-bold text-white bg-emerald-600 px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><MessageCircle size={11}/> WhatsApp</a>}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -1617,7 +1705,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       <span className="text-[11px] font-bold text-da-textMuted">{dueDisplay(s.due_balance).label}</span>
                       <div className="flex gap-1 mt-1 justify-end">
                         <button onClick={(e) => { e.stopPropagation(); openEditSupplier(s); }} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-1.5 py-0.5 rounded text-[10px] font-bold active:scale-95 transition"><Edit3 size={11}/> এডিট</button>
-                        <button onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'supplier', id: s.id, name: s.name }); }} className="flex items-center gap-1 text-da-red bg-da-red/10 px-1.5 py-0.5 rounded text-[10px] font-bold active:scale-95 transition"><Trash2 size={11}/> মুছুন</button>
                       </div>
                     </div>
                   </div>
@@ -1634,7 +1721,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           <div className="flex flex-col gap-2 animate-in zoom-in-95 duration-200">
             <div className="bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm relative">
               <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <button onClick={() => setDeleteTarget({ type: 'company', id: selectedCompany.id, name: selectedCompany.name })} className="flex items-center gap-1 text-da-red bg-da-red/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> ডিলিট</button>
                 <button onClick={() => openEditCompany(selectedCompany)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
               </div>
 
@@ -1650,7 +1736,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
               {/* যোগাযোগকারীর প্রতিটি নম্বর আলাদা সারিতে — কল ও WhatsApp */}
               <div className="flex flex-col gap-1.5 mb-1.5">
-                {[selectedCompany.phone, selectedCompany.phone_2].filter(Boolean).map((num, idx) => {
+                {phonesOf(selectedCompany).map((num, idx) => {
                   const wa = normalizeWaNumber(num as string);
                   return (
                     <div key={idx} className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder">
@@ -1661,7 +1747,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     </div>
                   );
                 })}
-                {!selectedCompany.phone && !selectedCompany.phone_2 && (
+                {phonesOf(selectedCompany).length === 0 && (
                   <div className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder">
                     <Phone className="text-da-depotNavy shrink-0" size={12} />
                     <p className="text-[11px] font-bold text-da-textDark">ফোন নেই</p>
@@ -1840,7 +1926,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           <div className="flex flex-col gap-2 animate-in zoom-in-95 duration-200">
             <div className="bg-white p-3 rounded-xl border border-da-cardBorder shadow-sm relative">
               <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <button onClick={() => setDeleteTarget({ type: 'supplier', id: selectedSupplier.id, name: selectedSupplier.name })} className="flex items-center gap-1 text-da-red bg-da-red/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> ডিলিট</button>
                 <button onClick={() => openEditSupplier(selectedSupplier)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
               </div>
 
@@ -1851,9 +1936,31 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 <div className="min-w-0"><h2 className="font-black text-base text-da-textDark truncate">{selectedSupplier.name}</h2></div>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-1.5 mb-1.5">
-                <div className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder text-left"><Phone className="text-da-depotNavy shrink-0" size={12} /><p className="text-[11px] font-bold text-da-textDark truncate">{selectedSupplier.phone || 'ফোন নেই'} {selectedSupplier.phone_2 ? ` / ${selectedSupplier.phone_2}` : ''}</p></div>
-                {selectedSupplier.address && (<div className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder text-left"><MapPin className="text-da-depotNavy shrink-0" size={12} /><p className="text-[11px] font-bold text-da-textDark truncate">{selectedSupplier.address}</p></div>)}
+              {/* প্রতিটি নম্বর আলাদা সারিতে — কল ও WhatsApp */}
+              <div className="flex flex-col gap-1.5 mb-1.5">
+                {phonesOf(selectedSupplier).map((num, idx) => {
+                  const wa = normalizeWaNumber(num);
+                  return (
+                    <div key={idx} className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder">
+                      <Phone className="text-da-depotNavy shrink-0" size={12} />
+                      <p className="flex-1 min-w-0 text-[11px] font-bold text-da-textDark truncate">{selectedSupplier.name} — {num}</p>
+                      <a href={`tel:${num}`} className="flex items-center gap-1 text-[11px] font-bold text-white bg-da-green px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><Phone size={11}/> কল</a>
+                      {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 text-[11px] font-bold text-white bg-emerald-600 px-2 py-1 rounded-md shrink-0 active:scale-95 transition"><MessageCircle size={11}/> WhatsApp</a>}
+                    </div>
+                  );
+                })}
+                {phonesOf(selectedSupplier).length === 0 && (
+                  <div className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder">
+                    <Phone className="text-da-depotNavy shrink-0" size={12} />
+                    <p className="text-[11px] font-bold text-da-textDark">ফোন নেই</p>
+                  </div>
+                )}
+                {selectedSupplier.address && (
+                  <div className="flex items-center gap-1.5 bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder text-left">
+                    <MapPin className="text-da-depotNavy shrink-0" size={12} />
+                    <p className="text-[11px] font-bold text-da-textDark truncate">{selectedSupplier.address}</p>
+                  </div>
+                )}
               </div>
 
               {selectedSupplier.documents && selectedSupplier.documents.length > 0 && (
@@ -1957,11 +2064,11 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               <CompanyUploads value={companyUploads} onChange={setCompanyUploads} onViewDoc={handleViewDocument} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কোম্পানির নাম *</label><input type="text" value={companyForm.name} onChange={e => setCompanyForm({...companyForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারী</label><input type="text" value={companyForm.contactPerson} onChange={e => setCompanyForm({...companyForm, contactPerson: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারীর নাম</label><input type="text" value={companyForm.contactPerson} onChange={e => setCompanyForm({...companyForm, contactPerson: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন নম্বর ১</label><input type="tel" inputMode="numeric" value={companyForm.phone} onChange={e => setCompanyForm({...companyForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন নম্বর ২</label><input type="tel" inputMode="numeric" value={companyForm.phone_2} onChange={e => setCompanyForm({...companyForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারীর মোবাইল নম্বর ১</label><input type="tel" inputMode="numeric" value={companyForm.phone} onChange={e => setCompanyForm({...companyForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারীর মোবাইল নম্বর ২</label><input type="tel" inputMode="numeric" value={companyForm.phone_2} onChange={e => setCompanyForm({...companyForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={companyForm.address} onChange={e => setCompanyForm({...companyForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
 
@@ -2001,6 +2108,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+              {isEditingCompany && editingCompany && <button onClick={() => setDeleteTarget({ type: 'company', id: editingCompany.id, name: editingCompany.name })} className="flex-1 bg-da-red/10 text-da-red py-2 rounded-xl font-bold flex justify-center items-center gap-1.5 active:scale-95 transition"><Trash2 size={15}/> মুছুন</button>}
               <button onClick={() => setShowCompanyModal(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleSaveCompany} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center">
                 {isSaving ? <Loader2 size={16} className="animate-spin"/> : 'সেভ করুন'}
@@ -2022,8 +2130,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">সাপ্লায়ারের নাম *</label><input type="text" value={supplierForm.name} onChange={e => setSupplierForm({...supplierForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন নম্বর ১</label><input type="tel" inputMode="numeric" value={supplierForm.phone} onChange={e => setSupplierForm({...supplierForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন নম্বর ২</label><input type="tel" inputMode="numeric" value={supplierForm.phone_2} onChange={e => setSupplierForm({...supplierForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মোবাইল নম্বর ১</label><input type="tel" inputMode="numeric" value={supplierForm.phone} onChange={e => setSupplierForm({...supplierForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মোবাইল নম্বর ২</label><input type="tel" inputMode="numeric" value={supplierForm.phone_2} onChange={e => setSupplierForm({...supplierForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={supplierForm.address} onChange={e => setSupplierForm({...supplierForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">পূর্বের বাকি (অগ্রিম থাকলে ঋণাত্মক, যেমন -5000)</label><input type="number" value={supplierForm.previousDue} onChange={e => setSupplierForm({...supplierForm, previousDue: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -2044,6 +2152,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+              {isEditingSupplier && editingSupplier && <button onClick={() => setDeleteTarget({ type: 'supplier', id: editingSupplier.id, name: editingSupplier.name })} className="flex-1 bg-da-red/10 text-da-red py-2 rounded-xl font-bold flex justify-center items-center gap-1.5 active:scale-95 transition"><Trash2 size={15}/> মুছুন</button>}
               <button onClick={() => setShowSupplierModal(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleSaveSupplier} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center">
                 {isSaving ? <Loader2 size={16} className="animate-spin"/> : 'সেভ করুন'}
@@ -2106,7 +2215,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
               {actionModal === 'damage_return' && (
                 <div className="bg-red-50 p-2 rounded-lg border border-red-200 text-[11px] font-bold text-red-700">
-                  ড্যামেজ রিটার্ন শুধু ডিপো স্টক থেকে হবে — স্টক কমবে, মূল্য ক্রয়মূল্য (purchase price) দিয়ে পাওনা খাতে যোগ হবে।
+                  ড্যামেজ রিটার্ন শুধু ডিপো স্টক থেকে হবে — স্টক কমবে, মূল্য ক্রয়মূল্য দিয়ে পাওনা খাতে যোগ হবে।
                 </div>
               )}
 
@@ -2128,7 +2237,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                           <option key={d.id} value={d.id}>{d.name} (বাকি: ৳{toBangla(Math.abs(Number(d.due_balance || 0)))})</option>
                         ))}
                       </select>
-                      <p className="text-[11px] text-da-textMuted mt-1">মোট মূল্য ডিলারের বাকিতে যোগ হবে।</p>
+                      <InfoTip text="মোট মূল্য ডিলারের বাকিতে যোগ হবে।" />
                     </div>
                   ) : (
                     <div>

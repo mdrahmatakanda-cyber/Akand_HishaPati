@@ -61,7 +61,6 @@ export default function InstallPWA() {
           </div>
           <div>
             <h3 className="font-bold text-sm text-gray-800">মোবাইলে অ্যাপ ইনস্টল করুন</h3>
-            <p className="text-[11px] text-gray-500 mt-0.5">ওয়েবসাইটের চেয়ে মোবাইলে বেশি সুবিধাজনক</p>
           </div>
         </div>
         <button onClick={() => setShowBanner(false)} className="text-gray-400 p-1">

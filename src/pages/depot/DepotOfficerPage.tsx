@@ -5,13 +5,13 @@ import {
   Clock, CheckCircle2, AlertTriangle,
   Image as ImageIcon, FileText, Edit3,
   Map, Table, Users, Shield, Trash2,
-  ChevronDown, CheckSquare, Square, UserPlus, ExternalLink
+  ChevronDown, ChevronRight, CheckSquare, Square, UserPlus, ExternalLink
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney } from '../../lib/utils';
+import { toBangla, toMoney, formatMoney, friendlyErrorMessage } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { demoOfficers } from '../../lib/demoData';
+import { demoOfficers, demoOfficerTxRows, demoDeleteOfficerTx } from '../../lib/demoData';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
@@ -29,6 +29,14 @@ const featureList = [
   "Expenses", "Business Finance", "Referral", "Subscription",
   "Support", "Profile"
 ];
+const FEATURE_LABELS: Record<string, string> = {
+  Dashboard: 'ড্যাশবোর্ড', Companies: 'কোম্পানি', Products: 'প্রোডাক্ট', Markets: 'মার্কেট',
+  'Shops / Customer': 'দোকান / কাস্টমার', 'Officer Team': 'অফিসার টিম', Sale: 'বিক্রি',
+  Payment: 'পেমেন্ট', Damage: 'ড্যামেজ', Return: 'রিটার্ন', Stock: 'স্টক', Purchase: 'ক্রয়',
+  Suppliers: 'সাপ্লায়ার', Reports: 'রিপোর্ট', Transactions: 'লেনদেন', Expenses: 'খরচ',
+  'Business Finance': 'ব্যবসায়িক অর্থ', Referral: 'রেফারেল', Subscription: 'সাবস্ক্রিপশন',
+  Support: 'সাপোর্ট', Profile: 'প্রোফাইল',
+};
 
 // আপডেট ৬: অফিসার প্রোফাইল থেকে বিক্রি বোতাম সরানো হয়েছে, তাই onNavigate আর ব্যবহৃত হয় না (Props-এ রাখা হয়েছে কলার সামঞ্জস্যের জন্য)।
 export default function DepotOfficerPage({ onBack }: Props) {
@@ -53,6 +61,9 @@ export default function DepotOfficerPage({ onBack }: Props) {
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteTxTarget, setDeleteTxTarget] = useState<any>(null);
+  const [selectedTx, setSelectedTx] = useState<any>(null);
+  const [isDeletingTx, setIsDeletingTx] = useState(false);
   
   // রোল স্টেট
   const [rolesList, setRolesList] = useState<any[]>([]);
@@ -147,7 +158,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
   const [txnsLoading, setTxnsLoading] = useState(false);
 
   const fetchOfficerTxns = async (officerId: string) => {
-    if (isDemoMode) { setOfficerTxns([]); return; }
+    if (isDemoMode) { setOfficerTxns(demoOfficerTxRows(officerId)); return; }
     if (!activeBusiness?.id) return;
     setTxnsLoading(true);
     try {
@@ -383,6 +394,40 @@ export default function DepotOfficerPage({ onBack }: Props) {
     } catch (error: any) { showToast('ডিলিট করতে সমস্যা: ' + error.message, 'error'); } finally { setIsDeleting(false); }
   };
 
+  // অফিসার একক লেনদেন safe delete: এগুলো পুরনো ইতিহাস এন্ট্রি
+  // (ভ্যান লোডিং/ক্যাশ জমা) — বর্তমান সিস্টেমে স্টক/বাকি/ক্যাশবক্সে
+  // এদের কোনো প্রভাব নেই, তাই শুধু এন্ট্রিটি রিসাইকেল বিনে যায়।
+  const handleDeleteOfficerTx = async () => {
+    if (!deleteTxTarget || isDeletingTx) return;
+    setIsDeletingTx(true);
+    try {
+      if (isDemoMode) {
+        demoDeleteOfficerTx(deleteTxTarget.id);
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — মোছা যাবে না।');
+        const { data: updated, error } = await supabase.from('officer_transactions')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', deleteTxTarget.id).eq('business_id', activeBusiness.id)
+          .is('deleted_at', null).select('id');
+        if (error) {
+          if (/deleted_at/.test(String(error.message || '')) &&
+              (error.code === 'PGRST204' || error.code === '42703' || /schema cache|column/i.test(String(error.message || '')))) {
+            throw new Error('ডাটাবেসে safe delete-এর কলাম (deleted_at) এখনো তৈরি হয়নি — আগে SQL ১১ ও ১২ চালান।');
+          }
+          throw error;
+        }
+        if (!updated?.length) throw new Error('লেনদেনটি আগেই মোছা হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+      }
+      setOfficerTxns(prev => prev.filter(t => t.id !== deleteTxTarget.id));
+      showToast('লেনদেন রিসাইকেল বিনে সরানো হয়েছে।');
+      setDeleteTxTarget(null); setSelectedTx(null);
+    } catch (error: any) {
+      showToast(friendlyErrorMessage(error, 'মোছা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setIsDeletingTx(false);
+    }
+  };
+
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
@@ -422,8 +467,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
               <div className="flex flex-col gap-2 animate-in fade-in duration-200">
                 <div className="bg-white border border-da-cardBorder rounded-lg p-2 shadow-sm flex flex-wrap gap-1.5 shrink-0">
                   <div className="flex items-center gap-1 bg-da-depotBg px-1.5 py-0.5 rounded text-[11px] font-bold text-da-textDark"><Users size={10}/> {toBangla(officers.length)} মোট</div>
-                  <div className="flex items-center gap-1 bg-green-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-green-700"><div className="w-1.5 h-1.5 bg-green-500 rounded-full"></div> {toBangla(officers.filter(o=>o.status==='Active').length)} অ্যাক্টিভ</div>
-                  <div className="flex items-center gap-1 bg-red-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-red-700"><div className="w-1.5 h-1.5 bg-red-500 rounded-full"></div> {toBangla(officers.filter(o=>o.status==='Inactive').length)} ইনঅ্যাক্টিভ</div>
+                  <div className="flex items-center gap-1 bg-green-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-green-700"><div className="w-1.5 h-1.5 bg-green-500 rounded-full"></div> {toBangla(officers.filter(o=>o.status==='Active').length)} সক্রিয়</div>
+                  <div className="flex items-center gap-1 bg-red-50 px-1.5 py-0.5 rounded text-[11px] font-bold text-red-700"><div className="w-1.5 h-1.5 bg-red-500 rounded-full"></div> {toBangla(officers.filter(o=>o.status==='Inactive').length)} নিষ্ক্রিয়</div>
                 </div>
 
                 <div className="bg-white border border-da-cardBorder rounded-lg p-2 flex flex-col gap-1.5 shadow-sm shrink-0">
@@ -434,7 +479,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                   <div className="flex gap-1.5">
                     <div className="relative flex-1">
                       <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="w-full bg-da-depotBg border border-da-cardBorder rounded-md px-2 py-1.5 text-xs outline-none appearance-none font-bold text-da-textDark">
-                        <option>All Status</option><option>Active</option><option>Inactive</option>
+                        <option value="All Status">সব স্ট্যাটাস</option><option value="Active">সক্রিয়</option><option value="Inactive">নিষ্ক্রিয়</option>
                       </select>
                       <ChevronDown size={14} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-textMuted" />
                     </div>
@@ -460,10 +505,10 @@ export default function DepotOfficerPage({ onBack }: Props) {
                           <div className="min-w-0" onClick={(e) => openProfileModal(officer, e)}>
                             <div className="flex items-center gap-1.5">
                               <h3 className="font-bold text-[13px] text-da-textDark truncate">{officer.name}</h3>
-                              <span className={`text-[11px] font-bold px-1 rounded border ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>{officer.status}</span>
+                              <span className={`text-[11px] font-bold px-1 rounded border ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>{officer.status === 'Active' ? 'সক্রিয়' : officer.status === 'Inactive' ? 'নিষ্ক্রিয়' : officer.status}</span>
                             </div>
                             <p className="text-[11px] text-da-textMuted truncate flex items-center gap-1.5 mt-0.5">
-                              <Phone size={10} /> {officer.phone} {officer.phone_2 ? ` / ${officer.phone_2}` : ''} | {officer.role}
+                              <Phone size={10} /> {officer.phone} {officer.phone_2 ? ` / ${officer.phone_2}` : ''} | {officer.role === 'Default Officer' ? 'ডিফল্ট অফিসার' : officer.role}
                             </p>
                           </div>
                         </div>
@@ -511,7 +556,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
               <div className="w-full mt-3 pt-3 border-t border-da-cardBorder grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div className="bg-da-depotBg rounded-lg p-2 flex flex-col items-center border border-da-cardBorder">
                   <span className="text-[11px] font-bold text-da-textMuted">স্ট্যাটাস / রোল</span>
-                  <span className="font-black text-sm text-da-depotBlue">{selectedOfficer.status || '—'}{selectedOfficer.role ? ` • ${selectedOfficer.role}` : ''}</span>
+                  <span className="font-black text-sm text-da-depotBlue">{selectedOfficer.status === 'Active' ? 'সক্রিয়' : selectedOfficer.status === 'Inactive' ? 'নিষ্ক্রিয়' : (selectedOfficer.status || '—')}{selectedOfficer.role ? ` • ${selectedOfficer.role === 'Default Officer' ? 'ডিফল্ট অফিসার' : selectedOfficer.role}` : ''}</span>
                 </div>
                 <div className="bg-da-depotBg rounded-lg p-2 flex flex-col items-center border border-da-cardBorder">
                   <span className="text-[11px] font-bold text-da-textMuted">মাসিক টার্গেট</span>
@@ -553,7 +598,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 <>
                   <div className="flex flex-col gap-1.5">
                     {pagedTxns.map(txn => (
-                      <div key={txn.id} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center">
+                      <div key={txn.id} onClick={() => setSelectedTx(txn)} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center cursor-pointer active:scale-[0.99] transition">
                         <div className="flex items-center gap-2 min-w-0">
                           <div className="w-7 h-7 rounded-full bg-white border border-da-cardBorder flex items-center justify-center shrink-0">
                             <Clock size={13} className="text-da-depotBlue"/>
@@ -563,7 +608,10 @@ export default function DepotOfficerPage({ onBack }: Props) {
                             <p className="text-[11px] text-da-textMuted truncate">{txn.created_at ? String(txn.created_at).split('T')[0] : ''}{txn.note ? ` • ${txn.note}` : ''}</p>
                           </div>
                         </div>
-                        <p className="font-black text-[11px] shrink-0 pl-2 text-da-textDark">৳{formatMoney(txn.amount || 0)}</p>
+                        <div className="flex items-center gap-2 shrink-0 pl-2">
+                          <p className="font-black text-[11px] text-da-textDark">৳{formatMoney(txn.amount || 0)}</p>
+                          <ChevronRight size={14} className="text-da-textMuted shrink-0" />
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -600,12 +648,12 @@ export default function DepotOfficerPage({ onBack }: Props) {
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">Gmail</label><input type="email" inputMode="email" placeholder="name@gmail.com" value={newOfficer.email} onChange={e => setNewOfficer({...newOfficer, email: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">স্ট্যাটাস</label><select value={newOfficer.status} onChange={e => setNewOfficer({...newOfficer, status: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option>Active</option><option>Inactive</option></select></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">স্ট্যাটাস</label><select value={newOfficer.status} onChange={e => setNewOfficer({...newOfficer, status: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option value="Active">সক্রিয়</option><option value="Inactive">নিষ্ক্রিয়</option></select></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন রেট (%)</label><input type="number" value={newOfficer.commission_rate} onChange={e => setNewOfficer({...newOfficer, commission_rate: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={newOfficer.commission_type} onChange={e => setNewOfficer({...newOfficer, commission_type: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option>Officer Commission</option><option>Fixed</option></select></div>
-                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">রোল</label><select value={newOfficer.role} onChange={e => setNewOfficer({...newOfficer, role: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option>Default Officer</option>{rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={newOfficer.commission_type} onChange={e => setNewOfficer({...newOfficer, commission_type: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option value="Officer Commission">অফিসার কমিশন</option><option value="Fixed">নির্দিষ্ট পরিমাণ</option></select></div>
+                <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">রোল</label><select value={newOfficer.role} onChange={e => setNewOfficer({...newOfficer, role: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option value="Default Officer">ডিফল্ট অফিসার</option>{rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select></div>
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">এলাকা / রুট</label><input type="text" value={newOfficer.area} onChange={e => setNewOfficer({...newOfficer, area: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
 
@@ -616,8 +664,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 </div>
                 {newOfficer.isAdvanced && (
                   <div className="mt-2 flex flex-col gap-2 animate-in slide-in-from-top-1 duration-200">
-                    <div><label className="text-[11px] font-bold text-da-textDark mb-1 block">কোম্পানি অ্যাক্সেস</label><select value={newOfficer.company_access} onChange={e => setNewOfficer({...newOfficer, company_access: e.target.value})} className="w-full bg-white border border-da-depotBlue/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-depotBlue outline-none"><option>All Companies</option><option>Specific Companies</option></select></div>
-                    <div><label className="text-[11px] font-bold text-da-textDark mb-1 block">রোড ও মার্কেট</label><select value={newOfficer.market_access} onChange={e => setNewOfficer({...newOfficer, market_access: e.target.value})} className="w-full bg-white border border-da-depotBlue/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-depotBlue outline-none"><option>All Markets</option><option>Specific Markets</option></select></div>
+                    <div><label className="text-[11px] font-bold text-da-textDark mb-1 block">কোম্পানি অ্যাক্সেস</label><select value={newOfficer.company_access} onChange={e => setNewOfficer({...newOfficer, company_access: e.target.value})} className="w-full bg-white border border-da-depotBlue/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-depotBlue outline-none"><option value="All Companies">সব কোম্পানি</option><option value="Specific Companies">নির্দিষ্ট কোম্পানি</option></select></div>
+                    <div><label className="text-[11px] font-bold text-da-textDark mb-1 block">রোড ও মার্কেট</label><select value={newOfficer.market_access} onChange={e => setNewOfficer({...newOfficer, market_access: e.target.value})} className="w-full bg-white border border-da-depotBlue/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-depotBlue outline-none"><option value="All Markets">সব মার্কেট</option><option value="Specific Markets">নির্দিষ্ট মার্কেট</option></select></div>
                   </div>
                 )}
               </div>
@@ -651,9 +699,6 @@ export default function DepotOfficerPage({ onBack }: Props) {
             <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white shrink-0">
               <h2 className="font-bold text-sm flex items-center gap-2"><User size={16}/> অফিসার প্রোফাইল <span className="text-[11px] font-bold text-white/75">(সারসংক্ষেপ)</span></h2>
               <div className="flex items-center gap-2">
-                <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center gap-1 bg-red-500 hover:bg-red-600 px-2 py-1 rounded text-xs font-bold transition">
-                  <Trash2 size={12}/> ডিলিট
-                </button>
                 {!isEditingProfile ? (
                   <button onClick={() => setIsEditingProfile(true)} className="flex items-center gap-1 bg-white/20 hover:bg-white/30 px-2 py-1 rounded text-xs font-bold transition">
                     <Edit3 size={12}/> এডিট
@@ -718,8 +763,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
                     )}
                     
                     <div className="bg-da-depotBg p-3 rounded-lg border border-da-cardBorder flex flex-col gap-1.5">
-                      <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">রোল:</span><span className="text-da-textDark">{selectedOfficer.role}</span></div>
-                      <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">স্ট্যাটাস:</span><span className={selectedOfficer.status === 'Active' ? 'text-green-600' : 'text-red-600'}>{selectedOfficer.status}</span></div>
+                      <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">রোল:</span><span className="text-da-textDark">{selectedOfficer.role === 'Default Officer' ? 'ডিফল্ট অফিসার' : selectedOfficer.role}</span></div>
+                      <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">স্ট্যাটাস:</span><span className={selectedOfficer.status === 'Active' ? 'text-green-600' : 'text-red-600'}>{selectedOfficer.status === 'Active' ? 'সক্রিয়' : selectedOfficer.status === 'Inactive' ? 'নিষ্ক্রিয়' : selectedOfficer.status}</span></div>
                       <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">টার্গেট:</span><span className="text-da-depotBlue">৳{formatMoney(selectedOfficer.target_amount || 0)}</span></div>
                       <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">কমিশন:</span><span className="text-da-green">{toBangla(selectedOfficer.commission_rate || 0)}% ({selectedOfficer.commission_type || '—'})</span></div>
                       <div className="flex justify-between items-center text-[11px] font-bold"><span className="text-da-textMuted">লেনদেন ইতিহাস:</span><span className="text-da-textDark">{txnsLoading ? 'লোড হচ্ছে…' : officerTxns.length > 0 ? `মোট ${toBangla(officerTxns.length)}টি লেনদেন` : 'কোনো লেনদেন নেই'}</span></div>
@@ -763,10 +808,10 @@ export default function DepotOfficerPage({ onBack }: Props) {
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন (%)</label><input type="number" value={editOfficerData.commission_rate || ''} onChange={e => setEditOfficerData({...editOfficerData, commission_rate: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                   {/* Wave 2 (6d): এডিটে রোল/স্ট্যাটাস/কমিশন টাইপ বদলানো যায় */}
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                    <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">রোল</label><select value={editOfficerData.role || 'Default Officer'} onChange={e => setEditOfficerData({...editOfficerData, role: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option>Default Officer</option>{rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select></div>
-                    <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">স্ট্যাটাস</label><select value={editOfficerData.status || 'Active'} onChange={e => setEditOfficerData({...editOfficerData, status: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option>Active</option><option>Inactive</option></select></div>
+                    <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">রোল</label><select value={editOfficerData.role || 'Default Officer'} onChange={e => setEditOfficerData({...editOfficerData, role: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option value="Default Officer">ডিফল্ট অফিসার</option>{rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}</select></div>
+                    <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">স্ট্যাটাস</label><select value={editOfficerData.status || 'Active'} onChange={e => setEditOfficerData({...editOfficerData, status: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option value="Active">সক্রিয়</option><option value="Inactive">নিষ্ক্রিয়</option></select></div>
                   </div>
-                  <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={editOfficerData.commission_type || 'Officer Commission'} onChange={e => setEditOfficerData({...editOfficerData, commission_type: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option>Officer Commission</option><option>Fixed</option></select></div>
+                  <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={editOfficerData.commission_type || 'Officer Commission'} onChange={e => setEditOfficerData({...editOfficerData, commission_type: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option value="Officer Commission">অফিসার কমিশন</option><option value="Fixed">নির্দিষ্ট পরিমাণ</option></select></div>
 
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
                     <button onClick={() => editImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center text-da-textMuted hover:bg-da-depotBg transition">
@@ -785,9 +830,12 @@ export default function DepotOfficerPage({ onBack }: Props) {
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               {isEditingProfile ? (
-                <button onClick={handleUpdateOfficer} disabled={isSaving} className="w-full bg-da-green text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-2">
+                <>
+                <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
+                <button onClick={handleUpdateOfficer} disabled={isSaving} className="flex-1 bg-da-green text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-2">
                   {isSaving ? <Loader2 size={16} className="animate-spin"/> : <><CheckCircle2 size={16}/> সেভ করুন</>}
                 </button>
+                </>
               ) : (
                 <button onClick={() => setIsProfileModalOpen(false)} className="w-full bg-da-depotNavy text-white py-2.5 rounded-xl font-bold shadow-md">বন্ধ করুন</button>
               )}
@@ -832,9 +880,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 <input type="text" placeholder="উদাহরণ: স্টোর ম্যানেজার" value={roleName} onChange={e => setRoleName(e.target.value)} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
 
-              <div className="bg-da-depotBlue/5 border border-da-depotBlue/20 rounded-lg p-2 text-[11px] text-da-depotBlue leading-relaxed">
-                এই অফিসার রোলের জন্য শুধুমাত্র প্রয়োজনীয় অনুমতিগুলো টেবিল থেকে দিন।
-              </div>
+              <div><InfoTip text="এই অফিসার রোলের জন্য শুধুমাত্র প্রয়োজনীয় অনুমতিগুলো টেবিল থেকে দিন।" /></div>
 
               <div className="border border-da-cardBorder rounded-lg overflow-hidden">
                 <div className="grid grid-cols-12 bg-da-depotBg p-1.5 text-[11px] font-bold text-da-textMuted border-b border-da-cardBorder">
@@ -848,7 +894,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 <div className="divide-y divide-da-cardBorder/50 max-h-[35vh] overflow-y-auto">
                   {featureList.map(feature => (
                     <div key={feature} className="grid grid-cols-12 items-center p-1.5 text-[11px] font-bold text-da-textDark hover:bg-da-depotBg/50">
-                      <div className="col-span-4 truncate pr-1">{feature}</div>
+                      <div className="col-span-4 truncate pr-1">{FEATURE_LABELS[feature] || feature}</div>
                       <div className="col-span-2 flex justify-center">
                         <ToggleSwitch checked={permissions[feature]?.view || false} onChange={() => handlePermissionChange(feature, 'view')} />
                       </div>
@@ -896,6 +942,51 @@ export default function DepotOfficerPage({ onBack }: Props) {
                    </div>
                  ))
                )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* অফিসার লেনদেন বিস্তারিত (এডিট নেই — ডিলিট এখানে) */}
+      {selectedTx && (
+        <div className="fixed inset-0 bg-black/50 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm">লেনদেনের বিস্তারিত</h2>
+              <button onClick={() => setSelectedTx(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-1.5">
+              <p className="font-black text-da-textDark">{txnLabel(selectedTx.type)}</p>
+              <p className="text-xs text-da-textMuted font-bold">{selectedTx.created_at ? String(selectedTx.created_at).split('T')[0] : ''}</p>
+              {selectedTx.note && <p className="text-xs text-da-textMuted font-bold">{selectedTx.note}</p>}
+              <p className="font-black text-lg text-da-textDark">৳{formatMoney(selectedTx.amount || 0)}</p>
+            </div>
+            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
+              <button onClick={() => setDeleteTxTarget(selectedTx)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
+              <button onClick={() => setSelectedTx(null)} className="flex-1 bg-da-depotNavy text-white py-2.5 rounded-xl font-bold text-sm">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* অফিসার একক লেনদেন ডিলিট কনফার্মেশন */}
+      {deleteTxTarget && (
+        <div className="fixed inset-0 bg-black/50 z-[120] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+            <div className="bg-red-600 p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm flex items-center gap-2"><Trash2 size={16} /> লেনদেন মুছুন</h2>
+              <button onClick={() => setDeleteTxTarget(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 text-sm text-gray-700 flex flex-col gap-2">
+              <p className="font-black text-gray-800">{txnLabel(deleteTxTarget.type)} — ৳{formatMoney(deleteTxTarget.amount || 0)}</p>
+              {deleteTxTarget.note && <p className="text-xs text-gray-500 font-bold">{deleteTxTarget.note}</p>}
+              <p className="text-xs leading-relaxed">এটি পুরনো ইতিহাসের এন্ট্রি — স্টক, বাকি বা ক্যাশবক্সে এর প্রভাব নেই। এন্ট্রিটি রিসাইকেল বিনে যাবে, সেখান থেকে ফেরানো যাবে।</p>
+              <div className="flex gap-2 mt-2">
+                <button onClick={() => setDeleteTxTarget(null)} disabled={isDeletingTx} className="flex-1 bg-white border border-gray-300 text-gray-600 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition disabled:opacity-50">বাতিল</button>
+                <button onClick={handleDeleteOfficerTx} disabled={isDeletingTx} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-2">
+                  {isDeletingTx ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />} রিসাইকেল বিনে পাঠান
+                </button>
+              </div>
             </div>
           </div>
         </div>

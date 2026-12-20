@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { HandCoins, Plus, Search, Trash2, Phone, X, Loader2 } from 'lucide-react';
+import { HandCoins, Plus, Search, Trash2, Phone, X, Loader2, ChevronRight } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -35,6 +35,7 @@ export default function LoanPage({ onBack }: Props) {
   const [showPay, setShowPay] = useState(false);
   const [deleteLoan, setDeleteLoan] = useState<any>(null);
   const [deletePay, setDeletePay] = useState<any>(null);
+  const [selectedPay, setSelectedPay] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({ direction: 'taken', party_name: '', party_phone: '', amount: '', loan_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
   const [payForm, setPayForm] = useState({ amount: '', payment_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
@@ -166,7 +167,7 @@ export default function LoanPage({ onBack }: Props) {
         if (error) throw error;
       }
       showAppToast('কিস্তিটি রিসাইকেল বিনে গেছে — ক্যাশের হিসাব উল্টে গেছে।', 'success');
-      setDeletePay(null);
+      setDeletePay(null); setSelectedPay(null);
       await load();
     } catch (err: any) { showAppToast(friendlyErrorMessage(err, 'ডিলিট করা যায়নি।'), 'error'); }
   };
@@ -295,7 +296,7 @@ export default function LoanPage({ onBack }: Props) {
               ) : (
                 <div className="flex flex-col gap-2">
                   {selectedPayments.map((p) => (
-                    <div key={p.id} className="bg-white border border-da-cardBorder rounded-xl p-3 flex items-center gap-2">
+                    <div key={p.id} onClick={() => setSelectedPay(p)} className="bg-white border border-da-cardBorder rounded-xl p-3 flex items-center gap-2 cursor-pointer active:scale-[0.99] transition">
                       <div className="flex-1 min-w-0">
                         <p className="font-bold text-sm">৳{formatMoney(toMoney(p.amount))}</p>
                         <p className="text-[11px] text-da-textMuted">
@@ -303,9 +304,7 @@ export default function LoanPage({ onBack }: Props) {
                           {p.note ? ` • ${p.note}` : ''}
                         </p>
                       </div>
-                      <button onClick={() => setDeletePay(p)} aria-label="কিস্তি ডিলিট" className="p-2 text-da-red hover:bg-red-50 rounded-lg">
-                        <Trash2 size={17} />
-                      </button>
+                      <ChevronRight size={17} className="text-da-textMuted shrink-0" />
                     </div>
                   ))}
                 </div>
@@ -391,6 +390,26 @@ export default function LoanPage({ onBack }: Props) {
               <button onClick={addPayment} disabled={saving} className="w-full bg-da-depotNavy text-white font-bold py-3 rounded-xl disabled:opacity-60">
                 {saving ? 'সেভ হচ্ছে…' : 'সেভ করুন'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {selectedPay && (
+        <div className="fixed inset-0 bg-black/50 z-[125] flex justify-center items-end sm:items-center backdrop-blur-sm p-0 sm:p-4">
+          <div className="bg-da-depotBg w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl overflow-hidden shadow-2xl">
+            <div className="bg-da-depotNavy text-white p-4 flex justify-between items-center">
+              <h2 className="font-bold">কিস্তির বিস্তারিত</h2>
+              <button onClick={() => setSelectedPay(null)} aria-label="বন্ধ করুন" className="p-1 bg-white/20 rounded-full"><X size={18} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-1.5">
+              <p className="font-black text-lg">৳{formatMoney(toMoney(selectedPay.amount))}</p>
+              <p className="text-xs text-da-textMuted font-bold">{toBangla(String(selectedPay.payment_date || '').slice(0, 10))} • {paymentMethodLabel(selectedPay.payment_method)}</p>
+              {selectedPay.note && <p className="text-sm bg-white border border-da-cardBorder rounded-xl p-3 mt-1">{selectedPay.note}</p>}
+            </div>
+            <div className="p-3 bg-white border-t border-da-cardBorder flex gap-2">
+              <button onClick={() => setDeletePay(selectedPay)} className="flex items-center justify-center gap-1 border border-red-200 text-da-red bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={15} /> ডিলিট</button>
+              <button onClick={() => setSelectedPay(null)} className="flex-1 bg-da-depotNavy text-white font-bold py-2.5 rounded-xl text-sm">বন্ধ করুন</button>
             </div>
           </div>
         </div>

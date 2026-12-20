@@ -142,6 +142,7 @@ export default function WarrantyPage({ onBack }: Props) {
         setItems(prev => prev.filter(x => x.id !== target.id));
       }
       setDeleteTarget(null);
+      setIsAddModalOpen(false); setEditingItem(null);
       showAppToast(soft ? `"${target.productName}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.productName}" রিসাইকেল বিনে গেছে।`, 'success');
     } catch (err: any) {
       showAppToast('মুছতে সমস্যা: ' + err.message, 'error');
@@ -215,7 +216,6 @@ export default function WarrantyPage({ onBack }: Props) {
                       {item.status === 'Active' ? 'অ্যাক্টিভ' : 'এক্সপায়ার্ড'}
                     </span>
                     <button onClick={() => openEdit(item)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
-                    <button onClick={() => setDeleteTarget(item)} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                   </div>
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-2 pt-2 border-t border-gray-100 text-xs text-gray-600">
@@ -280,6 +280,7 @@ export default function WarrantyPage({ onBack }: Props) {
             </div>
 
             <div className="p-3 bg-gray-50 border-t flex gap-2 shrink-0">
+              {editingItem && <button onClick={() => setDeleteTarget(editingItem)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> মুছুন</button>}
               <button onClick={() => setIsAddModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm">বাতিল</button>
               <button onClick={handleSave} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md disabled:opacity-60">{isSaving ? 'সেভ হচ্ছে...' : 'সেভ করুন'}</button>
             </div>

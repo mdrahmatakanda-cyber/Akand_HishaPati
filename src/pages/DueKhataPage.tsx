@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { FileText, Search, Clock, Plus, Loader2, X, Check, CalendarDays, Trash2 } from 'lucide-react';
+import { FileText, Search, Clock, Plus, Loader2, X, Check, CalendarDays, Trash2, ChevronRight } from 'lucide-react';
 import { toBangla, toMoney, toSignedMoney, moneyInputError, inPeriod, formatMoney, formatDate, friendlyErrorMessage, localDateStr } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -41,6 +41,8 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   // Pay / Collect Modal States
   const [payItem, setPayItem] = useState<any | null>(null);
   const [recentPayments, setRecentPayments] = useState<any[]>([]);
+  // আদায়/পরিশোধের এডিট নেই — লাইনে চাপ দিলে বিস্তারিত মোডাল, ডিলিট ভিতরে।
+  const [selectedPayment, setSelectedPayment] = useState<any | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [isPaying, setIsPaying] = useState(false);
 
@@ -58,7 +60,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         // প্রতিটি পার্টি একবারই, due_balance থেকে (বাকি/অগ্রিম আলাদা)।
         // তাই আদায়/পরিশোধ/ম্যানুয়াল বাকি store-এ লিখলেই তালিকা,
         // ক্যাশবক্স ও ড্যাশবোর্ড একসাথে মেলে।
-        const todayStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+        const todayStr = formatDate(new Date());
         const partyRow = (kind: string, p: any, type: string, nameSuffix = '') => ({
           id: `${kind}-${p.id}`, recordId: String(p.id), source: 'party', partyKind: kind,
           name: `${p.name || 'অজানা'}${nameSuffix}`, phone: p.phone || '',
@@ -228,7 +230,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 amount: Number(s.due_amount),
                 paidAmount: Number(s.paid_amount || 0),
                 type: 'receivable',
-                date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+                date: formatDate(d),
                 rawDate: d.getTime()
               };
             }));
@@ -250,7 +252,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 amount: Number(p.due_amount),
                 paidAmount: Number(p.paid_amount || 0),
                 type: 'payable',
-                date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+                date: formatDate(d),
                 rawDate: d.getTime()
               };
             }));
@@ -698,6 +700,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         throw stepErr;
       }
       showAppToast('আদায়/পরিশোধ রিসাইকেল বিনে সরানো হয়েছে', 'success');
+      setSelectedPayment(null);
       await fetchDues();
     } catch (e: any) { showAppToast(friendlyErrorMessage(e, 'ডিলিট হয়নি — আবার চেষ্টা করুন।'), 'error'); }
   };
@@ -809,14 +812,14 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           <div className="flex flex-col gap-2 mt-2">
             <h2 className="font-bold text-sm text-gray-700 px-1">সাম্প্রতিক আদায়/পরিশোধ</h2>
             {recentPayments.map((pay) => (
-              <div key={pay.id} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center gap-2">
+              <div key={pay.id} onClick={() => setSelectedPayment(pay)} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center gap-2 cursor-pointer active:scale-[0.98] transition">
                 <div className="min-w-0">
                   <h3 className="font-bold text-sm text-gray-800 truncate">{pay.party_name || 'অজানা'}</h3>
                   <p className="text-[11px] text-gray-500 mt-0.5">{pay.direction === 'in' ? 'আদায়' : 'পরিশোধ'} | {pay.payment_date}</p>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <p className={`font-black ${pay.direction === 'in' ? 'text-green-600' : 'text-red-500'}`}>{formatMoney(pay.amount)} ৳</p>
-                  <button aria-label="আদায় ডিলিট" onClick={() => handleDeletePayment(pay)} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
+                  <ChevronRight size={16} className="text-gray-400" />
                 </div>
               </div>
             ))}
@@ -889,6 +892,46 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           </div>
         </div>
       )}
+      {/* আদায়/পরিশোধের বিস্তারিত — ডিলিট এই মোডালের ভিতরে
+          (দলিলের বাকি ও পার্টির ব্যালান্স উল্টে আগের অবস্থায় ফেরে) */}
+      {selectedPayment && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm">{selectedPayment.direction === 'in' ? 'আদায়ের বিস্তারিত' : 'পরিশোধের বিস্তারিত'}</h2>
+              <button onClick={() => setSelectedPayment(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-3">
+              <div className="text-center p-3 rounded-2xl bg-gray-50 border border-gray-100">
+                <p className="font-bold text-sm text-gray-800">{selectedPayment.party_name || 'অজানা'}</p>
+                <p className={`text-2xl font-black mt-1 ${selectedPayment.direction === 'in' ? 'text-green-600' : 'text-red-500'}`}>{formatMoney(selectedPayment.amount)} ৳</p>
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
+                <div className="flex justify-between gap-2 border-b pb-1.5">
+                  <span className="text-gray-500 font-bold shrink-0">ধরন:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedPayment.direction === 'in' ? 'আদায়' : 'পরিশোধ'}</span>
+                </div>
+                <div className="flex justify-between gap-2 border-b pb-1.5">
+                  <span className="text-gray-500 font-bold shrink-0">তারিখ:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedPayment.payment_date}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500 font-bold shrink-0">নোট:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedPayment.note || 'কোনো নোট নেই'}</span>
+                </div>
+              </div>
+              <p className="text-[11px] text-gray-500 leading-relaxed">ডিলিট করলে এই আদায়/পরিশোধ রিসাইকেল বিনে যাবে — দলিলের বাকি ও পার্টির ব্যালান্স আগের অবস্থায় ফিরবে, ক্যাশ থেকে বাদ যাবে।</p>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => handleDeletePayment(selectedPayment)} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition">
+                <Trash2 size={14} /> ডিলিট
+              </button>
+              <button onClick={() => setSelectedPayment(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Pay / Collect Modal */}
       {payItem && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
@@ -904,7 +947,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 <p className="text-sm font-bold mt-2">{payItem.isAdvance ? 'অগ্রিম' : 'বাকি'}: <span className={payItem.type === 'receivable' ? 'text-red-500' : 'text-green-600'}>{formatMoney(payItem.amount)} ৳</span></p>
                 {payItem.source === 'party' && (payItem.isAdvance
                   ? <InfoTip text="ফেরত দিলে/নিলে অগ্রিম কমে ব্যালেন্স শূন্যের দিকে যাবে; অগ্রিমের বেশি হলে বাড়তি অংশ বাকি হিসাবে থাকবে।" />
-                  : <p className="text-[11px] text-gray-500 mt-1">বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে জমা হবে।</p>)}
+                  : <InfoTip text="বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে জমা হবে।" />)}
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">পরিমাণ (টাকা) <span className="text-red-500">*</span></label>

@@ -954,12 +954,14 @@ export function demoRecordDealerTransfer(input: {
     };
   });
   [...ledgerRows].reverse().forEach((r) => demoDealerLedger.unshift(r));
+  let advanceRow: AnyRow | null = null;
   if (paid > total) {
-    demoDealerLedger.unshift({
+    advanceRow = {
       id: nextId('dl'), dealer_id: String(dealer.id), entry_type: 'payment', quantity: 0,
       total_amount: paid - total, paid_amount: 0, notes: 'ট্রান্সফারে বেশি নগদ — অগ্রিম জমা',
       entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
-    });
+    };
+    demoDealerLedger.unshift(advanceRow);
   }
   const row: AnyRow = {
     id: nextId('trn'), kind: 'dealer_transfer', dealer_id: String(dealer.id), party_name: dealer.name,
@@ -968,10 +970,20 @@ export function demoRecordDealerTransfer(input: {
     items, itemNames: items.map((i) => i.name).join(', '), note: input.remarks || '',
   };
   demoTransfers.unshift(row);
-  if (paid > 0) {
+  // ক্যাশ লাইন ধরে (rawId = ledger row) — একটি লাইন মুছলে শুধু
+  // ওই লাইনের নগদ ক্যাশবক্স থেকে সরে, মোট একই থাকে।
+  ledgerRows.forEach((r) => {
+    if (money(r.paid_amount) > 0) {
+      pushCash(true, {
+        rawId: r.id, source: 'dealer', type: 'ডিলার জমা',
+        title: `ডিলার ট্রান্সফার (${dealer.name})`, amount: money(r.paid_amount), isIncome: true, note: input.remarks || '',
+      });
+    }
+  });
+  if (advanceRow) {
     pushCash(true, {
-      rawId: row.id, source: 'dealer', type: 'ডিলার জমা',
-      title: `ডিলার ট্রান্সফার (${dealer.name})`, amount: paid, isIncome: true, note: input.remarks || '',
+      rawId: advanceRow.id, source: 'dealer', type: 'ডিলার জমা',
+      title: `ডিলার ট্রান্সফার (${dealer.name})`, amount: money(advanceRow.total_amount), isIncome: true, note: input.remarks || '',
     });
   }
   if (input.transportPaidBy === 'depot' && money(input.delivery) > 0) {
@@ -1426,7 +1438,7 @@ export function demoSupplierPurchases(supplierId: string): AnyRow[] {
     .sort((a, b) => (a.rawDate || 0) - (b.rawDate || 0));
 }
 export function demoDealerLedgerRows(dealerId: string): AnyRow[] {
-  return demoDealerLedger.filter((r) => String(r.dealer_id) === String(dealerId));
+  return demoDealerLedger.filter((r) => String(r.dealer_id) === String(dealerId) && !r.deleted_at);
 }
 export function demoRecordDealerLedgerAction(input: {
   dealerId: string;
@@ -1525,14 +1537,23 @@ const depotPurchases = (): AnyRow[] => demoPurchases.filter((p) => p.is_depot);
 export function demoStockValue(): number {
   return products.reduce((a, p) => a + (Number(p.stock) || 0) * money(p.purchasePrice), 0);
 }
-export function demoBusinessProfitNow(): number {
+export function demoBusinessProfitNow(isDepot?: boolean): number {
   // পার্টনার পেজের সংজ্ঞা — লাভের একটাই সূত্র: Σ(বিক্রিমূল্য − কেনা
-  // দাম) − খরচ। দোকান+ডিপো sales আইটেম + ডিলারে পাঠানো (কোম্পানি
-  // সরাসরি ও ডিপো বিক্রির ledger row বাদে) − রিটার্ন margin − সব খরচ।
+  // দাম) − খরচ। Hazrat-এর সিদ্ধান্ত (2026-12-20): ডিপো ও দোকানের লাভ
+  // আলাদা — isDepot দিলে শুধু ওই মোডের লাভ (ডিপোতে ডিলারে পাঠানোর
+  // marginসহ, কোম্পানি সরাসরি পাঠালে লাভ নয়; দোকানে শুধু দোকানের
+  // বিক্রি/খরচ)। isDepot না দিলে পুরনো মিলিত মোট (legacy aggregate)।
   const priceMap = demoPriceMap();
-  const margin = salesMarginOf(demoSales, priceMap).margin
-    + dealerLedgerMarginOf(demoDealerLedger, priceMap).margin;
-  return profitOf(margin, sumRows(shopExpenses, 'amount') + sumRows(depotExpenses, 'amount'));
+  if (isDepot === undefined) {
+    const margin = salesMarginOf(demoSales, priceMap).margin
+      + dealerLedgerMarginOf(demoDealerLedger.filter((r) => !r.deleted_at), priceMap).margin;
+    return profitOf(margin, sumRows(shopExpenses, 'amount') + sumRows(depotExpenses, 'amount'));
+  }
+  const margin = salesMarginOf(isDepot ? depotSales() : shopSales(), priceMap).margin
+    + (isDepot
+      ? dealerLedgerMarginOf(demoDealerLedger.filter((r) => !r.deleted_at), priceMap).margin
+      : 0);
+  return profitOf(margin, sumRows(isDepot ? depotExpenses : shopExpenses, 'amount'));
 }
 export function demoDashboardStatsFor(period: 'TODAY' | 'WEEK' | 'MONTH'): AnyRow {
   const { start, end } = periodBounds(period);
@@ -1595,6 +1616,7 @@ export function demoDepotReportFor(input: {
   const priceMap = demoPriceMap();
   const salesMargin = salesMarginOf(sales, priceMap);
   const ledgerRows = demoDealerLedger.filter((r) => {
+    if (r.deleted_at) return false;
     if (!inRange(r.rawDate, input.start, input.end)) return false;
     if ((!input.companyName || input.companyName === 'All')
       && (!input.categoryName || input.categoryName === 'All')) return true;
@@ -1682,7 +1704,7 @@ function syncDemoDerived(): void {
   // ডিপো ড্যাশবোর্ডের বিক্রির অঙ্কে ডিলারে পাঠানোও যোগ হয় (কোম্পানি
   // সরাসরি ডেলিভারি ও ডিপো বিক্রির ledger row বাদে) — রিয়েলের একই নিয়ম।
   depotStats.todaySale = sumRows(depotSales().filter((s) => inRange(s.rawDate, today.start, today.end)), 'total_amount')
-    + dealerDispatchValueOf(demoDealerLedger.filter((r) => inRange(r.rawDate, today.start, today.end)));
+    + dealerDispatchValueOf(demoDealerLedger.filter((r) => !r.deleted_at && inRange(r.rawDate, today.start, today.end)));
   depotStats.todayExpense = sumRows(depotExpenses.filter((e) => inRange(e.rawDate, today.start, today.end)), 'amount');
   const companyStats = demoCompanyStats as AnyRow;
   companyStats.currentStockValue = demoStockValue();
@@ -1944,5 +1966,248 @@ export function demoRestoreLoanPayment(paymentId: string): void {
     taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`, p.payment_date, p.id);
   const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(p.id) && d.type === 'LoanPayment');
   if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+
+// ---- ট্রান্সফার / স্টাফ / রোল / অফিসার লেনদেন safe delete (ডেমো) ----
+// রিয়েলের transferDelete.ts-এর একই নিয়ম ডেমো store-এ: ডিলিটে
+// স্টক/বাকি/ক্যাশ উল্টায়, restore-এ ফেরে, অনিশ্চয়তায় বাংলা কারণ।
+const demoAdvanceNote = 'ট্রান্সফারে বেশি নগদ — অগ্রিম জমা';
+function demoLedgerKind(row: AnyRow): string {
+  const notes = String(row?.notes || '');
+  if (row?.entry_type === 'transfer') {
+    if (/^বিক্রি[\s(]/.test(notes)) return 'sale';
+    if (notes.startsWith('কোম্পানি থেকে সরাসরি ডেলিভারি')) return 'direct';
+    return 'transfer';
+  }
+  if (row?.entry_type === 'payment' && notes === demoAdvanceNote) return 'advance';
+  return 'other';
+}
+function removeDemoCashByRawId(rawId: string): void {
+  const i = depotCashbox.findIndex((c) => String(c.rawId) === String(rawId));
+  if (i >= 0) depotCashbox.splice(i, 1);
+}
+function demoDealerName(dealerId: string): string {
+  return depotDealers.find((d) => String(d.id) === String(dealerId))?.name || 'ডিলার';
+}
+
+export function demoTransferHistory(): AnyRow[] {
+  const entries: AnyRow[] = [];
+  demoDealerLedger.filter((r) => !r.deleted_at).forEach((r) => {
+    const kind = demoLedgerKind(r);
+    if (kind === 'sale' || kind === 'other') return;
+    entries.push({
+      kind: kind === 'advance' ? 'advance' : kind === 'direct' ? 'direct' : 'dealer',
+      id: r.id, date: r.entry_date || '', rawDate: r.rawDate || 0,
+      title: kind === 'advance'
+        ? `${demoDealerName(r.dealer_id)} — বেশি নগদ অগ্রিম`
+        : `${demoDealerName(r.dealer_id)} — মাল ট্রান্সফার`,
+      subtitle: String(r.notes || ''),
+      total: money(r.total_amount),
+      paid: kind === 'advance' ? money(r.total_amount) : money(r.paid_amount),
+      blockedReason: kind === 'direct'
+        ? 'কোম্পানি সরাসরি ডেলিভারি — কোম্পানির লেজারেও হিসাব আছে বলে এখান থেকে মোছা যাবে না।'
+        : undefined,
+    });
+  });
+  demoTransfers
+    .filter((t) => t.kind === 'depot_transfer' && !t.deleted_at)
+    .forEach((t) => entries.push({
+      kind: 'depot_out', id: t.id, date: String(t.date || ''), rawDate: t.rawDate || 0,
+      title: `${t.party_name || 'অন্য ডিপো'}-তে ডিপো ট্রান্সফার`,
+      subtitle: t.itemNames || '', total: money(t.total_amount), paid: 0,
+    }));
+  return entries.sort((a, b) => b.rawDate - a.rawDate).slice(0, 50);
+}
+
+function demoDealerLineOrThrow(id: string): { row: AnyRow; kind: string } {
+  const row = demoDealerLedger.find((r) => String(r.id) === String(id));
+  if (!row) throw new Error('এন্ট্রিটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+  const kind = demoLedgerKind(row);
+  if (kind === 'sale') throw new Error('এটি ডিপো বিক্রির লেজার এন্ট্রি — বিক্রির খাতা থেকে মূল বিক্রি মুছলেই হিসাব উল্টাবে।');
+  if (kind === 'direct') throw new Error('এটি কোম্পানি থেকে সরাসরি ডেলিভারির এন্ট্রি — কোম্পানির লেজারেও হিসাব আছে বলে বন্ধ রাখা হলো।');
+  if (kind === 'other') throw new Error('এটি ট্রান্সফার এন্ট্রি নয়।');
+  return { row, kind };
+}
+
+export function demoDeleteDealerTransferLine(id: string): void {
+  const { row, kind } = demoDealerLineOrThrow(id);
+  if (row.deleted_at) throw new Error('এন্ট্রিটি আগেই রিসাইকেল বিনে আছে।');
+  const qty = Math.max(0, Number(row.quantity || 0));
+  if (kind === 'transfer' && qty > 0) {
+    if (!row.product_id) throw new Error('এই এন্ট্রিতে পণ্যের যোগসূত্র নেই — স্টক ফেরতের হিসাব নিশ্চিত নয় বলে বন্ধ রাখা হলো।');
+    const live = demoDealerLedger.filter((r) => !r.deleted_at
+      && String(r.dealer_id) === String(row.dealer_id)
+      && String(r.product_id) === String(row.product_id));
+    const delivered = live.filter((r) => r.entry_type === 'transfer')
+      .reduce((s, r) => s + Number(r.quantity || 0), 0);
+    const returned = live.filter((r) => r.entry_type === 'return')
+      .reduce((s, r) => s + Number(r.quantity || 0), 0);
+    if (returned > delivered - qty) {
+      throw new Error(`এই পণ্য ডিলারকে মোট ${delivered}টি দেওয়া হয়েছে, ফেরত এসেছে ${returned}টি — এই এন্ট্রি মুছলে হিসাব ভাঙত, বন্ধ রাখা হলো।`);
+    }
+    adjustStock(row.product_id, qty);
+  }
+  const contribution = kind === 'advance' ? -money(row.total_amount) : money(row.total_amount) - money(row.paid_amount);
+  adjustDealerDue(String(row.dealer_id), -contribution);
+  removeDemoCashByRawId(row.id);
+  row.deleted_at = new Date().toISOString();
+  demoDeletedItems.unshift({
+    id: row.id, type: 'DealerLedger',
+    name: `${demoDealerName(row.dealer_id)} — ${kind === 'advance' ? 'বেশি নগদ অগ্রিম' : 'মাল ট্রান্সফার'}`,
+    amount: money(row.total_amount), deletedAt: row.deleted_at,
+  } as any);
+  notifyDemoStore();
+}
+
+export function demoRestoreDealerTransferLine(id: string): void {
+  const { row, kind } = demoDealerLineOrThrow(id);
+  if (!row.deleted_at) throw new Error('এন্ট্রিটি আগেই পুনরুদ্ধার হয়েছে।');
+  const qty = Math.max(0, Number(row.quantity || 0));
+  if (kind === 'transfer' && qty > 0) {
+    const p = row.product_id ? demoProductById(row.product_id) : undefined;
+    if (!p) throw new Error('এই এন্ট্রির পণ্য আর পাওয়া যাচ্ছে না — বন্ধ রাখা হলো।');
+    if (Number(p.stock || 0) - qty < 0) {
+      throw new Error(`${p.name}: স্টকে আছে ${Number(p.stock || 0)}টি — পুনরুদ্ধার করলে স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
+    }
+    adjustStock(row.product_id, -qty);
+  }
+  const contribution = kind === 'advance' ? -money(row.total_amount) : money(row.total_amount) - money(row.paid_amount);
+  adjustDealerDue(String(row.dealer_id), contribution);
+  const cashAmt = kind === 'advance' ? money(row.total_amount) : money(row.paid_amount);
+  if (cashAmt > 0) {
+    pushCash(true, {
+      rawId: row.id, source: 'dealer', type: 'ডিলার জমা',
+      title: `ডিলার ট্রান্সফার (${demoDealerName(row.dealer_id)})`,
+      amount: cashAmt, isIncome: true, note: '', rawDate: row.rawDate || Date.now(),
+    });
+  }
+  row.deleted_at = null;
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(row.id) && d.type === 'DealerLedger');
+  if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+
+export function demoDeleteDepotTransfer(id: string): void {
+  const row = demoTransfers.find((t) => String(t.id) === String(id) && t.kind === 'depot_transfer');
+  if (!row) throw new Error('ট্রান্সফারটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+  if (row.deleted_at) throw new Error('ট্রান্সফারটি আগেই রিসাইকেল বিনে আছে।');
+  if (!Array.isArray(row.items) || !row.items.length) {
+    throw new Error('এই ট্রান্সফারের আইটেমের তালিকা নেই — স্টক ফেরতের হিসাব জানা নেই বলে বন্ধ রাখা হলো।');
+  }
+  row.items.forEach((i: AnyRow) => adjustStock(i.product_id, Number(i.quantity || 0)));
+  row.deleted_at = new Date().toISOString();
+  const internal = (demoInternalTransfers as AnyRow[]).find((t) => String(t.id) === String(id));
+  if (internal) internal.deleted_at = row.deleted_at;
+  demoDeletedItems.unshift({
+    id: row.id, type: 'Transfer',
+    name: `${row.party_name || 'অন্য ডিপো'}-তে ডিপো ট্রান্সফার`,
+    amount: money(row.total_amount), deletedAt: row.deleted_at,
+  } as any);
+  notifyDemoStore();
+}
+
+export function demoRestoreDepotTransfer(id: string): void {
+  const row = demoTransfers.find((t) => String(t.id) === String(id) && t.kind === 'depot_transfer');
+  if (!row) throw new Error('ট্রান্সফারটি আর পাওয়া যাচ্ছে না।');
+  if (!row.deleted_at) throw new Error('ট্রান্সফারটি আগেই পুনরুদ্ধার হয়েছে।');
+  const need = new Map<string, number>();
+  (row.items || []).forEach((i: AnyRow) =>
+    need.set(String(i.product_id), (need.get(String(i.product_id)) || 0) + Number(i.quantity || 0)));
+  for (const [pid, qty] of need) {
+    const p = demoProductById(pid);
+    if (!p) throw new Error('ট্রান্সফারের একটি পণ্য আর পাওয়া যাচ্ছে না — বন্ধ রাখা হলো।');
+    if (Number(p.stock || 0) - qty < 0) {
+      throw new Error(`${p.name}: স্টকে আছে ${Number(p.stock || 0)}টি — পুনরুদ্ধার করলে স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
+    }
+  }
+  need.forEach((qty, pid) => adjustStock(pid, -qty));
+  row.deleted_at = null;
+  const internal = (demoInternalTransfers as AnyRow[]).find((t) => String(t.id) === String(id));
+  if (internal) internal.deleted_at = null;
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(row.id) && d.type === 'Transfer');
+  if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+
+// অফিসার একক লেনদেন (পুরনো ইতিহাস এন্ট্রি — স্টক/বাকি/ক্যাশে প্রভাব নেই)
+export const demoOfficerTransactions: AnyRow[] = [
+  { id: 'demo-otx-1', employee_id: 'o1', type: 'van_load', amount: 45000, note: 'ভ্যানে মাল তোলা', created_at: new Date(Date.now() - 86400000).toISOString(), deleted_at: null },
+  { id: 'demo-otx-2', employee_id: 'o1', type: 'cash_deposit', amount: 12000, note: 'ক্যাশ জমা', created_at: new Date(Date.now() - 43200000).toISOString(), deleted_at: null },
+];
+export function demoOfficerTxRows(officerId: string): AnyRow[] {
+  return demoOfficerTransactions.filter((t) => String(t.employee_id) === String(officerId) && !t.deleted_at);
+}
+export function demoDeleteOfficerTx(id: string): void {
+  const row = demoOfficerTransactions.find((t) => String(t.id) === String(id));
+  if (!row || row.deleted_at) throw new Error('লেনদেনটি আগেই মোছা হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+  row.deleted_at = new Date().toISOString();
+  const officer = demoOfficers.find((o: any) => String(o.id) === String(row.employee_id));
+  demoDeletedItems.unshift({
+    id: row.id, type: 'OfficerTx',
+    name: `${officer?.name || 'অফিসার'} — ${row.note || row.type}`,
+    amount: money(row.amount), deletedAt: row.deleted_at,
+  } as any);
+  notifyDemoStore();
+}
+export function demoRestoreOfficerTx(id: string): void {
+  const row = demoOfficerTransactions.find((t) => String(t.id) === String(id));
+  if (!row || !row.deleted_at) throw new Error('লেনদেনটি আগেই পুনরুদ্ধার হয়েছে।');
+  row.deleted_at = null;
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(row.id) && d.type === 'OfficerTx');
+  if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+
+// স্টাফ / পদবী (snapshotসহ — ডেমোতে যোগ করা স্টাফও ফেরত আসে)
+export function demoDeleteStaffMember(snapshot: AnyRow): void {
+  const i = demoStaffMembers.findIndex((s: any) => String(s.id) === String(snapshot.id));
+  if (i >= 0) demoStaffMembers.splice(i, 1);
+  demoDeletedItems.unshift({
+    id: snapshot.id, type: 'Staff', name: snapshot.name || 'স্টাফ',
+    amount: 0, deletedAt: new Date().toISOString(), row: { ...snapshot },
+  } as any);
+  notifyDemoStore();
+}
+export function demoRestoreStaffMember(id: string): void {
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(id) && d.type === 'Staff');
+  if (i < 0) throw new Error('স্টাফের তথ্য রিসাইকেল বিনে পাওয়া যাচ্ছে না।');
+  const row = (demoDeletedItems[i] as any).row;
+  if (row && !demoStaffMembers.some((s: any) => String(s.id) === String(id))) {
+    demoStaffMembers.push(row);
+  }
+  demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+export function demoDeleteRole(snapshot: AnyRow): void {
+  const i = demoRoles.findIndex((r: any) => String(r.id) === String(snapshot.id));
+  if (i >= 0) demoRoles.splice(i, 1);
+  demoDeletedItems.unshift({
+    id: snapshot.id, type: 'Role', name: snapshot.name || 'পদবী',
+    amount: 0, deletedAt: new Date().toISOString(), row: { ...snapshot },
+  } as any);
+  notifyDemoStore();
+}
+export function demoRestoreRole(id: string): void {
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(id) && d.type === 'Role');
+  if (i < 0) throw new Error('পদবীর তথ্য রিসাইকেল বিনে পাওয়া যাচ্ছে না।');
+  const row = (demoDeletedItems[i] as any).row;
+  if (row && demoRoles.some((r: any) => String(r.name).toUpperCase() === String(row.name).toUpperCase())) {
+    throw new Error(`"${row.name}" নামে পদবী এখন আছেই — আগে সেটির নাম বদলান বা মুছুন, তারপর ফেরান।`);
+  }
+  if (row && !demoRoles.some((r: any) => String(r.id) === String(id))) demoRoles.push(row);
+  demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+
+// রিসাইকেল বিন থেকে স্থায়ী মোছা (ডেমো store থেকেও সরানো)
+export function demoPermanentDelete(type: string, id: string): void {
+  const spliceFrom = (arr: AnyRow[]) => {
+    const i = arr.findIndex((r) => String(r.id) === String(id));
+    if (i >= 0) arr.splice(i, 1);
+  };
+  if (type === 'DealerLedger') spliceFrom(demoDealerLedger);
+  else if (type === 'Transfer') { spliceFrom(demoTransfers); spliceFrom(demoInternalTransfers as AnyRow[]); }
+  else if (type === 'OfficerTx') spliceFrom(demoOfficerTransactions);
   notifyDemoStore();
 }

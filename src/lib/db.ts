@@ -498,6 +498,51 @@ export async function fetchPurchasePriceMap(
     });
     if (!data || data.length < 1000) break;
   }
+  // পণ্যে কেনা দাম বসানো না থাকলে (purchase_price null) লাভের লাইন
+  // বাদ যেত আর লাভ ০ দেখাত — অথচ ক্রয়ের দলিলেই আসল কেনা দাম আছে।
+  // তাই শুধু null পণ্যগুলোর জন্য সর্বশেষ ক্রয়ের আইটেমের দাম
+  // (total ÷ quantity, না হলে rate) কেনা দাম ধরা হয়। purchase_price
+  // সত্যিই ০ (বোনাস/ফ্রি মাল) হলে ছোঁয়া হয় না। fallback query ব্যর্থ
+  // হলে রিপোর্ট ভাঙে না — ওই লাইন আগের মতোই সতর্কবার্তায় দেখায়।
+  const missingIds = [...map.entries()].filter(([, v]) => v === null).map(([k]) => k);
+  if (missingIds.length) {
+    try {
+      const purRows: any[] = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await supabase.from('purchases')
+          .select('id, purchase_date').in('business_id', ids).is('deleted_at', null)
+          .order('purchase_date', { ascending: false }).order('id', { ascending: false })
+          .range(from, from + 999);
+        if (error) throw error;
+        purRows.push(...(data || []));
+        if (!data || data.length < 1000) break;
+      }
+      const dateByPurchase = new Map(purRows.map((p: any) => [String(p.id), String(p.purchase_date || '')]));
+      const itemsByParent = await fetchItemsByParentIds(
+        'purchase_items', 'purchase_id', purRows.map((p: any) => p.id),
+        'purchase_id, product_id, quantity, rate, total',
+      );
+      const best = new Map<string, { date: string; price: number }>();
+      itemsByParent.forEach((items, purchaseId) => {
+        const date = dateByPurchase.get(purchaseId) || '';
+        (items || []).forEach((it: any) => {
+          const pid = it?.product_id ? String(it.product_id) : '';
+          if (!pid || map.get(pid) !== null) return;
+          const qty = Number(it.quantity) || 0;
+          const total = it.total === null || it.total === undefined ? NaN : Number(it.total);
+          const rate = it.rate === null || it.rate === undefined ? NaN : Number(it.rate);
+          const price = qty > 0 && Number.isFinite(total) ? total / qty
+            : Number.isFinite(rate) ? rate : NaN;
+          if (!Number.isFinite(price) || price < 0) return;
+          const prev = best.get(pid);
+          if (!prev || date >= prev.date) best.set(pid, { date, price });
+        });
+      });
+      best.forEach(({ price }, pid) => map.set(pid, price));
+    } catch (e) {
+      console.error('Purchase price fallback from purchase items failed:', e);
+    }
+  }
   return map;
 }
 
@@ -516,16 +561,26 @@ export async function fetchDealerLedgerForProfit(
   const ids = idList(businessIds);
   if (!ids.length) return [];
   const rows: any[] = [];
+  // safe delete করা ট্রান্সফার লাইন লাভে ধরা হয় না (deleted_at
+  // কলাম না থাকলে ফিল্টার ছাড়া fallback — SQL ১১/১২-এর আগে)।
+  let filterDeleted = true;
   for (let from = 0; ; from += 1000) {
-    let q = supabase.from('depot_dealer_ledger')
-      .select('id, business_id, product_id, entry_type, is_damaged, quantity, total_amount, notes, entry_date')
-      .in('business_id', ids)
-      .in('entry_type', ['transfer', 'return']);
-    if (startDay) q = q.gte('entry_date', startDay);
-    if (endDay) q = q.lte('entry_date', endDay);
-    const { data, error } = await q
-      .order('entry_date', { ascending: true }).order('id', { ascending: true })
-      .range(from, from + 999);
+    const buildQuery = (withDeletedFilter: boolean) => {
+      let q = supabase.from('depot_dealer_ledger')
+        .select('id, business_id, product_id, entry_type, is_damaged, quantity, total_amount, notes, entry_date')
+        .in('business_id', ids)
+        .in('entry_type', ['transfer', 'return']);
+      if (withDeletedFilter) q = q.is('deleted_at', null);
+      if (startDay) q = q.gte('entry_date', startDay);
+      if (endDay) q = q.lte('entry_date', endDay);
+      return q.order('entry_date', { ascending: true }).order('id', { ascending: true })
+        .range(from, from + 999);
+    };
+    let { data, error } = await buildQuery(filterDeleted);
+    if (error && filterDeleted && /deleted_at/.test(String(error.message || ''))) {
+      filterDeleted = false;
+      ({ data, error } = await buildQuery(false));
+    }
     if (error) throw error;
     rows.push(...(data || []));
     if (!data || data.length < 1000) break;

@@ -6,7 +6,7 @@ import {
 // html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
 // আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
 import type { Html5Qrcode } from 'html5-qrcode';
-import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage } from '../../lib/utils';
+import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage, formatDate } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -115,15 +115,15 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
           // to_depot_id কলাম না থাকলে সরল রূপ (আগে এরর নীরবে গিলে ফেলা হতো)।
           queryWithFallbacks<any[]>([
-            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, to_depot_id, total_amount, created_at')
+            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, to_depot_id, total_amount, created_at, deleted_at')
               .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`)
               .order('created_at', { ascending: false }).limit(50),
-            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, total_amount, created_at')
+            () => supabase.from('depot_transfers').select('id, from_depot_id, destination_depot_id, total_amount, created_at, deleted_at')
               .or(`from_depot_id.eq.${bizId},destination_depot_id.eq.${bizId}`)
               .order('created_at', { ascending: false }).limit(50),
             // destination_depot_id কলাম না থাকলে (SQL 09-এর আগে) to_depot_id দিয়ে,
             // তাও না থাকলে শুধু এই ডিপো থেকে পাঠানো ট্রান্সফার — ইতিহাস ভাঙবে না।
-            () => supabase.from('depot_transfers').select('id, from_depot_id, to_depot_id, total_amount, created_at')
+            () => supabase.from('depot_transfers').select('id, from_depot_id, to_depot_id, total_amount, created_at, deleted_at')
               .or(`from_depot_id.eq.${bizId},to_depot_id.eq.${bizId}`)
               .order('created_at', { ascending: false }).limit(50),
             () => supabase.from('depot_transfers').select('*')
@@ -148,7 +148,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         const combined = [
           ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: purchasePartyName(d, supRes as any, 'সাপ্লায়ার'), amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
           ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.sale_date, reference_no: d.receipt_no || 'INV' })),
-          ...((trnPart as any).value || []).map((d: any) => {
+          ...(((trnPart as any).value || []).filter((d: any) => !d.deleted_at)).map((d: any) => {
             const isOut = d.from_depot_id === bizId;
             const otherId = isOut ? (d.destination_depot_id || d.to_depot_id) : d.from_depot_id;
             return { ...d, type: isOut ? 'transfer_out' : 'transfer_in', party_name: bizMap.get(otherId) || 'ডিপো', amount: d.total_amount || 0, date: d.created_at, reference_no: String(d.id).substring(0, 8) };
@@ -412,7 +412,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       `রেফারেন্স: ${selectedHistoryItem.reference_no}`,
       `ধরন: ${getTypeLabel(selectedHistoryItem.type)}`,
       `পার্টি: ${selectedHistoryItem.party_name}`,
-      `তারিখ: ${new Date(selectedHistoryItem.date).toLocaleString()}`,
+      `তারিখ: ${formatDate(selectedHistoryItem.date)}`,
       `মোট: ৳${toBangla(selectedHistoryItem.amount)}`,
     ].join('\n');
     try {
@@ -478,7 +478,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                 <p className="text-gray-500">রেফারেন্স নং:</p>
                 <p className="font-bold text-lg">{selectedHistoryItem.reference_no}</p>
                 <p className="text-gray-500 mt-2">তারিখ:</p>
-                <p className="font-bold">{new Date(selectedHistoryItem.date).toLocaleString()}</p>
+                <p className="font-bold">{formatDate(selectedHistoryItem.date)}</p>
               </div>
               <div className="text-right">
                 <p className="text-gray-500">ধরন:</p>
@@ -702,7 +702,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                       <span className="text-[11px] font-bold text-gray-800 truncate">{item.reference_no}</span>
                     </div>
                     <p className="text-[11px] text-gray-600 truncate mt-1">{item.party_name}</p>
-                    <p className="text-[11px] text-gray-400 mt-0.5">{new Date(item.date).toLocaleString()}</p>
+                    <p className="text-[11px] text-gray-400 mt-0.5">{formatDate(item.date)}</p>
                   </div>
                 </div>
                 <div className="text-right shrink-0">

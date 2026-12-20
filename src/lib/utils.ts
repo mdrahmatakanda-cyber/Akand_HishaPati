@@ -7,7 +7,7 @@ export function friendlyErrorMessage(raw: unknown, fallback = 'কাজটি �
   const msg = String((raw as any)?.message || raw || '').trim();
   if (!msg) return fallback;
   // এরর কোড (PGRST200 ইত্যাদি) মিল খোঁজায় ব্যবহার হয়, দেখানো হয় না।
-  const probe = `${msg} ${String((raw as any)?.code || '')}`;
+  const probe = `${msg} ${String((raw as any)?.details || '')} ${String((raw as any)?.code || '')}`;
   // embed/relationship এরর: কলাম নেই বলে SQL চালানোর পরামর্শ বিভ্রান্তিকর —
   // এটা কোডের query-র সমস্যা, ব্যবহারকারীর করণীয় শুধু আবার চেষ্টা/জানানো।
   if (/relationship between|more than one relationship|embedded resource|PGRST20[01]/i.test(probe)) {
@@ -25,8 +25,59 @@ export function friendlyErrorMessage(raw: unknown, fallback = 'কাজটি �
   if (/duplicate key|unique constraint|already exists/i.test(probe)) {
     return 'এই তথ্য আগেই আছে — ডুপ্লিকেট করা যাবে না।';
   }
-  if (/violates.*constraint|foreign key|check constraint|not-null|null value in column|invalid input syntax|value too long|out of range/i.test(probe)) {
-    return 'তথ্যের মধ্যে অমিল আছে — মানগুলো যাচাই করে আবার চেষ্টা করুন।';
+  // constraint-জাতীয় এরর: কোন ঘরে/কী কারণে আটকেছে, তা বাংলায় নির্দিষ্ট
+  // করে বলা হয় (কারিগরি ইংরেজি সরাসরি নয়) — যাতে আসল কারণ বোঝা যায়।
+  const columnLabel = (col?: string | null): string => {
+    const labels: Record<string, string> = {
+      business_id: 'ব্যবসার তথ্য', partner_id: 'পার্টনারের তথ্য',
+      employee_id: 'কর্মীর তথ্য', dealer_id: 'ডিলারের তথ্য',
+      company_id: 'কোম্পানির তথ্য', customer_id: 'কাস্টমারের তথ্য',
+      supplier_id: 'সাপ্লায়ারের তথ্য', product_id: 'পণ্যের তথ্য',
+      loan_id: 'ঋণের তথ্য', amount: 'টাকার পরিমাণ', type: 'লেনদেনের ধরন',
+      entry_type: 'এন্ট্রির ধরন', tx_type: 'লেনদেনের ধরন',
+      direction: 'ঋণের দিক (নেওয়া/দেওয়া)', payment_method: 'লেনদেনের মাধ্যম',
+      date: 'তারিখ', transaction_date: 'লেনদেনের তারিখ',
+      loan_date: 'ঋণের তারিখ', payment_date: 'পরিশোধের তারিখ',
+      entry_date: 'এন্ট্রির তারিখ', tx_date: 'লেনদেনের তারিখ',
+      sale_date: 'বিক্রির তারিখ', purchase_date: 'ক্রয়ের তারিখ',
+      note: 'নোট', name: 'নাম', phone: 'মোবাইল নম্বর', email: 'ইমেইল',
+    };
+    return (col && labels[col]) || 'একটি আবশ্যক ঘর';
+  };
+  const notNullCol = probe.match(/null value in column "([^"]+)"/i)?.[1]
+    || probe.match(/column "([^"]+)"[^.]*not-null/i)?.[1];
+  if (notNullCol || /not-null|23502/i.test(probe)) {
+    return `সেভ হয়নি: ${columnLabel(notNullCol)} ঘরটি খালি রাখা যাবে না, কিন্তু সেখানে মান পৌঁছায়নি। সর্বশেষ SQL (SQL ১৩) চালানো হয়েছে কিনা দেখুন; সমস্যা থাকলে দায়িত্বশীলকে জানান।`;
+  }
+  const fkCol = probe.match(/Key \((\w+)\)=/i)?.[1];
+  if (/foreign key|23503/i.test(probe)) {
+    return `সেভ হয়নি: ${columnLabel(fkCol)} ডাটাবেজে মিলছে না — সংশ্লিষ্ট রেকর্ডটি হয়তো মুছে গেছে বা অন্য ব্যবসার। পেজটি আবার খুলে সঠিক রেকর্ড বেছে চেষ্টা করুন।`;
+  }
+  const checkName = probe.match(/check constraint "([^"]+)"/i)?.[1] || '';
+  if (/check constraint|23514/i.test(probe)) {
+    const field = /payment/.test(checkName) ? 'লেনদেনের মাধ্যম'
+      : /type|direction/.test(checkName) ? 'লেনদেনের ধরন'
+      : /amount|quantity|price/.test(checkName) ? 'টাকার পরিমাণ'
+      : /date/.test(checkName) ? 'তারিখ' : 'একটি ঘরের মান';
+    return `সেভ হয়নি: ${field} ডাটাবেজে অনুমোদিত মানের মধ্যে পড়েনি। সর্বশেষ SQL (SQL ১৩) চালালে এই বাধা দূর হবে; আপাতত অন্য মান বেছে আবার চেষ্টা করুন।`;
+  }
+  const syntax = probe.match(/invalid input syntax for (?:type )?(\w+)(?::\s*"([^"]*)")?/i);
+  if (syntax || /22P02/i.test(probe)) {
+    const kind = syntax?.[1]?.toLowerCase();
+    const kindLabel = kind === 'date' || kind === 'timestamp' || kind === 'timestamptz'
+      ? 'তারিখ' : kind === 'uuid' ? 'রেকর্ডের পরিচয় (আইডি)'
+      : kind === 'numeric' || kind === 'integer' || kind === 'bigint' || kind === 'double'
+        ? 'সংখ্যা/টাকার পরিমাণ' : kind === 'boolean' ? 'হ্যাঁ/না ঘর' : 'একটি ঘরের মান';
+    return `সেভ হয়নি: ${kindLabel} সঠিক আকারে যায়নি${syntax?.[2] ? ` (মান: ${syntax[2]})` : ''}। মানটি যাচাই করে আবার চেষ্টা করুন।`;
+  }
+  if (/value too long|22001/i.test(probe)) {
+    return 'সেভ হয়নি: একটি ঘরে লেখা প্রয়োজনের চেয়ে লম্বা হয়ে গেছে — লেখাটি ছোট করে আবার চেষ্টা করুন।';
+  }
+  if (/out of range|22003/i.test(probe)) {
+    return 'সেভ হয়নি: সংখ্যা/টাকার পরিমাণ অনুমোদিত সীমার বাইরে চলে গেছে — পরিমাণ যাচাই করে আবার চেষ্টা করুন।';
+  }
+  if (/violates.*constraint/i.test(probe)) {
+    return 'সেভ হয়নি: ডাটাবেজের একটি নিয়মে আটকেছে — মানগুলো যাচাই করে আবার চেষ্টা করুন; সমস্যা থাকলে দায়িত্বশীলকে জানান।';
   }
   if (/insufficient.*stock|stock.*insufficient/i.test(probe)) {
     return 'স্টকে যথেষ্ট মাল নেই।';

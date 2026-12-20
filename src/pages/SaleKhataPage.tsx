@@ -3,7 +3,7 @@ import {
   FileText, Search, 
   ChevronLeft, ChevronRight, Tag, X, Check, Loader2, ReceiptText
 } from 'lucide-react';
-import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney } from '../lib/utils';
+import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { useAuth } from '../context/AuthContext';
@@ -97,8 +97,8 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
                 category: s.sale_items?.[0]?.products?.categories?.name || 'সাধারণ',
                 company: s.sale_items?.[0]?.products?.companies?.name || 'সাধারণ',
                 paymentType: paymentMethodLabel(s.payment_method),
-                date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: d.getTime(),
-                time: d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
+                date: formatDate(d), rawDate: d.getTime(),
+                time: `${toBangla(String(d.getHours()).padStart(2, '0'))}:${toBangla(String(d.getMinutes()).padStart(2, '0'))}`
               };
             });
             setSales(mapped);

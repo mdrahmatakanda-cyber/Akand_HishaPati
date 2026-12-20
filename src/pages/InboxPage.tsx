@@ -1,6 +1,6 @@
 // src/pages/InboxPage.tsx
 import { useState, useEffect } from 'react';
-import { Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2, Trash2 } from 'lucide-react';
+import { Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2, Trash2, X, ChevronRight } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -16,6 +16,8 @@ export default function InboxPage({ onBack }: InboxProps) {
   
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  // নোটিফিকেশনের এডিট নেই — লাইনে চাপ দিলে বিস্তারিত মোডাল, ডিলিট ভিতরে।
+  const [selectedNotification, setSelectedNotification] = useState<any | null>(null);
 
   // ডেমু মোডের নোটিফিকেশন
   const demoNotifications = [
@@ -72,6 +74,17 @@ export default function InboxPage({ onBack }: InboxProps) {
     await supabase.from('notifications').update({ is_read: true }).eq('id', id);
   };
 
+  // ডিলিট (safe delete → রিসাইকেল বিন) — বিস্তারিত মোডালের ভিতর থেকে।
+  const handleDeleteNotification = async (item: any) => {
+    if (!window.confirm('এই নোটিফিকেশন রিসাইকেল বিনে যাবে। ডিলিট করবেন?')) return;
+    if (!isDemoMode) {
+      const { error } = await supabase.from('notifications').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null);
+      if (error) { window.alert('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।'); return; }
+    }
+    setNotifications(prev => prev.filter(n => n.id !== item.id));
+    setSelectedNotification(null);
+  };
+
   // আইকন এবং কালার ম্যাপিং
   const getIconAndColor = (type: string) => {
     switch (type) {
@@ -106,7 +119,7 @@ export default function InboxPage({ onBack }: InboxProps) {
             return (
               <div 
                 key={item.id} 
-                onClick={() => markAsRead(item.id, item.is_read)}
+                onClick={() => { markAsRead(item.id, item.is_read); setSelectedNotification({ ...item, is_read: true }); }}
                 className={`p-3 rounded-xl shadow-sm border flex items-start gap-3 transition cursor-pointer ${item.is_read ? 'bg-gray-50 border-gray-200 opacity-70' : 'bg-white border-da-cardBorder'}`}
               >
                 <div className={`p-2 rounded-full ${bg} shrink-0`}>
@@ -122,15 +135,7 @@ export default function InboxPage({ onBack }: InboxProps) {
                 {!item.is_read && (
                   <div className="w-2 h-2 rounded-full bg-da-depotBlue mt-1 shrink-0"></div>
                 )}
-                <button aria-label="নোটিফিকেশন ডিলিট" onClick={async (e) => {
-                  e.stopPropagation();
-                  if (!window.confirm('এই নোটিফিকেশন রিসাইকেল বিনে যাবে। ডিলিট করবেন?')) return;
-                  if (!isDemoMode) {
-                    const { error } = await supabase.from('notifications').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null);
-                    if (error) { window.alert('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।'); return; }
-                  }
-                  setNotifications(prev => prev.filter(n => n.id !== item.id));
-                }} className="p-1.5 text-red-500 bg-red-50 rounded-lg shrink-0 active:scale-95 transition"><Trash2 size={14}/></button>
+                <ChevronRight size={16} className="text-gray-400 mt-1 shrink-0" />
               </div>
             );
           })
@@ -141,6 +146,37 @@ export default function InboxPage({ onBack }: InboxProps) {
           </div>
         )}
       </main>
+
+      {/* নোটিফিকেশনের বিস্তারিত — ডিলিট এই মোডালের ভিতরে */}
+      {selectedNotification && (() => {
+        const { icon: Icon, color, bg } = getIconAndColor(selectedNotification.type);
+        return (
+          <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+            <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+              <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
+                <h2 className="font-bold text-sm flex items-center gap-2"><Bell size={16} /> নোটিফিকেশনের বিস্তারিত</h2>
+                <button onClick={() => setSelectedNotification(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+              </div>
+              <div className="p-4 flex flex-col gap-3">
+                <div className="flex items-start gap-3">
+                  <div className={`p-2 rounded-full ${bg} shrink-0`}><Icon size={20} className={color} /></div>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-sm text-da-textDark">{selectedNotification.title}</h3>
+                    <p className="text-[11px] text-gray-500 mt-0.5">{timeAgo(selectedNotification.created_at)}</p>
+                  </div>
+                </div>
+                <p className="text-sm text-gray-700 leading-relaxed bg-gray-50 border border-gray-100 rounded-xl p-3">{selectedNotification.message}</p>
+              </div>
+              <div className="p-3 border-t bg-gray-50 flex gap-2">
+                <button onClick={() => handleDeleteNotification(selectedNotification)} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition">
+                  <Trash2 size={14} /> ডিলিট
+                </button>
+                <button onClick={() => setSelectedNotification(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

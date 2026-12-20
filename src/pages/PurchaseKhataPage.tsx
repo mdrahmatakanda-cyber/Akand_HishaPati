@@ -3,7 +3,7 @@ import {
   FileText, Search, 
   ChevronLeft, ChevronRight, Tag, X, Check , ReceiptText
 } from 'lucide-react';
-import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage } from '../lib/utils';
+import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -116,8 +116,8 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
                 category: (p.purchase_items || []).find((i: any) => i.products?.categories?.name)?.products?.categories?.name || 'সাধারণ',
                 company: p.suppliers?.name || 'অজানা সাপ্লায়ার',
                 paymentType: paymentMethodLabel(p.payment_method),
-                date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: d.getTime(),
-                time: d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
+                date: formatDate(d), rawDate: d.getTime(),
+                time: `${toBangla(String(d.getHours()).padStart(2, '0'))}:${toBangla(String(d.getMinutes()).padStart(2, '0'))}`
               };
             });
             setPurchases(mapped);

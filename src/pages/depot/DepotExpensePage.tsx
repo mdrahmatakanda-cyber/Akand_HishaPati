@@ -296,6 +296,7 @@ export default function DepotExpensePage({ onBack }: Props) {
       setExpenses(prev => prev.filter(e => e.id !== deleteConfirmId));
       showAppToast('খরচ সফলভাবে ডিলিট হয়েছে!', 'success');
       setDeleteConfirmId(null);
+      setIsFormOpen(false); setEditingId(null);
     } catch (error: any) {
       showAppToast('সমস্যা: ' + error.message, 'error');
     } finally {
@@ -355,9 +356,6 @@ export default function DepotExpensePage({ onBack }: Props) {
                     )}
                     <button onClick={(e) => { e.stopPropagation(); openForm(item); }} className="p-1 text-da-depotBlue hover:bg-da-depotBg rounded" title="এডিট">
                       <Edit3 size={14} />
-                    </button>
-                    <button onClick={(e) => { e.stopPropagation(); setDeleteConfirmId(item.id); }} className="p-1 text-da-textMuted hover:text-da-red" title="ডিলিট">
-                      <Trash2 size={14} />
                     </button>
                   </div>
                 </div>
@@ -480,6 +478,7 @@ export default function DepotExpensePage({ onBack }: Props) {
               </div>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+              {editingId && <button onClick={() => setDeleteConfirmId(editingId)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>}
               <button onClick={() => setIsFormOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleSaveExpense} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center">
                 {isSaving ? <Loader2 size={16} className="animate-spin" /> : 'সেভ করুন'}
@@ -548,7 +547,7 @@ export default function DepotExpensePage({ onBack }: Props) {
               <p>• <b>দিন / মাস / বছর:</b> আজ, চলতি মাস (১ তারিখ থেকে), চলতি বছর (১ জানুয়ারি থেকে)।</p>
               <p>• <b>কাস্টম:</b> শুরু ও শেষ তারিখ দিলে শুধু ওই সময়ের খরচ দেখাবে।</p>
               <p>• <b>খরচের কার্ডে ট্যাপ</b> করলে রিসিপ্ট দেখা ও প্রিন্ট করা যায়।</p>
-              <p>• <b>পেন্সিল</b> চিহ্নে এডিট, <b>ডাস্টবিন</b> চিহ্নে ডিলিট — ডিলিটে শুধু খরচের খাতা থেকেই মুছে যায়।</p>
+              <p>• <b>পেন্সিল</b> চিহ্নে এডিট খুলুন — ডিলিট বোতাম এডিটের ভিতরেই আছে; ডিলিটে শুধু খরচের খাতা থেকেই মুছে যায়।</p>
               <p>• উপরের কার্ডে <b>সর্বমোট</b> (সব সময়) আর নিচে নির্বাচিত সময়ের মোট দেখানো হয়।</p>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg">

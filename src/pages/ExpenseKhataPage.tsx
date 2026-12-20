@@ -1,6 +1,6 @@
 import { useState, useEffect, } from 'react';
-import { FileText, Plus, Loader2, X, Clock, Banknote, Trash2 } from 'lucide-react';
-import { toBangla, toMoney } from '../lib/utils';
+import { FileText, Plus, Loader2, X, Clock, Banknote, Trash2, ChevronRight } from 'lucide-react';
+import { toBangla, toMoney, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -21,6 +21,8 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
   const [isLoading, setIsLoading] = useState(true);
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  // খরচের এডিট নেই — কার্ডে চাপ দিলে বিস্তারিত মোডাল, ডিলিট ভিতরে।
+  const [selectedExpense, setSelectedExpense] = useState<any | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [newExpenseForm, setNewExpenseForm] = useState({ reason: '', amount: '', note: '', date: new Date().toISOString().split('T')[0] });
 
@@ -51,7 +53,7 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
               reason: e.reason || e.expense_type || 'খরচ',
               amount: Number(e.amount),
               note: e.note || '',
-              date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+              date: formatDate(d),
               rawDate: d.getTime()
             };
           }));
@@ -109,6 +111,18 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
     }
   };
 
+  // ডিলিট (safe delete → রিসাইকেল বিন) — বিস্তারিত মোডালের ভিতর থেকে।
+  const handleDeleteExpense = async (item: any) => {
+    if (!window.confirm('এই খরচ রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return;
+    try {
+      if (isDemoMode) { const i = demoExpenses.findIndex((e: any) => String(e.id) === String(item.id)); if (i >= 0) demoExpenses.splice(i, 1); }
+      else { const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
+      showAppToast('খরচ রিসাইকেল বিনে সরানো হয়েছে', 'success');
+      setSelectedExpense(null);
+      fetchExpenses();
+    } catch (e: any) { showAppToast('ডিলিট হয়নি: ' + e.message, 'error'); }
+  };
+
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full">
       <PageHeader title="খরচের খাতা" onBack={onBack} onHelp={() => onNavigate('help')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
@@ -139,7 +153,7 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
         ) : recentExpenses.length > 0 ? (
           <div className="flex flex-col gap-2 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:items-start">
             {recentExpenses.map((item) => (
-              <div key={item.id} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center">
+              <div key={item.id} onClick={() => setSelectedExpense(item)} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center cursor-pointer active:scale-[0.98] transition">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 bg-red-50 rounded-full flex items-center justify-center text-red-500 shrink-0">
                     <Banknote size={20} />
@@ -149,16 +163,9 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
                     <p className="text-[11px] text-gray-500 mt-0.5">{item.date}</p>
                   </div>
                 </div>
-                <div className="text-right flex items-center gap-2">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <p className="font-black text-red-500">{toBangla(item.amount)} ৳</p>
-                  <button aria-label="খরচ ডিলিট" onClick={async () => {
-                    if (!window.confirm('এই খরচ রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return;
-                    try {
-                      if (isDemoMode) { const i = demoExpenses.findIndex((e: any) => String(e.id) === String(item.id)); if (i >= 0) demoExpenses.splice(i, 1); }
-                      else { const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
-                      showAppToast('খরচ রিসাইকেল বিনে সরানো হয়েছে', 'success'); fetchExpenses();
-                    } catch (e: any) { showAppToast('ডিলিট হয়নি: ' + e.message, 'error'); }
-                  }} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
+                  <ChevronRight size={16} className="text-gray-400" />
                 </div>
               </div>
             ))}
@@ -176,6 +183,40 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
           <Plus size={18}/> নতুন খরচ যোগ করুন
         </button>
       </div>
+
+      {/* খরচের বিস্তারিত — ডিলিট এই মোডালের ভিতরে */}
+      {selectedExpense && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm flex items-center gap-2"><Banknote size={16} /> খরচের বিস্তারিত</h2>
+              <button onClick={() => setSelectedExpense(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-3">
+              <div className="text-center p-3 rounded-2xl bg-red-50 border border-red-100">
+                <p className="font-bold text-sm text-gray-800">{selectedExpense.reason}</p>
+                <p className="text-2xl font-black text-red-500 mt-1">{toBangla(selectedExpense.amount)} ৳</p>
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
+                <div className="flex justify-between gap-2 border-b pb-1.5">
+                  <span className="text-gray-500 font-bold shrink-0">তারিখ:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedExpense.date}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-gray-500 font-bold shrink-0">নোট:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedExpense.note || 'কোনো নোট নেই'}</span>
+                </div>
+              </div>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => handleDeleteExpense(selectedExpense)} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition">
+                <Trash2 size={14} /> ডিলিট
+              </button>
+              <button onClick={() => setSelectedExpense(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Expense Modal */}
       {isAddModalOpen && (

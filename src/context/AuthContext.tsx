@@ -123,18 +123,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // (কলামটি 2026-12-18-04 SQL-এ যোগের প্রস্তাব আছে)।
       let staffRows: any[] = [];
       let staffQueryError = false;
-      const staffByUser = await supabase
+      // safe delete করা স্টাফের অ্যাক্সেস বন্ধ — deleted_at থাকলে
+      // ওই row ধরা হয় না (কলাম না থাকলে পুরনো select-এ fallback)।
+      let staffByUser: any = await supabase
         .from('staff_members')
-        .select('business_id, role, status, email, user_id')
+        .select('business_id, role, status, email, user_id, deleted_at')
         .eq('user_id', session.user.id);
+      if (staffByUser.error && /deleted_at/.test(String(staffByUser.error.message || ''))) {
+        staffByUser = await supabase
+          .from('staff_members')
+          .select('business_id, role, status, email, user_id')
+          .eq('user_id', session.user.id);
+      }
       if (!staffByUser.error && staffByUser.data) staffRows = staffByUser.data;
       if (email) {
         // ইমেইল-মিল case-insensitive (পুরনো row-তে বড় হাতের অক্ষর থাকতে পারে)
         const escaped = email.replace(/[%_\\]/g, '\\$&');
-        const staffByEmail = await supabase
+        let staffByEmail: any = await supabase
           .from('staff_members')
-          .select('business_id, role, status, email')
+          .select('business_id, role, status, email, deleted_at')
           .ilike('email', escaped);
+        if (staffByEmail.error && /deleted_at/.test(String(staffByEmail.error.message || ''))) {
+          staffByEmail = await supabase
+            .from('staff_members')
+            .select('business_id, role, status, email')
+            .ilike('email', escaped);
+        }
         if (!staffByEmail.error && staffByEmail.data) {
           for (const row of staffByEmail.data) {
             if (!staffRows.some(r => r.business_id === row.business_id)) staffRows.push(row);
@@ -144,7 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
       const activeStaffRows = staffRows.filter(
-        r => r.business_id && ACTIVE_STAFF_STATUSES.includes(String(r.status || '').trim().toLowerCase())
+        r => r.business_id && !r.deleted_at && ACTIVE_STAFF_STATUSES.includes(String(r.status || '').trim().toLowerCase())
       );
       const staffBusinessIds = [...new Set(activeStaffRows.map(r => r.business_id as string))];
 

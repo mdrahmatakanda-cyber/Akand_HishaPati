@@ -71,8 +71,15 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
             .is('deleted_at', null)
             .order('sale_date', { ascending: false }),
           supabase.from('dealers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
-          supabase.from('depot_dealer_ledger').select('dealer_id, total_amount')
-            .eq('business_id', activeBusiness.id).eq('entry_type', 'payment'),
+          (async () => {
+            let res: any = await supabase.from('depot_dealer_ledger').select('dealer_id, total_amount')
+              .eq('business_id', activeBusiness.id).eq('entry_type', 'payment').is('deleted_at', null);
+            if (res.error && /deleted_at/.test(String(res.error.message || ''))) {
+              res = await supabase.from('depot_dealer_ledger').select('dealer_id, total_amount')
+                .eq('business_id', activeBusiness.id).eq('entry_type', 'payment');
+            }
+            return res;
+          })(),
           fetchCustomerNameMap(activeBusiness.id),
         ]);
       } catch (err) {

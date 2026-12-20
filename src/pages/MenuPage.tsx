@@ -97,7 +97,7 @@ export default function MenuPage({
     if (mode === 'shop' && !currentShop) { showToast('কোনো দোকান নেই — আগে দোকান যোগ করুন।', 'error'); return; }
     if (mode === 'depot' && !currentDepot) { showToast('কোনো ডিপো নেই — আগে ডিপো যোগ করুন।', 'error'); return; }
     setCurrentMode(mode);
-    // Demo mode-এ switchBusiness ডাকা হয় না — ওটা profiles টেবিলে
+    // ডেমো মোডে switchBusiness ডাকা হয় না — ওটা profiles টেবিলে
     // business_id লিখে আসল DB বদলে দিত; ডেমোতে শুধু local মোড বদলায়।
     if (mode === 'shop' && currentShop) { if (!isDemoMode) await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
     else if (mode === 'depot' && currentDepot) { if (!isDemoMode) await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
@@ -106,7 +106,7 @@ export default function MenuPage({
 
   // 📸 ইমেজ আপলোড হেল্পার
   const uploadImage = async (file: File, folder: string) => {
-    if (isDemoMode) throw new Error('Demo mode-এ ছবি আপলোড করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।');
+    if (isDemoMode) throw new Error('ডেমো মোডে ছবি আপলোড করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।');
     if (file.size > 2 * 1024 * 1024) throw new Error('ছবির সাইজ ২MB এর কম হতে হবে।');
     const fileExt = file.name.split('.').pop();
     const fileName = `${folder}-${user.id}-${Math.random()}.${fileExt}`;
@@ -143,7 +143,7 @@ export default function MenuPage({
 
   // 💾 প্রোফাইল এডিট
   const handleEditProfile = async () => {
-    if (isDemoMode) return showToast('Demo mode-এ প্রোফাইল বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (isDemoMode) return showToast('ডেমো মোডে প্রোফাইল বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     if (!profileForm.name.trim()) return showToast('নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
@@ -160,7 +160,7 @@ export default function MenuPage({
 
   // 💾 দোকান এডিট
   const handleEditShop = async () => {
-    if (isDemoMode) return showToast('Demo mode-এ দোকানের তথ্য বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (isDemoMode) return showToast('ডেমো মোডে দোকানের তথ্য বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     if (!ownedBusinessIds.includes(editShopForm.id)) return showToast('শুধু ব্যবসার মালিকই দোকানের তথ্য বদলাতে পারেন', 'error');
     if (!editShopForm.name.trim() || !editShopForm.id) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
@@ -178,7 +178,7 @@ export default function MenuPage({
 
   // 💾 নতুন দোকান
   const handleAddNewShop = async () => {
-    if (isDemoMode) return showToast('Demo mode-এ নতুন দোকান/ডিপো যোগ করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (isDemoMode) return showToast('ডেমো মোডে নতুন দোকান/ডিপো যোগ করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     if (ownedBusinessIds.length === 0) return showToast('স্টাফ হিসেবে নতুন দোকান যোগ করা যাবে না — মালিকের সাথে যোগাযোগ করুন', 'error');
     if (!newShopForm.name.trim()) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
@@ -199,7 +199,7 @@ export default function MenuPage({
 
   // 🗑️ দোকান ডিলিট (সম্পূর্ণ ঠিক করা লজিক)
   const confirmDeleteShop = (id: string, name: string) => {
-    if (isDemoMode) return showToast('Demo mode-এ দোকান/ডিপো মুছা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (isDemoMode) return showToast('ডেমো মোডে দোকান/ডিপো মুছা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     setConfirmModal({
       show: true,
       title: 'দোকান ডিলিট করবেন?',
@@ -226,6 +226,7 @@ export default function MenuPage({
           }
           
           await refreshBusinesses();
+          setIsEditShopModalOpen(false);
           showToast('দোকান সফলভাবে ডিলিট হয়েছে!');
         } catch (error: any) { 
           showToast(error.message, 'error'); 
@@ -347,11 +348,11 @@ export default function MenuPage({
         <div className="bg-white rounded-2xl border border-gray-200 p-3 shadow-sm flex flex-col gap-2.5 shrink-0">
           <div className="flex items-center gap-3">
             <div className="w-14 h-14 bg-gradient-to-br from-da-depotBlue to-da-depotBlue rounded-full flex items-center justify-center text-white shadow-md shrink-0 text-xl font-bold overflow-hidden border-2 border-white">
-              {userAvatar ? <img src={userAvatar} alt="Profile" className="w-full h-full object-cover" /> : userName.charAt(0)}
+              {userAvatar ? <img src={userAvatar} alt="প্রোফাইল" className="w-full h-full object-cover" /> : userName.charAt(0)}
             </div>
             <div className="flex-1 min-w-0">
               <h2 className="font-black text-base text-gray-800 truncate">{userName}</h2>
-              <p className="text-[11px] font-bold text-gray-500 mt-0.5 truncate">Owner (মালিক)</p>
+              <p className="text-[11px] font-bold text-gray-500 mt-0.5 truncate">মালিক</p>
               <p className="text-[11px] font-bold text-gray-600 mt-0.5 truncate">{formatPhoneBn(userPhone)}</p>
             </div>
             <button onClick={() => setIsEditProfileModalOpen(true)} className="px-3 py-1.5 border border-da-depotBlue text-da-depotBlue rounded-lg text-xs font-bold active:scale-95 transition shrink-0">এডিট</button>
@@ -420,7 +421,7 @@ export default function MenuPage({
             <button onClick={toggleAppLock} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isAppLockOn ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isAppLockOn ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
           <div className="flex items-center justify-between p-3">
-            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-da-depotBg text-da-depotNavy flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমু ডাটা (Demo Mode)</span><span className="text-[11px] text-gray-500 block">চালু করলে সব জায়গায় ডেমু তথ্য দেখাবে</span></div></div>
+            <div className="flex items-center gap-3"><div className="w-8 h-8 rounded-full bg-da-depotBg text-da-depotNavy flex items-center justify-center shrink-0"><Database size={16}/></div><div><span className="text-sm font-bold text-gray-700 block">ডেমো ডাটা</span><span className="text-[11px] text-gray-500 block">চালু করলে সব জায়গায় ডেমো তথ্য দেখাবে</span></div></div>
             <button onClick={toggleDemoMode} className={`w-10 h-5 rounded-full relative transition-colors shrink-0 ${isDemoMode ? 'bg-da-depotBlue' : 'bg-gray-300'}`}><div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${isDemoMode ? 'left-5' : 'left-0.5'}`}></div></button>
           </div>
         </div>
@@ -524,12 +525,11 @@ export default function MenuPage({
                   
                   <div className="flex flex-col gap-1.5 shrink-0 items-end">
                     {!bizActive && (
-                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); if (!isDemoMode) switchBusiness(biz.id); setIsShopModalOpen(false); showToast(isDemoMode ? 'Demo mode-এ শুধু মোড বদলেছে — আসল ব্যবসা বদলায়নি।' : 'দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-da-depotBg text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
+                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); if (!isDemoMode) switchBusiness(biz.id); setIsShopModalOpen(false); showToast(isDemoMode ? 'ডেমো মোডে শুধু মোড বদলেছে — আসল ব্যবসা বদলায়নি।' : 'দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-da-depotBg text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
                     )}
                     {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
                       <button onClick={() => { setEditShopForm({ id: biz.id, name: biz.name, ownerName: biz.owner_name || '', address: biz.address || '', type: biz.type, logo_url: biz.logo_url || '' }); setIsEditShopModalOpen(true); }} className="p-1.5 border border-gray-200 text-gray-600 bg-gray-50 rounded-lg shadow-sm active:scale-90"><Edit2 size={14}/></button>
-                      <button onClick={() => confirmDeleteShop(biz.id, biz.name)} disabled={isSaving} className="p-1.5 border border-red-200 text-red-500 bg-red-50 rounded-lg shadow-sm active:scale-90">{isSaving ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>}</button>
                     </div>
                     )}
                   </div>
@@ -571,6 +571,7 @@ export default function MenuPage({
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={editShopForm.type} onChange={e => setEditShopForm({...editShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => confirmDeleteShop(editShopForm.id, editShopForm.name)} disabled={isSaving} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition">{isSaving ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} ডিলিট</button>
               <button onClick={() => setIsEditShopModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
               <button onClick={handleEditShop} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-1">{isSaving ? <Loader2 size={18} className="animate-spin"/> : 'সেভ করুন'}</button>
             </div>

@@ -253,6 +253,8 @@ export default function MarketPage({ onBack }: Props) {
         }
       }
       setDeleteTarget(null);
+      setIsMarketModalOpen(false); setEditingMarket(null);
+      setIsShopModalOpen(false); setEditingShop(null);
       showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`, 'success');
     } catch (err: any) {
       showAppToast('মুছতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
@@ -334,7 +336,6 @@ export default function MarketPage({ onBack }: Props) {
                     </div>
                     <div className="flex gap-1 shrink-0">
                       <button onClick={() => openEditMarket(m)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
-                      <button onClick={() => setDeleteTarget({ type: 'market', id: m.id, name: m.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                     </div>
                   </div>
                 ))}
@@ -401,7 +402,6 @@ export default function MarketPage({ onBack }: Props) {
                         <div className="flex items-center gap-1 shrink-0">
                           {s.phone && <span className="text-[11px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded">{s.phone}</span>}
                           <button onClick={() => openEditShop(s)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
-                          <button onClick={() => setDeleteTarget({ type: 'shop', id: s.id, name: s.name })} className="flex items-center gap-1 text-red-600 bg-red-50 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Trash2 size={12}/> মুছুন</button>
                         </div>
                       </div>
                       {s.ownerName && <p className="text-[11px] text-gray-500 mt-1">মালিক: {s.ownerName}</p>}
@@ -437,6 +437,7 @@ export default function MarketPage({ onBack }: Props) {
             </div>
 
             <div className="p-3 bg-gray-50 border-t flex gap-2 shrink-0">
+              {editingMarket && <button onClick={() => setDeleteTarget({ type: 'market', id: editingMarket.id, name: editingMarket.name })} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> মুছুন</button>}
               <button onClick={() => setIsMarketModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm">বাতিল</button>
               <button onClick={handleSaveMarket} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md">সেভ করুন</button>
             </div>
@@ -500,6 +501,7 @@ export default function MarketPage({ onBack }: Props) {
             </div>
 
             <div className="p-3 bg-gray-50 border-t flex gap-2 shrink-0">
+              {editingShop && <button onClick={() => setDeleteTarget({ type: 'shop', id: editingShop.id, name: editingShop.name })} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> মুছুন</button>}
               <button onClick={() => setIsShopModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm">বাতিল</button>
               <button onClick={handleSaveShop} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md">সেভ করুন</button>
             </div>

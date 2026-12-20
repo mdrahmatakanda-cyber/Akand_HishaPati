@@ -82,7 +82,7 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
               type="button"
               onClick={onClose}
               className="p-1.5 rounded-xl bg-gray-100/80 hover:bg-gray-200 text-gray-500 hover:text-gray-800 active:scale-90 transition shrink-0"
-              aria-label="Close"
+              aria-label="বন্ধ করুন"
             >
               <X size={16} />
             </button>

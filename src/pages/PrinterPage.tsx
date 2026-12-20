@@ -5,7 +5,7 @@ import {
   Trash2, Star, Save,
   FileText, LayoutTemplate, ReceiptText, ChevronRight, Eye, Loader2, Image as ImageIcon
 } from 'lucide-react';
-import { toBangla } from '../lib/utils';
+import { toBangla, formatDate } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
 import { supabase } from '../lib/supabase';
@@ -34,6 +34,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
   const demoSettingsKey = 'receipt_settings_demo';
   const [printers, setPrinters] = useState<PrinterDevice[]>([]);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [editingPrinterId, setEditingPrinterId] = useState<number | null>(null);
 
   // ✅ নতুন স্টেট সমূহ
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
@@ -160,7 +161,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
     return {
       type: rType,
       invoiceNo: formatReceiptNumber(cfg, undefined, receiptSettings.badgeText),
-      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+      date: formatDate(new Date()),
       status: isExp ? 'পরিশোধিত' : 'আংশিক জমা',
       shopName: receiptSettings.shopName,
       shopAddress: receiptSettings.shopAddress,
@@ -207,6 +208,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
     showToast('প্রিন্টার ডিসকানেক্ট করা হয়েছে!', 'success');
   };
 
+  const editingPrinter = printers.find(p => p.id === editingPrinterId) || null;
   const setDefault = (id: number) => setPrinters(printers.map(p => ({ ...p, isDefault: p.id === id })));
   const togglePaperSize = (id: number) => setPrinters(printers.map(p => p.id === id ? { ...p, paperSize: p.paperSize === '58mm' ? '80mm' : '58mm' } : p));
 
@@ -229,7 +231,6 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
             </div>
             <div>
               <h2 className="font-bold text-base text-gray-800">রিসিপ্ট সেটিংস</h2>
-              <p className="text-xs text-gray-500 mt-0.5">দোকানের তথ্য ও চালানের ফরম্যাট পরিবর্তন করুন</p>
             </div>
           </div>
           <ChevronRight size={20} className="text-gray-400" />
@@ -263,7 +264,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                       <p className="text-[11px] text-green-600 font-bold flex items-center gap-1 mt-0.5"><CheckCircle2 size={12}/> কানেক্টেড</p>
                     </div>
                   </div>
-                  <button onClick={() => handleRemove(printer.id)} className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg"><Trash2 size={18} /></button>
+                  <button onClick={() => setEditingPrinterId(printer.id)} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Settings size={12}/> এডিট</button>
                 </div>
                 <div className="flex gap-2 border-t border-gray-100 pt-2">
                   {!printer.isDefault && <button onClick={() => setDefault(printer.id)} className="flex-1 border text-gray-600 py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1"><Star size={14}/> ডিফল্ট</button>}
@@ -274,6 +275,35 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
           </div>
         )}
       </main>
+
+      {/* ================= মডাল: প্রিন্টার এডিট (ডিলিট/ডিসকানেক্ট ভিতরে) ================= */}
+      {editingPrinter && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
+          <div className="bg-white w-full sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+            <div className="bg-white p-4 flex justify-between items-center border-b shrink-0">
+              <h2 className="font-bold text-base text-gray-800">প্রিন্টার এডিট</h2>
+              <button onClick={() => setEditingPrinterId(null)} className="p-1 bg-gray-200 rounded-full hover:bg-gray-300"><X size={18}/></button>
+            </div>
+            <div className="p-4 flex flex-col gap-3">
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-full flex items-center justify-center ${editingPrinter.isDefault ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-500'}`}><Printer size={20} /></div>
+                <div>
+                  <h3 className="font-bold text-sm text-gray-800 flex items-center gap-2">{editingPrinter.name} {editingPrinter.isDefault && <span className="bg-green-500 text-white text-[11px] px-1.5 py-0.5 rounded">ডিফল্ট</span>}</h3>
+                  <p className="text-[11px] text-green-600 font-bold flex items-center gap-1 mt-0.5"><CheckCircle2 size={12}/> কানেক্টেড</p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                {!editingPrinter.isDefault && <button onClick={() => setDefault(editingPrinter.id)} className="flex-1 border text-gray-600 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1"><Star size={14}/> ডিফল্ট করুন</button>}
+                <button onClick={() => togglePaperSize(editingPrinter.id)} className="flex-1 border text-gray-600 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1"><Settings size={14}/> {toBangla(editingPrinter.paperSize === '58mm' ? '৫৮' : '৮০')} মিমি</button>
+              </div>
+            </div>
+            <div className="p-3 bg-white border-t flex gap-2 shrink-0">
+              <button onClick={() => { handleRemove(editingPrinter.id); setEditingPrinterId(null); }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
+              <button onClick={() => setEditingPrinterId(null)} className="flex-1 bg-gray-100 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm text-sm">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ================= মডাল: প্রিন্টার যোগ করুন ================= */}
       {isAddModalOpen && (
@@ -313,7 +343,6 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                 </button>
                 <div>
                   <div className="flex items-center gap-2"><h2 className="font-bold text-base leading-tight">রিসিপ্ট সেটিংস</h2><ModeBadge mode={storedAppMode()} /></div>
-                  <p className="text-[11px] text-emerald-100">ডিজাইন, তথ্য ও প্রিন্ট কাস্টমাইজ করুন</p>
                 </div>
               </div>
               <button

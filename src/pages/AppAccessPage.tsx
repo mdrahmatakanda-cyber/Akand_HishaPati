@@ -3,14 +3,14 @@ import { ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 import {
   ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus,
   Check, Calendar, Image as ImageIcon, Save,
-  ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw
+  ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw, Trash2, X
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { toBangla, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoStaffMembers, demoRoles } from '../lib/demoData';
+import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { MIN_PASSWORD_LENGTH } from './AuthPage';
 
@@ -72,6 +72,10 @@ export default function AppAccessPage({ onBack }: Props) {
   const [isApproving, setIsApproving] = useState(false);
 
   const [activeRoleTab, setActiveRoleTab] = useState('OWNER');
+  const [deleteStaffTarget, setDeleteStaffTarget] = useState<any>(null);
+  const [deleteRoleTarget, setDeleteRoleTarget] = useState<any>(null);
+  // স্টাফের এডিট ফর্ম নেই — কার্ডে চাপ দিলে বিস্তারিত মোডাল, মুছুন ভিতরে।
+  const [selectedStaff, setSelectedStaff] = useState<any>(null);
   // ধাপ ৪ (M-26): দুই পথ — 'invite' স্টাফ নিজে রেজিস্টার করে pending হবে;
   // 'create' দ্বিতীয় Supabase client দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
   const [addMode, setAddMode] = useState<'invite' | 'create'>('invite');
@@ -92,8 +96,8 @@ export default function AppAccessPage({ onBack }: Props) {
     setLoadError('');
     try {
       if (isDemoMode) {
-        setUsers(demoStaffMembers);
-        setRoles(demoRoles);
+        setUsers(demoStaffMembers.filter((u: any) => !u.deleted_at));
+        setRoles(demoRoles.filter((r: any) => !r.deleted_at));
         setPendingUsers([]);
         applyRoleData(demoRoles, 'OWNER');
       } else {
@@ -106,10 +110,12 @@ export default function AppAccessPage({ onBack }: Props) {
         ]);
         if (userRes.error) throw new Error('স্টাফ তালিকা আনা যায়নি: ' + userRes.error.message);
         if (roleRes.error) throw new Error('পদবীর তালিকা আনা যায়নি: ' + roleRes.error.message);
-        const staffRows = userRes.data || [];
+        // safe delete করা স্টাফ/পদবী তালিকায় নয় — রিসাইকেল বিনে থাকে।
+        const staffRows = (userRes.data || []).filter((r: any) => !r.deleted_at);
+        const roleRows = (roleRes.data || []).filter((r: any) => !r.deleted_at);
         setUsers(staffRows);
-        setRoles(roleRes.data || []);
-        applyRoleData(roleRes.data || [], 'OWNER');
+        setRoles(roleRows);
+        applyRoleData(roleRows, 'OWNER');
         setActiveRoleTab('OWNER');
 
         // ধাপ ৪ (C-9): pending তালিকা শুধু নিজের পরিধিতে —
@@ -434,9 +440,106 @@ export default function AppAccessPage({ onBack }: Props) {
         if (!updated || updated.length === 0) throw new Error('অবস্থা বদলানো যায়নি — ডাটাবেসের অনুমতি (RLS) আটকাতে পারে।');
         await fetchData();
       }
+      setSelectedStaff((prev: any) => (prev && prev.id === staff.id ? { ...prev, status: nextStatus } : prev));
       showToast(isBlocked ? 'স্টাফ আবার সক্রিয় করা হয়েছে।' : 'স্টাফের অ্যাক্সেস বন্ধ করা হয়েছে।', 'success');
     } catch (error: any) {
       showToast(error.message, 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+
+  const sqlHintIfMissingDeletedAt = (err: any): string | null =>
+    /deleted_at/.test(String(err?.message || '')) &&
+    (err?.code === 'PGRST204' || err?.code === '42703' || /schema cache|column|does not exist/i.test(String(err?.message || '')))
+      ? 'ডাটাবেসে safe delete-এর কলাম (deleted_at) এখনো তৈরি হয়নি — আগে SQL ১১ ও ১২ চালান, তারপর আবার চেষ্টা করুন।'
+      : null;
+
+  // স্টাফ অপসারণ (safe delete): deleted_at বসে রিসাইকেল বিনে যায়,
+  // অ্যাক্সেস বন্ধ হয় (AuthContext/RLS মোছা row ধরে না)। মালিক
+  // নিজেকে বা OWNER পদবীর কাউকে মুছতে পারবেন না।
+  const handleDeleteStaff = async () => {
+    const staff = deleteStaffTarget;
+    if (!staff || isSaving) return;
+    if (staff.isOwnerRow || String(staff.role || '').toUpperCase() === 'OWNER') {
+      return showToast('মালিককে (OWNER) মোছা যায় না — ব্যবসার মালিক সবসময় থাকবেন।', 'error');
+    }
+    if ((staff.user_id && staff.user_id === user?.id) ||
+        (staff.email && normEmail(staff.email) === normEmail(user?.email))) {
+      return showToast('নিজেকে মোছা যায় না।', 'error');
+    }
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        demoDeleteStaffMember(staff);
+        setUsers(users.filter(u => u.id !== staff.id));
+      } else {
+        const { data: updated, error } = await supabase
+          .from('staff_members').update({ deleted_at: new Date().toISOString() })
+          .eq('id', staff.id).is('deleted_at', null).select('id');
+        if (error) throw new Error(sqlHintIfMissingDeletedAt(error) || error.message);
+        if (!updated?.length) throw new Error('স্টাফটি আগেই মোছা হয়েছে — তালিকা আবার লোড করে দেখুন।');
+        await fetchData();
+      }
+      showToast('স্টাফ রিসাইকেল বিনে সরানো হয়েছে — তার অ্যাক্সেস বন্ধ। বিন থেকে ফেরালে আবার চালু হবে।', 'success');
+      setDeleteStaffTarget(null);
+      setSelectedStaff(null);
+    } catch (error: any) {
+      showToast(friendlyErrorMessage(error, 'মোছা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // পদবী মোছা (safe delete): ওই পদবীর স্টাফ থাকলে বন্ধ — আগে
+  // স্টাফদের পদবী বদলাতে হবে, নইলে তারা অনুমতিহীন হয়ে পড়তেন।
+  const handleDeleteRole = async () => {
+    const role = deleteRoleTarget;
+    if (!role || isSaving) return;
+    if (String(role.name || '').toUpperCase() === 'OWNER') {
+      return showToast('OWNER পদবী মোছা যায় না — ব্যবসার মালিকই OWNER।', 'error');
+    }
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        const using = users.filter(u =>
+          String(u.role || '').toUpperCase() === String(role.name).toUpperCase() &&
+          String(u.role || '').toUpperCase() !== 'OWNER');
+        if (using.length > 0) {
+          throw new Error(`"${role.name}" পদবীতে ${toBangla(using.length)} জন স্টাফ আছেন — আগে তাদের পদবী বদলান, তারপর এই পদবী মুছুন।`);
+        }
+        demoDeleteRole(role);
+        const remaining = roles.filter(r => r.id !== role.id);
+        setRoles(remaining);
+        const next = remaining.find(r => r.name !== 'OWNER')?.name || remaining[0]?.name || 'OWNER';
+        setActiveRoleTab(next);
+        applyRoleData(remaining, next);
+      } else {
+        // তাজা যাচাই: এই ব্যবসায় ওই পদবীর সক্রিয় (মোছা নয়) স্টাফ।
+        let staffRes: any = await supabase.from('staff_members').select('id, deleted_at')
+          .eq('business_id', role.business_id || activeBusiness?.id).eq('role', role.name);
+        if (staffRes.error && /deleted_at/.test(String(staffRes.error.message || ''))) {
+          staffRes = await supabase.from('staff_members').select('id')
+            .eq('business_id', role.business_id || activeBusiness?.id).eq('role', role.name);
+        }
+        if (staffRes.error) throw staffRes.error;
+        const using = (staffRes.data || []).filter((r: any) => !r.deleted_at);
+        if (using.length > 0) {
+          throw new Error(`"${role.name}" পদবীতে ${toBangla(using.length)} জন স্টাফ আছেন — আগে তাদের পদবী বদলান, তারপর এই পদবী মুছুন।`);
+        }
+        const { data: updated, error } = await supabase
+          .from('custom_roles').update({ deleted_at: new Date().toISOString() })
+          .eq('id', role.id).is('deleted_at', null).select('id');
+        if (error) throw new Error(sqlHintIfMissingDeletedAt(error) || error.message);
+        if (!updated?.length) throw new Error('পদবীটি আগেই মোছা হয়েছে — তালিকা আবার লোড করে দেখুন।');
+        await fetchData();
+        setView('list');
+      }
+      showToast('পদবী রিসাইকেল বিনে সরানো হয়েছে।', 'success');
+      setDeleteRoleTarget(null);
+    } catch (error: any) {
+      showToast(friendlyErrorMessage(error, 'মোছা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -683,7 +786,7 @@ export default function AppAccessPage({ onBack }: Props) {
                     const isOwner = String(u.role || '').toUpperCase() === 'OWNER';
                     const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(u.status || '').toLowerCase());
                     return (
-                      <div key={u.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-start gap-3 relative">
+                      <div key={u.id} onClick={() => setSelectedStaff(u)} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-start gap-3 relative cursor-pointer active:scale-[0.99] transition">
                         <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center shrink-0 border border-gray-200">
                           <UserPlus size={24} className="text-gray-400" />
                         </div>
@@ -705,9 +808,9 @@ export default function AppAccessPage({ onBack }: Props) {
                           )}
                           <p className={`text-[11px] font-bold mt-1 ${isBlocked ? 'text-red-600' : 'text-green-600'}`}>{statusLabel(u.status)}</p>
                           <div className="flex gap-2 mt-2">
-                            <button onClick={() => openResponsibility(u.role)} className="text-[11px] bg-da-depotBg border border-gray-200 text-da-depotBlue px-2.5 py-1 rounded-lg font-bold active:scale-95 transition">দায়িত্ব দেখুন</button>
+                            <button onClick={(e) => { e.stopPropagation(); openResponsibility(u.role); }} className="text-[11px] bg-da-depotBg border border-gray-200 text-da-depotBlue px-2.5 py-1 rounded-lg font-bold active:scale-95 transition">দায়িত্ব দেখুন</button>
                             {!isOwner && !u.isOwnerRow && (
-                              <button onClick={() => handleToggleStaffBlock(u)} disabled={isSaving} className={`text-[11px] px-2.5 py-1 rounded-lg font-bold border active:scale-95 transition disabled:opacity-50 flex items-center gap-1 ${isBlocked ? 'bg-green-50 border-green-200 text-green-700' : 'bg-red-50 border-red-200 text-red-600'}`}>
+                              <button onClick={(e) => { e.stopPropagation(); handleToggleStaffBlock(u); }} disabled={isSaving} className={`text-[11px] px-2.5 py-1 rounded-lg font-bold border active:scale-95 transition disabled:opacity-50 flex items-center gap-1 ${isBlocked ? 'bg-green-50 border-green-200 text-green-700' : 'bg-red-50 border-red-200 text-red-600'}`}>
                                 {isBlocked ? <RotateCcw size={12} /> : <Ban size={12} />}
                                 {isBlocked ? 'আবার চালু করুন' : 'অ্যাক্সেস বন্ধ করুন'}
                               </button>
@@ -917,6 +1020,21 @@ export default function AppAccessPage({ onBack }: Props) {
                       <InfoTip text="&quot;রিসাইকেল বিন&quot; সেটিং বন্ধ থাকলে ওই পদবীর স্টাফ রিসাইকেল বিন স্ক্রিনে ঢুকতে পারবেন না।" />
                     </div>
 
+                    {/* পদবী মোছা — দায়িত্ব এডিটের ভিতরে, ফর্মের একদম নিচে */}
+                    {activeRoleTab !== 'OWNER' && roles.some(r => r.name === activeRoleTab) && (
+                      <div className="bg-white border border-red-200 rounded-xl p-4 shadow-sm">
+                        <h3 className="font-bold text-sm text-red-600 mb-1">পদবী মুছুন</h3>
+                        <p className="text-[11px] text-gray-500 mb-3">"{activeRoleTab}" পদবী রিসাইকেল বিনে যাবে। এই পদবীতে কোনো স্টাফ থাকলে মোছা যাবে না — আগে তাদের পদবী বদলাতে হবে।</p>
+                        <button
+                          onClick={() => setDeleteRoleTarget(roles.find(r => r.name === activeRoleTab))}
+                          disabled={isSaving}
+                          className="text-xs px-3 py-2 rounded-lg font-bold border bg-red-50 border-red-200 text-red-600 active:scale-95 transition disabled:opacity-50 flex items-center gap-1"
+                        >
+                          <Trash2 size={14} /> "{activeRoleTab}" পদবী মুছুন
+                        </button>
+                      </div>
+                    )}
+
                     <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">
                       <div className="max-w-5xl mx-auto">
                         <button onClick={handleUpdateRolePermissions} disabled={isSaving || activeRoleTab === 'OWNER'} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-2 disabled:opacity-50">
@@ -982,6 +1100,120 @@ export default function AppAccessPage({ onBack }: Props) {
               </div>
             )}
           </>
+        )}
+
+        {/* স্টাফের বিস্তারিত — মুছুন এই মোডালের ভিতরে */}
+        {selectedStaff && (() => {
+          const u = selectedStaff;
+          const isOwner = String(u.role || '').toUpperCase() === 'OWNER';
+          const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(u.status || '').toLowerCase());
+          return (
+            <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+              <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+                <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
+                  <h2 className="font-bold text-sm flex items-center gap-2"><ShieldCheck size={16} /> স্টাফের বিস্তারিত</h2>
+                  <button onClick={() => setSelectedStaff(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+                </div>
+                <div className="p-4 flex flex-col gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center shrink-0 border border-gray-200">
+                      <UserPlus size={24} className="text-gray-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-base text-gray-800 truncate">{u.name || 'নাম নেই'}{isOwner ? ' (মালিক)' : ''}</h3>
+                      <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role || 'পদবী নেই'}</p>
+                      <p className={`text-[11px] font-bold mt-0.5 ${isBlocked ? 'text-red-600' : 'text-green-600'}`}>{statusLabel(u.status)}</p>
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
+                    {u.phone && (
+                      <div className="flex justify-between gap-2 border-b pb-1.5">
+                        <span className="text-gray-500 font-bold shrink-0 flex items-center gap-1"><Phone size={12} /> মোবাইল:</span>
+                        <span className="font-bold text-gray-800 text-right">{toBangla(String(u.phone))}</span>
+                      </div>
+                    )}
+                    {u.email && (
+                      <div className="flex justify-between gap-2 border-b pb-1.5">
+                        <span className="text-gray-500 font-bold shrink-0 flex items-center gap-1"><Mail size={12} /> ইমেইল:</span>
+                        <span className="font-bold text-gray-800 text-right truncate">{u.email}</span>
+                      </div>
+                    )}
+                    {u.business_id && businessNameOf(u.business_id) && (
+                      <div className="flex justify-between gap-2 border-b pb-1.5">
+                        <span className="text-gray-500 font-bold shrink-0">ব্যবসা:</span>
+                        <span className="font-bold text-gray-800 text-right truncate">{businessNameOf(u.business_id)}</span>
+                      </div>
+                    )}
+                    {u.join_date && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-gray-500 font-bold shrink-0">যোগদান:</span>
+                        <span className="font-bold text-gray-800 text-right">{toBangla(String(u.join_date))}</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <button onClick={() => { setSelectedStaff(null); openResponsibility(u.role); }} className="flex-1 text-xs bg-da-depotBg border border-gray-200 text-da-depotBlue px-2.5 py-2 rounded-lg font-bold active:scale-95 transition">দায়িত্ব দেখুন</button>
+                    {!isOwner && !u.isOwnerRow && (
+                      <button onClick={() => handleToggleStaffBlock(u)} disabled={isSaving} className={`flex-1 text-xs px-2.5 py-2 rounded-lg font-bold border active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-1 ${isBlocked ? 'bg-green-50 border-green-200 text-green-700' : 'bg-red-50 border-red-200 text-red-600'}`}>
+                        {isBlocked ? <RotateCcw size={12} /> : <Ban size={12} />}
+                        {isBlocked ? 'আবার চালু করুন' : 'অ্যাক্সেস বন্ধ করুন'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="p-3 border-t bg-gray-50 flex gap-2">
+                  {!isOwner && !u.isOwnerRow && (
+                    <button onClick={() => setDeleteStaffTarget(u)} disabled={isSaving} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50">
+                      <Trash2 size={14} /> মুছুন
+                    </button>
+                  )}
+                  <button onClick={() => setSelectedStaff(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {deleteStaffTarget && (
+          <div className="fixed inset-0 bg-black/50 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+            <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+              <div className="bg-red-600 p-3 flex justify-between items-center text-white">
+                <h2 className="font-bold text-sm flex items-center gap-2"><Trash2 size={16} /> স্টাফ মুছুন</h2>
+                <button onClick={() => setDeleteStaffTarget(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+              </div>
+              <div className="p-4 text-sm text-gray-700 flex flex-col gap-2">
+                <p className="font-black text-gray-800">{deleteStaffTarget.name || 'নাম নেই'} <span className="text-xs text-gray-500">({deleteStaffTarget.role || 'পদবী নেই'})</span></p>
+                <p className="text-xs leading-relaxed">স্টাফটি রিসাইকেল বিনে যাবেন এবং তার অ্যাপ অ্যাক্সেস বন্ধ হয়ে যাবে। বিন থেকে ফেরালে আবার আগের মতো চালু হবে। তার লগইন অ্যাকাউন্ট মুছবে না।</p>
+                <div className="flex gap-2 mt-2">
+                  <button onClick={() => setDeleteStaffTarget(null)} disabled={isSaving} className="flex-1 bg-white border border-gray-300 text-gray-600 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition disabled:opacity-50">বাতিল</button>
+                  <button onClick={handleDeleteStaff} disabled={isSaving} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-2">
+                    {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />} রিসাইকেল বিনে পাঠান
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {deleteRoleTarget && (
+          <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+            <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+              <div className="bg-red-600 p-3 flex justify-between items-center text-white">
+                <h2 className="font-bold text-sm flex items-center gap-2"><Trash2 size={16} /> পদবী মুছুন</h2>
+                <button onClick={() => setDeleteRoleTarget(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+              </div>
+              <div className="p-4 text-sm text-gray-700 flex flex-col gap-2">
+                <p className="font-black text-gray-800">{deleteRoleTarget.name}</p>
+                <p className="text-xs leading-relaxed">পদবীটি রিসাইকেল বিনে যাবে। এই পদবীতে কোনো স্টাফ থাকলে মোছা যাবে না — আগে তাদের পদবী বদলাতে হবে। বিন থেকে ফেরালে পদবী ও তার দায়িত্ব আবার ফিরবে।</p>
+                <div className="flex gap-2 mt-2">
+                  <button onClick={() => setDeleteRoleTarget(null)} disabled={isSaving} className="flex-1 bg-white border border-gray-300 text-gray-600 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition disabled:opacity-50">বাতিল</button>
+                  <button onClick={handleDeleteRole} disabled={isSaving} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-2">
+                    {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />} রিসাইকেল বিনে পাঠান
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
       </main>
     </div>

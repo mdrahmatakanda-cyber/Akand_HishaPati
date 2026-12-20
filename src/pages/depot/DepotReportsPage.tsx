@@ -143,6 +143,11 @@ export default function DepotReportsPage({ onBack }: Props) {
             { id: 'pr3', label: (selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট ডিপো খরচ (অনির্বাচিত মোট — খরচে কোম্পানি/ক্যাটাগরি ফিল্টার প্রযোজ্য নয়) (-)' : 'মোট ডিপো খরচ (-)', value: -reportData.totalExpenses },
             { id: 'pr5', label: 'নিট লাভ (ডিপো পরিধি, নির্বাচিত সময়)', value: reportData.totalProfit },
             { id: 'pr4', label: 'গাড়ি ভাড়া উদ্বৃত্ত (আলাদা হিসাব — লাভে যোগ হয় না)', value: reportData.transportSurplus },
+            ...((bd.missingCostLines > 0 || bd.noItemSales > 0) ? [{
+              id: 'pr8',
+              label: `সতর্কতা: ${bd.missingCostLines > 0 ? `${bd.missingCostLines}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}${bd.missingCostLines > 0 && bd.noItemSales > 0 ? ' এবং ' : ''}${bd.noItemSales > 0 ? `${bd.noItemSales}টি বিক্রিতে আইটেমের তথ্য নেই` : ''} — সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।`,
+              value: 0,
+            }] : []),
           ]);
           return;
         }
@@ -519,7 +524,7 @@ export default function DepotReportsPage({ onBack }: Props) {
             সতর্কতা: {reportData.profitBreakdown.missingCostLines > 0 ? `${formatMoney(reportData.profitBreakdown.missingCostLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}
             {reportData.profitBreakdown.missingCostLines > 0 && reportData.profitBreakdown.noItemSales > 0 ? ' এবং ' : ''}
             {reportData.profitBreakdown.noItemSales > 0 ? `${formatMoney(reportData.profitBreakdown.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
-            {' '}— সেগুলো লাভে ধরা হয়নি।
+            {' '}— সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
           </p>
         )}
 

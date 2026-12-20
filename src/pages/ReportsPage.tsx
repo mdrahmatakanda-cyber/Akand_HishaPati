@@ -351,7 +351,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                     সতর্কতা: {summaryData.profitMissingCostLines > 0 ? `${formatMoney(summaryData.profitMissingCostLines)}টি আইটেমের কেনা দাম পাওয়া যায়নি` : ''}
                     {summaryData.profitMissingCostLines > 0 && summaryData.profitNoItemSales > 0 ? ' এবং ' : ''}
                     {summaryData.profitNoItemSales > 0 ? `${formatMoney(summaryData.profitNoItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
-                    {' '}— সেগুলো লাভে ধরা হয়নি।
+                    {' '}— সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
                   </p>
                 )}
 

@@ -196,7 +196,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
 
       if (ledgerRes.error) {
         setLoadWarning(`সতর্কতা: ডিলারের লেজার লোড হয়নি (${ledgerRes.error.message}) — মোট হিসাব ভুল দেখাতে পারে। পেজ আবার খুলে দেখুন।`);
-      } else setDealerLedger(ledgerRes.data || []);
+      } else setDealerLedger((ledgerRes.data || []).filter((r: any) => !r.deleted_at));
       setDepotProducts((prodList as any[]) || []);
     } catch (err: any) {
       setLoadWarning('সতর্কতা: ডিলারের বিস্তারিত লোড হয়নি (' + (err?.message || err) + ')। পেজ আবার খুলে দেখুন।');
@@ -219,7 +219,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   const fetchDepotSummary = async (depotId: string) => {
     if (isDemoMode) {
       setDepotTransfers(demoTransfers
-        .filter((t: any) => t.kind === 'depot_transfer'
+        .filter((t: any) => !t.deleted_at && t.kind === 'depot_transfer'
           && (String(t.from_depot_id || 'dep1') === String(depotId) || String(t.to_depot_id) === String(depotId)))
         .slice(0, 10)
         .map((t: any) => ({ ...t, from_depot_id: t.from_depot_id || 'dep1', created_at: new Date(t.rawDate).toISOString() })));
@@ -242,7 +242,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       let lastError: any = null;
       for (const attempt of attempts) {
         const { data, error } = await attempt();
-        if (!error) { setDepotTransfers(data || []); lastError = null; break; }
+        if (!error) { setDepotTransfers((data || []).filter((t: any) => !t.deleted_at)); lastError = null; break; }
         lastError = error;
         if (!/does not exist|schema cache/i.test(String(error.message || ''))) break;
       }
@@ -1494,13 +1494,15 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               )}
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+              {isEditingProfile && (
               <button
                 onClick={() => setDeleteConfirmType('dealer')}
                 disabled={isSaving}
                 className="bg-red-50 text-da-red border border-da-red/30 px-3 py-2.5 rounded-xl font-bold shadow-sm flex items-center gap-1 active:scale-95 transition disabled:opacity-50"
               >
-                <Trash2 size={16} />
+                <Trash2 size={16} /> ডিলিট
               </button>
+              )}
               {isEditingProfile ? (
                 <button onClick={handleUpdateDealer} disabled={isSaving} className="flex-1 bg-da-green text-white py-2.5 rounded-xl font-bold shadow-md flex justify-center items-center gap-2">{isSaving ? <Loader2 size={16} className="animate-spin"/> : <><CheckCircle2 size={16}/> সেভ করুন</>}</button>
               ) : (

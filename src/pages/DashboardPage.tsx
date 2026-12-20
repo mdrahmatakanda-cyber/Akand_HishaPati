@@ -19,7 +19,7 @@ import {
   Pencil, Eye, EyeOff
 } from 'lucide-react';
 import { cleanBusinessName, formatMoney, friendlyErrorMessage } from '../lib/utils';
-import { ModeBadge } from '../components/ui';
+import { ModeBadge, InfoTip } from '../components/ui';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -618,12 +618,9 @@ function DashboardEditPanel({ groups, isShown, onToggle, onShowAll, onClose }: {
         aria-label="ড্যাশবোর্ড এডিট"
       >
         <div className="bg-da-depotNavy text-white px-4 py-3 flex items-center justify-between shrink-0">
-          <h3 className="font-bold text-sm flex items-center gap-2"><Pencil size={15} /> ড্যাশবোর্ড এডিট</h3>
+          <h3 className="font-bold text-sm flex items-center gap-2"><Pencil size={15} /> ড্যাশবোর্ড এডিট <InfoTip title="ড্যাশবোর্ড এডিট" text="কোন কার্ড/অংশ ড্যাশবোর্ডে দেখাবে বেছে নিন। শুধু দেখানো-লুকানো বদলায় — কোনো হিসাব বদলায় না। পছন্দ এই ডিভাইসেই সেভ থাকে।" /></h3>
           <button onClick={onClose} className="p-1 bg-white/20 rounded-full active:scale-90 transition" aria-label="বন্ধ করুন"><X size={16} /></button>
         </div>
-        <p className="px-4 pt-3 text-[11px] font-bold text-da-textMuted leading-relaxed shrink-0">
-          কোন কার্ড/অংশ ড্যাশবোর্ডে দেখাবে বেছে নিন। শুধু দেখানো-লুকানো বদলায় — কোনো হিসাব বদলায় না। পছন্দ এই ডিভাইসেই সেভ থাকে।
-        </p>
         <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3">
           {groups.map(group => (
             <div key={group.title} className="border border-da-cardBorder rounded-xl overflow-hidden shrink-0">

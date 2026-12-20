@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { 
   Search, Mic, Plus, X, 
-  UserPlus, User, Phone, Loader2, Trash2
+  UserPlus, User, Phone, Loader2, Trash2, ChevronRight
 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -28,6 +28,8 @@ export default function ContactsPage({ onBack }: Props) {
   const [loadError, setLoadError] = useState(false);
   
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  // যোগাযোগের এডিট নেই — কার্ডে চাপ দিলে বিস্তারিত মোডাল, ডিলিট ভিতরে।
+  const [selectedContact, setSelectedContact] = useState<any | null>(null);
   const [confirmDlg, setConfirmDlg] = useState<{ message: string; action: () => void } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -137,6 +139,7 @@ export default function ContactsPage({ onBack }: Props) {
         fetchContacts();
       }
       showAppToast('ডিলিট হয়েছে — রিসাইকেল বিন থেকে ফেরানো যাবে।', 'success');
+      setSelectedContact(null);
     } catch (error: any) {
       showAppToast(friendlyErrorMessage(error, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
@@ -177,7 +180,7 @@ export default function ContactsPage({ onBack }: Props) {
           <>
             <div className="px-2.5 flex flex-col gap-2">
               {pagedContacts.map((contact) => (
-              <div key={contact.id} className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between">
+              <div key={contact.id} onClick={() => setSelectedContact(contact)} className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm flex items-center justify-between cursor-pointer active:scale-[0.98] transition">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 bg-da-depotBg rounded-full flex items-center justify-center text-da-depotBlue shrink-0">
                     <User size={20} />
@@ -189,9 +192,7 @@ export default function ContactsPage({ onBack }: Props) {
                     </p>
                   </div>
                 </div>
-                <button onClick={() => handleDelete(contact.id)} disabled={deletingId !== null} className="text-red-400 hover:text-red-600 p-2 shrink-0 active:scale-90 transition disabled:opacity-40">
-                  <Trash2 size={18} />
-                </button>
+                <ChevronRight size={18} className="text-gray-400 shrink-0" />
               </div>
             ))}
             </div>
@@ -254,6 +255,45 @@ export default function ContactsPage({ onBack }: Props) {
               <button onClick={handleSave} disabled={isSaving} className="w-full bg-da-depotBlue text-white py-3 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center">
                 {isSaving ? <Loader2 size={20} className="animate-spin" /> : 'সেভ করুন'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* যোগাযোগের বিস্তারিত — ডিলিট এই মোডালের ভিতরে */}
+      {selectedContact && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-da-depotNavy text-white p-3 flex justify-between items-center">
+              <h2 className="font-bold text-sm flex items-center gap-2"><User size={16} /> {getTabTitle()}র বিস্তারিত</h2>
+              <button onClick={() => setSelectedContact(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 bg-da-depotBg rounded-full flex items-center justify-center text-da-depotBlue shrink-0"><User size={24} /></div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base text-gray-800 truncate">{selectedContact.name}</h3>
+                  <p className="text-[11px] font-bold text-gray-500">{getTabTitle()}</p>
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
+                <div className={`flex justify-between gap-2 ${activeTab !== 'employee' ? 'border-b pb-1.5' : ''}`}>
+                  <span className="text-gray-500 font-bold shrink-0">মোবাইল:</span>
+                  <span className="font-bold text-gray-800 text-right">{selectedContact.phone || 'মোবাইল নেই'}</span>
+                </div>
+                {activeTab !== 'employee' && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-gray-500 font-bold shrink-0">ঠিকানা:</span>
+                    <span className="font-bold text-gray-800 text-right">{selectedContact.address || 'ঠিকানা নেই'}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={() => handleDelete(selectedContact.id)} disabled={deletingId !== null} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-40">
+                <Trash2 size={14} /> ডিলিট
+              </button>
+              <button onClick={() => setSelectedContact(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
             </div>
           </div>
         </div>

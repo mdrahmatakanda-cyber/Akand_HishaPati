@@ -3,7 +3,7 @@ import {
   Filter, X, Plus, Minus, CalendarDays, Search,
   Loader2, WalletCards, ArrowDownLeft, ArrowUpRight, Trash2, ChevronRight, FileText
 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -87,9 +87,18 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
       if (isDepot) {
         // হযরতের সিদ্ধান্ত: কোম্পানি পেমেন্ট ক্যাশবক্সে লেখা/দেখানো হবে না।
-        queries.push(
-          supabase.from('depot_dealer_ledger').select('id, entry_type, total_amount, paid_amount, entry_date, notes').eq('business_id', bizId)
-        );
+        queries.push((async () => {
+          // safe delete করা ট্রান্সফার লাইনের নগদ ক্যাশবক্সে থাকে না।
+          let res: any = await supabase.from('depot_dealer_ledger')
+            .select('id, entry_type, total_amount, paid_amount, entry_date, notes')
+            .eq('business_id', bizId).is('deleted_at', null);
+          if (res.error && /deleted_at/.test(String(res.error.message || ''))) {
+            res = await supabase.from('depot_dealer_ledger')
+              .select('id, entry_type, total_amount, paid_amount, entry_date, notes')
+              .eq('business_id', bizId);
+          }
+          return res;
+        })());
       }
 
       const [manualRes, saleRes, purRes, expRes, duePayRes, dealLedRes] = await Promise.all(queries);
@@ -111,7 +120,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: Number(m.amount || 0),
           isIncome: Boolean(m.is_income),
           rawDate: d.getTime(),
-          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(d),
           note: m.note || ''
         });
       });
@@ -140,7 +149,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: cashAtSale,
           isIncome: true,
           rawDate: d.getTime(),
-          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(d),
           note: s.note || ''
         });
       });
@@ -158,7 +167,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: cashAtPurchase,
           isIncome: false,
           rawDate: d.getTime(),
-          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(d),
           note: p.note || ''
         });
       });
@@ -174,7 +183,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: Number(e.amount || 0),
           isIncome: false,
           rawDate: d.getTime(),
-          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(d),
           note: [e.for_whom, e.note].filter(Boolean).join(' • ')
         });
       });
@@ -196,7 +205,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: Math.abs(amt),
           isIncome,
           rawDate: d.getTime(),
-          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          date: formatDate(d),
           note: dp.note || ''
         });
       });
@@ -222,7 +231,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             amount: Math.abs(signedAmt),
             isIncome: signedAmt > 0,
             rawDate: d.getTime(),
-            date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+            date: formatDate(d),
             note: dl.notes || ''
           });
         });
@@ -262,7 +271,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             amount: Math.abs(signed),
             isIncome,
             rawDate: d.getTime(),
-            date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+            date: formatDate(d),
             note: [pt.note, pt.payment_method && pt.payment_method !== 'cash' ? paymentMethodLabel(pt.payment_method) : ''].filter(Boolean).join(' • ')
           });
         });
@@ -285,7 +294,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             list.push({
               id, source: 'loan', type: 'ঋণ', title, amount, isIncome,
               rawDate: d.getTime(),
-              date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+              date: formatDate(d),
               note: [note, method && method !== 'cash' ? paymentMethodLabel(method) : ''].filter(Boolean).join(' • '),
             });
           };
@@ -572,17 +581,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
                   <span className={`font-black text-sm ${tx.isIncome ? 'text-emerald-600' : 'text-red-600'}`}>
                     {tx.isIncome ? '+' : '-'}{toBangla(tx.amount)} ৳
                   </span>
-                  {tx.source === 'manual' ? (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); setDeleteConfirmTx(tx); }}
-                      className="p-1 text-gray-400 hover:text-red-600 transition"
-                      title="ডিলিট"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  ) : (
-                    <ChevronRight size={14} className="text-gray-400" />
-                  )}
+                  {/* ডিলিট আলাদা বোতামে নয় — লাইনে চাপ দিলে বিস্তারিত
+                      মোডাল খোলে, ম্যানুয়াল এন্ট্রির ডিলিট সেখানেই আছে। */}
+                  <ChevronRight size={14} className="text-gray-400" />
                 </div>
               </div>
             ))}

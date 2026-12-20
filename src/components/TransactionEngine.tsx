@@ -4,7 +4,7 @@ import {
   CheckCircle, Truck, X, 
   Filter, Tag, ShoppingBag, ChevronRight, Plus, Image as ImageIcon
 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney, formatDate } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
 import { showAppToast } from './PremiumToast';
@@ -161,8 +161,8 @@ export default function TransactionEngine({
   const [isSaving, setIsSaving] = useState(false);
   
   const receiptType: ReceiptTypeKey = mode === 'purchase' ? 'purchase' : (mode === 'dealer_transfer' || mode === 'depot_transfer') ? 'transfer' : 'sale';
-  const currentDate = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
-  const currentTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  const currentDate = formatDate(new Date());
+  const currentTime = (() => { const d = new Date(); const h = d.getHours(); return `${toBangla(h % 12 || 12)}:${toBangla(String(d.getMinutes()).padStart(2, '0'))} ${h < 12 ? 'পূর্বাহ্ণ' : 'অপরাহ্ণ'}`; })();
 
   useEffect(() => {
     if (partyId) {

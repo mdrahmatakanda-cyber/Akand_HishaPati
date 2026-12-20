@@ -4,9 +4,9 @@ import {
   X, TrendingUp, TrendingDown, Percent, FileText,
   Image as ImageIcon, Edit3, Loader2, Trash2, AlertTriangle, ExternalLink,
   Mail, MapPin, Phone, Share2, Download, MessageCircle, Eye,
-  Building, CalendarDays, Wallet, CircleCheck, User, Users, BadgeCheck
+  Building, CalendarDays, Wallet, CircleCheck, User, Users, BadgeCheck, ChevronRight
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS, salesMarginOf, dealerLedgerMarginOf, profitOf } from '../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS, salesMarginOf, dealerLedgerMarginOf, profitOf, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -28,6 +28,7 @@ interface Transaction {
 
 interface Partner {
   id: string;
+  business_id?: string | null;
   name: string;
   phone: string;
   phone_2?: string | null;
@@ -185,11 +186,12 @@ function isMissingColumnError(error: any, columns: string[]): boolean {
 }
 
 function friendlyDbError(error: any, columns: string[]): string {
-  const original = String(error?.message || error || 'অজানা সমস্যা');
+  // আসল কারণ বাংলায় (utils-এর একটাই পথ) — কারিগরি ইংরেজি সরাসরি নয়,
+  // যাতে কোন ঘরে/কী কারণে আটকেছে তা বোঝা যায়।
   if (isMissingColumnError(error, columns)) {
-    return `ডাটাবেসে নতুন পার্টনার ঘরগুলো এখনো যোগ হয়নি। Supabase SQL Editor-এ supabase/migrations/update3-partner.sql ফাইলটি চালিয়ে আবার চেষ্টা করুন। (মূল এরর: ${original})`;
+    return 'ডাটাবেসে দরকারি ঘর এখনো তৈরি হয়নি — Supabase SQL Editor-এ সর্বশেষ SQL (SQL ১৩ পর্যন্ত) চালিয়ে আবার চেষ্টা করুন।';
   }
-  return original;
+  return friendlyErrorMessage(error, 'সেভ করা যায়নি — আবার চেষ্টা করুন; সমস্যা থাকলে দায়িত্বশীলকে জানান।');
 }
 
 function safeFileName(name: string): string {
@@ -219,12 +221,13 @@ interface PartnerDocumentProps {
   partner: Partner;
   metrics: PartnerMetrics;
   totalBusinessProfit: number;
+  modeLabel: string;
   businessName: string;
   documentDate: string;
   docRef: RefObject<HTMLDivElement | null>;
 }
 
-function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, documentDate, docRef }: PartnerDocumentProps) {
+function PartnerDocument({ partner, metrics, totalBusinessProfit, modeLabel, businessName, documentDate, docRef }: PartnerDocumentProps) {
   const txs = sortTransactions(partner.transactions || []);
   return (
     <div ref={docRef} className="bg-white text-slate-900 w-full p-5" style={{ fontFamily: 'inherit' }}>
@@ -283,14 +286,14 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, 
         <InfoRow label="মোট বিনিয়োগকৃত মূলধন" value={moneyText(metrics.capital)} />
         <InfoRow label="সবার মোট মূলধন" value={moneyText(metrics.totalCapital)} />
         <InfoRow label="মূলধন-অনুপাত" value={percentText(metrics.ratioPercent)} />
-        <InfoRow label="মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)" value={moneyText(totalBusinessProfit)} />
-        <InfoRow label="লাভের ভাগ" value={moneyText(metrics.profitShare)} />
+        <InfoRow label={`মোট ব্যবসায়িক লাভ (${modeLabel} মোড, সব সময়)`} value={moneyText(totalBusinessProfit)} />
+        <InfoRow label={`${modeLabel} মোডের লাভের ভাগ`} value={moneyText(metrics.profitShare)} />
         <InfoRow label="মোট উত্তোলন" value={moneyText(metrics.withdrawalTotal)} />
-        <InfoRow label="বর্তমান ব্যালান্স" value={moneyText(metrics.balance)} />
+        <InfoRow label={`বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ)`} value={moneyText(metrics.balance)} />
         <div className="mt-2 text-[11px] leading-relaxed text-slate-700 bg-white border border-emerald-100 rounded-lg p-2">
-          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)</p>
+          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ডিপো ও সাধারণ মোডের লাভ আলাদা হিসাব হয়; মূলধন/বিনিয়োগ/উত্তোলন কমন।</p>
           <p>= {moneyText(totalBusinessProfit)} × ({moneyText(metrics.capital)} ÷ {moneyText(metrics.totalCapital)}) = <b>{moneyText(metrics.profitShare)}</b> ({percentText(metrics.ratioPercent)})</p>
-          <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
+          <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + {modeLabel} মোডের লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
         </div>
       </div>
 
@@ -357,6 +360,7 @@ export default function PartnersPage({ onBack }: Props) {
   const [isTxModalOpen, setIsTxModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
@@ -389,6 +393,11 @@ export default function PartnersPage({ onBack }: Props) {
     try { const m = localStorage.getItem('appMode'); return m === 'depot' ? 'depot' : m === 'general' ? 'general' : 'shop'; }
     catch { return (activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop'; }
   })();
+  // Hazrat-এর সিদ্ধান্ত (2026-12-20): লাভ ডিপো ও সাধারণ (দোকান) মোডে
+  // আলাদা আলাদা — পার্টনার তালিকা/মূলধন/বিনিয়োগ/উত্তোলন কমন, শুধু
+  // লাভের ভাগ (আর তাই ব্যালান্সে লাভের অংশ) মোড অনুযায়ী বদলায়।
+  const isDepotMode = currentUiMode === 'depot';
+  const modeLabel = isDepotMode ? 'ডিপো' : 'সাধারণ';
 
   const fetchData = async () => {
     setIsLoading(true);
@@ -412,7 +421,7 @@ export default function PartnersPage({ onBack }: Props) {
           ),
         }));
         setPartners(mappedPartners);
-        setTotalBusinessProfit(demoBusinessProfitNow());
+        setTotalBusinessProfit(demoBusinessProfitNow(isDepotMode));
       } else {
         if (!user || !activeBusiness?.id) return;
 
@@ -443,31 +452,58 @@ export default function PartnersPage({ onBack }: Props) {
         }));
         setPartners(merged);
 
-        // মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) — লাভের একটাই
-        // সূত্র: Σ(বিক্রিমূল্য − কেনা দাম) − খরচ। সব ব্যবসার sales
-        // আইটেম (দোকান+ডিপো) + ডিলারে পাঠানো (কোম্পানি সরাসরি ও
-        // ডিপো বিক্রির ledger row বাদে) − রিটার্ন margin − সব খরচ।
-        // মোছা (soft-deleted) ডাটা বাদ; deleted_at কলাম না থাকলে
-        // ফিল্টার ছাড়া আবার চেষ্টা (নীরবে ০ ধরা নয়)।
-        const sumTable = async (table: string, col: string) => {
-          const withDeleted = await supabase.from(table).select(col).in('business_id', bizIds).is('deleted_at', null);
-          if (!withDeleted.error) return (withDeleted.data || []).reduce((a: number, c: any) => a + Number(c[col] || 0), 0);
-          const plain = await supabase.from(table).select(col).in('business_id', bizIds);
-          if (plain.error) throw plain.error;
-          return (plain.data || []).reduce((a: number, c: any) => a + Number(c[col] || 0), 0);
+        // মোট ব্যবসায়িক লাভ — মোড অনুযায়ী আলাদা (Hazrat 2026-12-20):
+        // ডিপো মোডে শুধু ডিপোর বিক্রি (is_depot) + ডিলারে পাঠানোর
+        // margin (কোম্পানি সরাসরি ও ডিপো বিক্রির ledger row বাদে)
+        // − ডিপোর খরচ; সাধারণ মোডে শুধু দোকানের বিক্রি − দোকানের
+        // খরচ। লাভের সূত্র একটাই: Σ(বিক্রিমূল্য − কেনা দাম) − খরচ।
+        // মোছা (soft-deleted) ডাটা বাদ; is_depot/deleted_at কলাম না
+        // থাকলে ফিল্টার ছাড়া আবার চেষ্টা (নীরবে ০ ধরা নয়)।
+        const sumModeExpenses = async () => {
+          const attempts = [
+            () => supabase.from('expenses').select('amount, is_depot').in('business_id', bizIds).is('deleted_at', null),
+            () => supabase.from('expenses').select('amount, is_depot').in('business_id', bizIds),
+            () => supabase.from('expenses').select('amount').in('business_id', bizIds).is('deleted_at', null),
+            () => supabase.from('expenses').select('amount').in('business_id', bizIds),
+          ];
+          let lastError: any = null;
+          for (const attempt of attempts) {
+            const res = await attempt();
+            if (!res.error) {
+              const rows = (res.data || []) as any[];
+              const scoped = rows.some(r => 'is_depot' in r)
+                ? rows.filter(r => Boolean(r.is_depot) === isDepotMode)
+                : rows;
+              return scoped.reduce((a: number, c: any) => a + Number(c.amount || 0), 0);
+            }
+            lastError = res.error;
+          }
+          throw lastError;
         };
-        const fetchAllSales = async () => {
-          const cols = 'id, total_amount, discount, deleted_at';
-          const withDeleted = await supabase.from('sales').select(cols).in('business_id', bizIds).is('deleted_at', null);
-          if (!withDeleted.error) return withDeleted.data || [];
-          const plain = await supabase.from('sales').select('id, total_amount, discount').in('business_id', bizIds);
-          if (plain.error) throw plain.error;
-          return plain.data || [];
+        const fetchModeSales = async () => {
+          const attempts = [
+            () => supabase.from('sales').select('id, total_amount, discount, is_depot, deleted_at').in('business_id', bizIds).is('deleted_at', null),
+            () => supabase.from('sales').select('id, total_amount, discount, is_depot').in('business_id', bizIds),
+            () => supabase.from('sales').select('id, total_amount, discount, deleted_at').in('business_id', bizIds).is('deleted_at', null),
+            () => supabase.from('sales').select('id, total_amount, discount').in('business_id', bizIds),
+          ];
+          let lastError: any = null;
+          for (const attempt of attempts) {
+            const res = await attempt();
+            if (!res.error) {
+              const rows = (res.data || []) as any[];
+              return rows.some(r => 'is_depot' in r)
+                ? rows.filter(r => Boolean(r.is_depot) === isDepotMode)
+                : rows;
+            }
+            lastError = res.error;
+          }
+          throw lastError;
         };
         const [allSales, tExp, dealerLedgerRows, purchasePriceMap] = await Promise.all([
-          fetchAllSales(),
-          sumTable('expenses', 'amount'),
-          fetchDealerLedgerForProfit(bizIds),
+          fetchModeSales(),
+          sumModeExpenses(),
+          isDepotMode ? fetchDealerLedgerForProfit(bizIds) : Promise.resolve([] as any[]),
           fetchPurchasePriceMap(bizIds),
         ]);
         const saleItemsByParent = await fetchItemsByParentIds(
@@ -482,7 +518,7 @@ export default function PartnersPage({ onBack }: Props) {
         setTotalBusinessProfit(profitOf(salesMargin.margin + ledgerMargin.margin, tExp));
         const missingLines = salesMargin.missingCostLines + ledgerMargin.missingCostLines;
         setProfitWarning(missingLines > 0 || salesMargin.noItemSales > 0
-          ? `সতর্কতা: ${missingLines > 0 ? `${formatMoney(missingLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}${missingLines > 0 && salesMargin.noItemSales > 0 ? ' এবং ' : ''}${salesMargin.noItemSales > 0 ? `${formatMoney(salesMargin.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''} — সেগুলো লাভে ধরা হয়নি।`
+          ? `সতর্কতা: ${missingLines > 0 ? `${formatMoney(missingLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}${missingLines > 0 && salesMargin.noItemSales > 0 ? ' এবং ' : ''}${salesMargin.noItemSales > 0 ? `${formatMoney(salesMargin.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''} — সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।`
           : '');
       }
     } catch (error: any) {
@@ -492,7 +528,7 @@ export default function PartnersPage({ onBack }: Props) {
     }
   };
 
-  useEffect(() => { fetchData(); }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
+  useEffect(() => { fetchData(); }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length, currentUiMode]);
 
   const totalCapitalAll = useMemo(
     () => partners.reduce((sum, p) => sum + capitalOf(p), 0),
@@ -768,7 +804,7 @@ export default function PartnersPage({ onBack }: Props) {
     const currentMetrics = metricsOf(selectedPartner);
     if (txType === 'withdrawal' && txAmount > currentMetrics.balance) {
       return showToast(
-        `উত্তোলন ব্যালান্সের বেশি হতে পারবে না। বর্তমান ব্যালান্স ${moneyText(currentMetrics.balance)} — সর্বোচ্চ ${moneyText(Math.max(0, Math.floor(currentMetrics.balance)))} উত্তোলন করা যাবে।`,
+        `উত্তোলন ব্যালান্সের বেশি হতে পারবে না। বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ) ${moneyText(currentMetrics.balance)} — সর্বোচ্চ ${moneyText(Math.max(0, Math.floor(currentMetrics.balance)))} উত্তোলন করা যাবে।`,
         'error'
       );
     }
@@ -780,6 +816,7 @@ export default function PartnersPage({ onBack }: Props) {
       // সেভ-পরবর্তী অবস্থা — WhatsApp প্রম্পটের ব্যালান্স এখান থেকে হিসাব হবে।
       let savedPartner: Partner | null = null;
       let savedPartners: Partner[] = partners;
+      let paymentMethodUnsaved = false;
 
       if (isDemoMode) {
         const savedTx = demoRecordPartnerTx({
@@ -806,13 +843,75 @@ export default function PartnersPage({ onBack }: Props) {
         setPartners(savedPartners);
         setSelectedPartner(updatedPartner);
       } else {
-        const { error: txErr } = await supabase.from('partner_transactions').insert([{
+        // fix13: লাইভ টেবিলে business_id/type/date NOT NULL থাকতে পারে
+        // (মূল schema রিপোতে নেই) — তাই সবগুলোই পাঠানো হয়। কোনো কলাম
+        // লাইভে না থাকলে (PGRST204/42703/schema cache) সেই কলাম বাদ
+        // দিয়ে, check constraint-এ আটকালে মাধ্যম বাদ দিয়ে (মাধ্যম নোটে
+        // লিখে) / ধরনের বিকল্প মানে ধাপে ধাপে পুনঃচেষ্টা — মূল লেনদেন
+        // যেন সেভ হয়। insert সফল হলেই থামে, দ্বিগুণ সেভ হয় না।
+        const payload: Record<string, any> = {
           partner_id: selectedPartner.id,
+          business_id: selectedPartner.business_id || activeBusiness?.id || null,
+          type: txType,
           amount: finalAmount,
           note: noteText,
           transaction_date: txForm.date,
+          date: txForm.date,
           payment_method: txForm.payment_method,
-        }]);
+        };
+        if (!payload.business_id) delete payload.business_id;
+        const droppable = ['business_id', 'type', 'date', 'transaction_date', 'payment_method'];
+        let txErr: any = null;
+        let checkStage = 0;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const res = await supabase.from('partner_transactions').insert([{ ...payload }]);
+          txErr = res.error;
+          if (!txErr) break;
+          const msg = String(txErr.message || '');
+          const probe = `${msg} ${String(txErr.details || '')} ${String(txErr.code || '')}`;
+          const missingCol = msg.match(/Could not find the '([^']+)' column/i)?.[1]
+            || msg.match(/column "?([a-z_]+)"? (?:of relation [^ ]+ )?does not exist/i)?.[1]
+            || msg.match(/'([a-z_]+)' column/i)?.[1];
+          if (missingCol && droppable.includes(missingCol) && missingCol in payload) {
+            if (missingCol === 'payment_method') paymentMethodUnsaved = true;
+            delete payload[missingCol];
+            continue;
+          }
+          if ((txErr.code === 'PGRST204' || txErr.code === '42703' || /schema cache/i.test(probe))
+            && droppable.some(c => c in payload)) {
+            // কোন কলাম তা বোঝা যায়নি — ঐচ্ছিক কলাম একে একে বাদ।
+            const col = droppable.find(c => c in payload)!;
+            if (col === 'payment_method') paymentMethodUnsaved = true;
+            delete payload[col];
+            continue;
+          }
+          if (/foreign key|23503/i.test(probe) && 'business_id' in payload
+            && /business_id/.test(probe)) {
+            delete payload.business_id;
+            continue;
+          }
+          if (/check constraint|23514/i.test(probe)) {
+            checkStage += 1;
+            if (checkStage === 1 && 'payment_method' in payload) {
+              // মাধ্যমের মান অনুমোদিত তালিকায় নেই — মাধ্যম বাদ দিয়ে
+              // সেভ, তবে তথ্য হারাবে না: মাধ্যম নোটে লিখে দেওয়া হয়
+              // এবং সেভের পর বার্তায় জানানো হয়।
+              paymentMethodUnsaved = true;
+              delete payload.payment_method;
+              payload.note = `${noteText} (মাধ্যম: ${paymentMethodLabel(txForm.payment_method)})`;
+              continue;
+            }
+            if (checkStage === 2 && 'type' in payload) {
+              payload.type = txType === 'investment' ? 'deposit' : 'withdraw';
+              continue;
+            }
+            if (checkStage === 3 && 'type' in payload) {
+              delete payload.type;
+              continue;
+            }
+          }
+          break;
+        }
         if (txErr) throw txErr;
 
         const { data: newTxs, error: reloadErr } = await supabase
@@ -833,7 +932,7 @@ export default function PartnersPage({ onBack }: Props) {
           };
           setIsTxModalOpen(false);
           setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
-          showToast('লেনদেন সেভ হয়েছে, তবে তালিকা রিফ্রেশ হয়নি — পেজ আবার খুলুন। আবার সেভ চাপবেন না।', 'error');
+          showToast(`লেনদেন সেভ হয়েছে${paymentMethodUnsaved ? `, তবে মাধ্যম (${paymentMethodLabel(txForm.payment_method)}) আলাদা ঘরে সংরক্ষণ হয়নি — নোটে লেখা আছে; SQL ১৩ চালালে ঠিক হবে` : ''}, তবে তালিকা রিফ্রেশ হয়নি — পেজ আবার খুলুন। আবার সেভ চাপবেন না।`, 'error');
           if (normalizeWaNumber(localPartner.phone) || normalizeWaNumber(localPartner.phone_2)) {
             setTxConfirmation({
               partner: localPartner,
@@ -858,7 +957,7 @@ export default function PartnersPage({ onBack }: Props) {
       }
       setIsTxModalOpen(false);
       setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
-      showToast(txType === 'investment' ? 'বিনিয়োগ সেভ হয়েছে!' : 'উত্তোলন সেভ হয়েছে!');
+      showToast(`${txType === 'investment' ? 'বিনিয়োগ সেভ হয়েছে!' : 'উত্তোলন সেভ হয়েছে!'}${paymentMethodUnsaved ? ` তবে মাধ্যম (${paymentMethodLabel(txForm.payment_method)}) আলাদা ঘরে সংরক্ষণ হয়নি — নোটে লেখা আছে; SQL ১৩ চালালে ঠিক হবে।` : ''}`);
       // fix round 8 (F): মোবাইল নম্বর থাকলে WhatsApp আপডেটের প্রম্পট;
       // না থাকলে শুধু উপরের success বার্তাই যথেষ্ট (বোতাম নয়)।
       if (savedPartner && (normalizeWaNumber(savedPartner.phone) || normalizeWaNumber(savedPartner.phone_2))) {
@@ -876,7 +975,7 @@ export default function PartnersPage({ onBack }: Props) {
   };
 
   const handleDeleteTx = async (tx: Transaction) => {
-    if (!window.confirm('এই লেনদেন রিসাইকেল বিনে যাবে — মূলধন/ব্যালান্স/ক্যাশ থেকে বাদ যাবে, সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return;
+    if (!window.confirm('এই লেনদেন রিসাইকেল বিনে যাবে — মূলধন/ব্যালান্স/ক্যাশ থেকে বাদ যাবে, সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return false;
     try {
       if (isDemoMode) {
         const i = demoPartnerTransactions.findIndex((t: any) => String(t.id) === String(tx.id));
@@ -891,7 +990,8 @@ export default function PartnersPage({ onBack }: Props) {
         setPartners(prev => prev.map(p => p.id === updated.id ? updated : p));
       }
       showToast('লেনদেন রিসাইকেল বিনে সরানো হয়েছে!');
-    } catch (e: any) { showToast('ডিলিট হয়নি: ' + (e?.message || e), 'error'); }
+      return true;
+    } catch (e: any) { showToast('ডিলিট হয়নি: ' + (e?.message || e), 'error'); return false; }
   };
 
   const handleDeletePartner = async () => {
@@ -915,6 +1015,7 @@ export default function PartnersPage({ onBack }: Props) {
       setSelectedPartner(null);
       setIsDeleteModalOpen(false);
       setIsDetailsModalOpen(false);
+      setIsAddModalOpen(false);
       showToast('পার্টনার এবং তার লেনদেনসমূহ রিসাইকেল বিনে সরানো হয়েছে!');
     } catch (error: any) {
       showToast('ডিলিট করতে সমস্যা: ' + (error?.message || error), 'error');
@@ -933,11 +1034,11 @@ export default function PartnersPage({ onBack }: Props) {
       partner.position ? `পদ: ${partner.position}` : '',
       `মোট বিনিয়োগকৃত মূলধন: ${moneyText(m.capital)}`,
       `মূলধন-অনুপাত: ${percentText(m.ratioPercent)} (সবার মোট মূলধন ${moneyText(m.totalCapital)})`,
-      `মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়): ${moneyText(totalBusinessProfit)}`,
-      `আপনার লাভের ভাগ: ${moneyText(m.profitShare)}`,
+      `মোট ব্যবসায়িক লাভ (${modeLabel} মোড, সব সময়): ${moneyText(totalBusinessProfit)}`,
+      `আপনার ${modeLabel} মোডের লাভের ভাগ: ${moneyText(m.profitShare)}`,
       `মোট উত্তোলন: ${moneyText(m.withdrawalTotal)}`,
-      `বর্তমান ব্যালান্স: ${moneyText(m.balance)}`,
-      'সূত্র: লাভের ভাগ = মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন); ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।',
+      `বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ): ${moneyText(m.balance)}`,
+      `সূত্র: ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ × (নিজের মূলধন ÷ সবার মোট মূলধন); ব্যালান্স = মূলধন + {modeLabel} মোডের লাভের ভাগ − উত্তোলন। ডিপো ও সাধারণ মোডের লাভ আলাদা হিসাব হয়।`,
       `তারিখ: ${formatDate(todayLocalDate())}`,
     ].filter(Boolean);
     // অ্যাপ নিজে বার্তা পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলে দেয়।
@@ -960,7 +1061,7 @@ export default function PartnersPage({ onBack }: Props) {
       `তারিখ: ${formatDate(conf.date)}`,
       `মাধ্যম: ${paymentMethodLabel(conf.paymentMethod)}`,
       conf.note && conf.note !== (isInvestment ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন') ? `বিবরণ: ${conf.note}` : '',
-      `বর্তমান ব্যালান্স: ${moneyText(m.balance)}`,
+      `বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ): ${moneyText(m.balance)}`,
     ].filter(Boolean);
     window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
   };
@@ -1143,13 +1244,11 @@ export default function PartnersPage({ onBack }: Props) {
                 <p className="font-black text-da-depotBlue">{moneyText(totalCapitalAll)}</p>
               </div>
               <div className="bg-da-depotBg rounded-lg p-2 border border-da-cardBorder/60">
-                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Wallet size={12} /> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)</p>
+                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Wallet size={12} /> মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়)</p>
                 <p className={`font-black ${totalBusinessProfit >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(totalBusinessProfit)}</p>
               </div>
             </div>
-            <p className="text-[11px] text-da-textMuted font-bold mt-2 leading-relaxed">
-              লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।
-            </p>
+            <div className="mt-1"><InfoTip title="লাভের হিসাব" text={`ডিপো ও সাধারণ মোডের লাভ আলাদা হিসাব হয় — এখানে শুধু ${modeLabel} মোডের লাভ। ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ব্যালান্স = মূলধন + ${modeLabel} মোডের লাভের ভাগ − উত্তোলন; মূলধন/বিনিয়োগ/উত্তোলন দুই মোডেই কমন। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।`} /></div>
             {profitWarning && (
               <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">{profitWarning}</p>
             )}
@@ -1184,11 +1283,11 @@ export default function PartnersPage({ onBack }: Props) {
                       <span className="text-[11px] font-bold text-da-textDark">{moneyText(m.capital)}</span>
                     </div>
                     <div className="flex justify-between items-center w-full">
-                      <span className="text-[11px] text-da-textMuted font-bold">লাভের ভাগ:</span>
+                      <span className="text-[11px] text-da-textMuted font-bold">{modeLabel} মোডের লাভের ভাগ:</span>
                       <span className={`text-[11px] font-bold ${m.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(m.profitShare)}</span>
                     </div>
                     <div className="flex justify-between items-center w-full">
-                      <span className="text-[11px] text-da-textMuted font-bold">ব্যালান্স:</span>
+                      <span className="text-[11px] text-da-textMuted font-bold">ব্যালান্স ({modeLabel} লাভসহ):</span>
                       <span className={`text-[13px] font-black ${m.balance >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(m.balance)}</span>
                     </div>
                   </div>
@@ -1203,22 +1302,21 @@ export default function PartnersPage({ onBack }: Props) {
       {isDetailsModalOpen && selectedPartner && selectedMetrics && (
         <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
           <div className="bg-da-depotBg w-full h-[92dvh] sm:h-auto sm:max-h-[92vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
-            <div className="bg-da-depotNavy p-4 text-white shrink-0 relative">
-              <div className="absolute top-3 right-3 flex gap-2">
-                <button onClick={() => { setIsDetailsModalOpen(false); openEditPartner(selectedPartner); }} className="bg-white/20 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1"><Edit3 size={12} /> এডিট</button>
-                <button onClick={() => setIsDeleteModalOpen(true)} className="bg-red-500/80 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1"><Trash2 size={12} /> ডিলিট</button>
-                <button onClick={() => setIsDetailsModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18} /></button>
-              </div>
-              <div className="flex items-center gap-3 pr-28">
+            <div className="bg-da-depotNavy p-4 text-white shrink-0">
+              <div className="flex items-center gap-3">
                 <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center overflow-hidden shrink-0">
                   {selectedPartner.image_url ? <img src={selectedPartner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={24} />}
                 </div>
-                <div className="min-w-0">
-                  <h2 className="font-bold text-lg leading-tight truncate">{selectedPartner.name}</h2>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-bold text-lg leading-tight break-words">{selectedPartner.name}</h2>
                   <p className="text-xs font-bold text-cyan-200 truncate">{selectedPartner.position || 'পদ দেওয়া হয়নি'}</p>
                   <p className="text-[11px] text-cyan-100 truncate">
                     {selectedPartner.phone}{selectedPartner.phone_2 ? ` / ${selectedPartner.phone_2}` : ''}
                   </p>
+                </div>
+                <div className="flex gap-1.5 shrink-0 self-start">
+                  <button onClick={() => { setIsDetailsModalOpen(false); openEditPartner(selectedPartner); }} className="bg-white/20 px-2 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"><Edit3 size={12} /> এডিট</button>
+                  <button onClick={() => setIsDetailsModalOpen(false)} className="p-1 bg-white/20 rounded-full shrink-0"><X size={18} /></button>
                 </div>
               </div>
             </div>
@@ -1227,7 +1325,7 @@ export default function PartnersPage({ onBack }: Props) {
               <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
                 <div className="flex justify-between items-start gap-2">
                   <div>
-                    <p className="text-[11px] font-bold text-da-textMuted mb-0.5">বর্তমান ব্যালান্স</p>
+                    <p className="text-[11px] font-bold text-da-textMuted mb-0.5">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ)</p>
                     <p className={`font-black text-xl ${selectedMetrics.balance >= 0 ? 'text-da-depotBlue' : 'text-da-red'}`}>{moneyText(selectedMetrics.balance)}</p>
                   </div>
                   <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-1 rounded-full border border-da-depotBlue/20 flex items-center gap-1">
@@ -1239,13 +1337,13 @@ export default function PartnersPage({ onBack }: Props) {
                   <span className="text-da-textMuted">পরবর্তী বিনিয়োগ</span><span className="text-right">{moneyText(selectedMetrics.investmentTotal)}</span>
                   <span className="text-da-textMuted">মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.capital)}</span>
                   <span className="text-da-textMuted">সবার মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.totalCapital)}</span>
-                  <span className="text-da-textMuted">মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়)</span><span className="text-right">{moneyText(totalBusinessProfit)}</span>
-                  <span className="text-da-textMuted">লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
+                  <span className="text-da-textMuted">মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়)</span><span className="text-right">{moneyText(totalBusinessProfit)}</span>
+                  <span className="text-da-textMuted">{modeLabel} মোডের লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
                   <span className="text-da-textMuted">মোট উত্তোলন</span><span className="text-right text-da-red">{moneyText(selectedMetrics.withdrawalTotal)}</span>
                 </div>
                 <div className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 mt-2 text-[11px] leading-relaxed text-da-textDark">
-                  <p><b>লাভের ভাগ</b> = {moneyText(totalBusinessProfit)} × ({moneyText(selectedMetrics.capital)} ÷ {moneyText(selectedMetrics.totalCapital)}) = <b>{moneyText(selectedMetrics.profitShare)}</b></p>
-                  <p><b>ব্যালান্স</b> = মূলধন {moneyText(selectedMetrics.capital)} + লাভের ভাগ {moneyText(selectedMetrics.profitShare)} − উত্তোলন {moneyText(selectedMetrics.withdrawalTotal)} = <b>{moneyText(selectedMetrics.balance)}</b></p>
+                  <p><b>{modeLabel} মোডের লাভের ভাগ</b> = {moneyText(totalBusinessProfit)} × ({moneyText(selectedMetrics.capital)} ÷ {moneyText(selectedMetrics.totalCapital)}) = <b>{moneyText(selectedMetrics.profitShare)}</b></p>
+                  <p><b>ব্যালান্স</b> = মূলধন {moneyText(selectedMetrics.capital)} + {modeLabel} মোডের লাভের ভাগ {moneyText(selectedMetrics.profitShare)} − উত্তোলন {moneyText(selectedMetrics.withdrawalTotal)} = <b>{moneyText(selectedMetrics.balance)}</b></p>
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-2">
                   <button onClick={() => openDocument({ partner: selectedPartner, partners })} className="bg-da-depotNavy text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
@@ -1294,7 +1392,7 @@ export default function PartnersPage({ onBack }: Props) {
                 <div className="text-center text-da-textMuted mt-4 text-xs flex flex-col items-center"><FileText size={32} className="mb-2 opacity-50" /> কোনো লেনদেন পাওয়া যায়নি</div>
               ) : (
                 sortTransactions(selectedPartner.transactions).map(tx => (
-                  <div key={tx.id} className="bg-white border border-da-cardBorder p-2.5 rounded-lg shadow-sm flex justify-between items-center gap-2">
+                  <div key={tx.id} onClick={() => setSelectedTx(tx)} className="bg-white border border-da-cardBorder p-2.5 rounded-lg shadow-sm flex justify-between items-center gap-2 cursor-pointer active:scale-[0.99] transition">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.amount > 0 ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>{tx.amount > 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}</div>
                       <div className="min-w-0">
@@ -1306,7 +1404,7 @@ export default function PartnersPage({ onBack }: Props) {
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <div className={`font-black text-sm ${tx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}</div>
-                      <button aria-label="লেনদেন ডিলিট" onClick={() => handleDeleteTx(tx)} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
+                      <ChevronRight size={16} className="text-da-textMuted shrink-0" />
                     </div>
                   </div>
                 ))
@@ -1316,6 +1414,27 @@ export default function PartnersPage({ onBack }: Props) {
             <div className="p-3 bg-white border-t flex gap-2 shrink-0">
               <button onClick={() => openTxModal('withdrawal')} className="flex-1 bg-white border border-da-red text-da-red py-2.5 rounded-xl font-bold shadow-sm text-sm flex justify-center items-center gap-1"><TrendingDown size={16} /> টাকা উত্তোলন</button>
               <button onClick={() => openTxModal('investment')} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1"><TrendingUp size={16} /> নতুন বিনিয়োগ</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* মডাল: লেনদেন বিস্তারিত (এডিট নেই — ডিলিট এখানে) */}
+      {selectedTx && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm">লেনদেনের বিস্তারিত</h2>
+              <button onClick={() => setSelectedTx(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-1.5 text-sm">
+              <p className="font-bold text-da-textDark">{selectedTx.note || (selectedTx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</p>
+              <p className="text-xs text-da-textMuted">{selectedTx.date ? formatDate(selectedTx.date) : 'তারিখ নেই'} • {paymentMethodLabel(selectedTx.payment_method)}</p>
+              <p className={`font-black text-lg ${selectedTx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{selectedTx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(selectedTx.amount))}</p>
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={async () => { if (await handleDeleteTx(selectedTx)) setSelectedTx(null); }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
+              <button onClick={() => setSelectedTx(null)} className="flex-1 bg-white border py-2.5 rounded-xl font-bold text-sm">বন্ধ করুন</button>
             </div>
           </div>
         </div>
@@ -1367,7 +1486,7 @@ export default function PartnersPage({ onBack }: Props) {
                   নিজের মূলধন {moneyText(prospective.capital)}
                   {prospective.existingInvestment > 0 ? ` (প্রারম্ভিক ${moneyText(prospective.initial)} + আগের বিনিয়োগ ${moneyText(prospective.existingInvestment)})` : ''}
                   {' '}÷ সবার মোট মূলধন {moneyText(prospective.totalCapital)}।
-                  লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) × এই অনুপাত।
+                  {modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট ব্যবসায়িক লাভ × এই অনুপাত (ডিপো ও সাধারণ মোডের লাভ আলাদা)।
                 </p>
               </div>
 
@@ -1441,6 +1560,7 @@ export default function PartnersPage({ onBack }: Props) {
               </div>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+              {isEditing && selectedPartner && <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>}
               <button onClick={() => setIsAddModalOpen(false)} className="flex-1 bg-white border py-2 rounded-xl font-bold text-sm">বাতিল</button>
               <button onClick={handleSavePartner} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md text-sm flex justify-center items-center">{isSaving ? <Loader2 size={16} className="animate-spin" /> : 'সেভ করুন'}</button>
             </div>
@@ -1459,7 +1579,7 @@ export default function PartnersPage({ onBack }: Props) {
             <div className="p-4 flex flex-col gap-3">
               <div className="bg-da-depotBg border border-da-cardBorder p-2 text-center rounded-lg">
                 <p className="text-[11px] text-da-textMuted font-bold">পার্টনার: {selectedPartner.name}</p>
-                <p className="text-[11px] font-black text-da-depotBlue mt-0.5">বর্তমান ব্যালান্স: {moneyText(selectedMetrics.balance)}</p>
+                <p className="text-[11px] font-black text-da-depotBlue mt-0.5">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ): {moneyText(selectedMetrics.balance)}</p>
                 {txType === 'withdrawal' && (
                   <p className="text-[11px] font-bold text-da-red mt-0.5">সর্বোচ্চ উত্তোলন: {moneyText(Math.max(0, Math.floor(selectedMetrics.balance)))}</p>
                 )}
@@ -1507,7 +1627,7 @@ export default function PartnersPage({ onBack }: Props) {
                 <p className="flex justify-between"><span className="text-da-textMuted">পরিমাণ</span><span>{moneyText(txConfirmation.amount)}</span></p>
                 <p className="flex justify-between"><span className="text-da-textMuted">তারিখ</span><span>{formatDate(txConfirmation.date)}</span></p>
                 <p className="flex justify-between"><span className="text-da-textMuted">মাধ্যম</span><span>{paymentMethodLabel(txConfirmation.paymentMethod)}</span></p>
-                <p className="flex justify-between"><span className="text-da-textMuted">বর্তমান ব্যালান্স</span><span className="text-da-depotBlue">{moneyText(metricsOf(txConfirmation.partner, txConfirmation.partners).balance)}</span></p>
+                <p className="flex justify-between gap-2"><span className="text-da-textMuted">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ)</span><span className="text-da-depotBlue">{moneyText(metricsOf(txConfirmation.partner, txConfirmation.partners).balance)}</span></p>
               </div>
               <p className="text-[11px] text-da-textMuted font-bold mt-2.5 leading-relaxed">
                 পার্টনারকে WhatsApp-এ এই আপডেট পাঠাবেন? অ্যাপ নিজে পাঠাবে না — তৈরি বার্তাসহ WhatsApp খুলে দেবে।
@@ -1538,10 +1658,10 @@ export default function PartnersPage({ onBack }: Props) {
               <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3 mt-3 text-left text-[11px] font-bold flex flex-col gap-1">
                 <p className="flex justify-between"><span className="text-da-textMuted">মূলধন</span><span>{moneyText(confirmationMetrics.capital)}</span></p>
                 <p className="flex justify-between"><span className="text-da-textMuted">মূলধন-অনুপাত</span><span>{percentText(confirmationMetrics.ratioPercent)}</span></p>
-                <p className="flex justify-between"><span className="text-da-textMuted">লাভের ভাগ</span><span className={confirmationMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}>{moneyText(confirmationMetrics.profitShare)}</span></p>
-                <p className="flex justify-between"><span className="text-da-textMuted">ব্যালান্স</span><span className="text-da-depotBlue">{moneyText(confirmationMetrics.balance)}</span></p>
+                <p className="flex justify-between gap-2"><span className="text-da-textMuted">{modeLabel} মোডের লাভের ভাগ</span><span className={confirmationMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}>{moneyText(confirmationMetrics.profitShare)}</span></p>
+                <p className="flex justify-between gap-2"><span className="text-da-textMuted">ব্যালান্স ({modeLabel} মোডের লাভসহ)</span><span className="text-da-depotBlue">{moneyText(confirmationMetrics.balance)}</span></p>
                 <p className="text-[11px] text-da-textMuted leading-relaxed mt-1">
-                  লাভের ভাগ = মোট লাভ {moneyText(totalBusinessProfit)} × ({moneyText(confirmationMetrics.capital)} ÷ {moneyText(confirmationMetrics.totalCapital)})।
+                  {modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ {moneyText(totalBusinessProfit)} × ({moneyText(confirmationMetrics.capital)} ÷ {moneyText(confirmationMetrics.totalCapital)})।
                   ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।
                 </p>
               </div>
@@ -1605,6 +1725,7 @@ export default function PartnersPage({ onBack }: Props) {
                   partner={documentSnapshot.partner}
                   metrics={documentMetrics}
                   totalBusinessProfit={totalBusinessProfit}
+                  modeLabel={modeLabel}
                   businessName={businessName}
                   documentDate={todayLocalDate()}
                   docRef={documentRef}

@@ -10,7 +10,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoOfficers } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader } from '../components/ui';
+import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -23,6 +23,14 @@ const featureList = [
   "Expenses", "Business Finance", "Referral", "Subscription",
   "Support", "Profile"
 ];
+const FEATURE_LABELS: Record<string, string> = {
+  Dashboard: 'ড্যাশবোর্ড', Companies: 'কোম্পানি', Products: 'প্রোডাক্ট', Markets: 'মার্কেট',
+  'Shops / Customer': 'দোকান / কাস্টমার', 'Officer Team': 'অফিসার টিম', Sale: 'বিক্রি',
+  Payment: 'পেমেন্ট', Damage: 'ড্যামেজ', Return: 'রিটার্ন', Stock: 'স্টক', Purchase: 'ক্রয়',
+  Suppliers: 'সাপ্লায়ার', Reports: 'রিপোর্ট', Transactions: 'লেনদেন', Expenses: 'খরচ',
+  'Business Finance': 'ব্যবসায়িক অর্থ', Referral: 'রেফারেল', Subscription: 'সাবস্ক্রিপশন',
+  Support: 'সাপোর্ট', Profile: 'প্রোফাইল',
+};
 
 export default function OfficerPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
@@ -230,9 +238,9 @@ export default function OfficerPage({ onBack }: Props) {
               <div className="flex gap-1.5">
                 <div className="relative flex-1">
                   <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className="w-full bg-da-innerBg border border-da-cardBorder rounded-md px-2 py-1.5 text-xs outline-none appearance-none font-bold text-da-textDark">
-                    <option>All Status</option>
-                    <option>Active</option>
-                    <option>Inactive</option>
+                    <option value="All Status">সব স্ট্যাটাস</option>
+                    <option value="Active">সক্রিয়</option>
+                    <option value="Inactive">নিষ্ক্রিয়</option>
                   </select>
                   <ChevronDown size={14} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-textMuted" />
                 </div>
@@ -257,10 +265,10 @@ export default function OfficerPage({ onBack }: Props) {
                       </div>
                       <div>
                         <h3 className="font-bold text-xs text-da-textDark">{officer.name}</h3>
-                        <p className="text-[11px] text-da-textMuted mt-0.5">{officer.phone} | {officer.role}</p>
+                        <p className="text-[11px] text-da-textMuted mt-0.5">{officer.phone} | {officer.role === 'Default Officer' ? 'ডিফল্ট অফিসার' : officer.role}</p>
                       </div>
                     </div>
-                    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{officer.status}</span>
+                    <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{officer.status === 'Active' ? 'সক্রিয়' : officer.status === 'Inactive' ? 'নিষ্ক্রিয়' : officer.status}</span>
                   </div>
                 ))}
               </div>
@@ -298,9 +306,7 @@ export default function OfficerPage({ onBack }: Props) {
                 <input type="text" placeholder="উদাহরণ: স্টোর ম্যানেজার" value={roleName} onChange={e => setRoleName(e.target.value)} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
               </div>
 
-              <div className="bg-da-blue/5 border border-da-blue/20 rounded-lg p-2 text-[11px] text-da-blue leading-relaxed">
-                এই স্টাফ রোলের জন্য শুধুমাত্র প্রয়োজনীয় অনুমতিগুলো টেবিল থেকে দিন।
-              </div>
+              <div><InfoTip text="এই স্টাফ রোলের জন্য শুধুমাত্র প্রয়োজনীয় অনুমতিগুলো টেবিল থেকে দিন।" /></div>
 
               {/* পারমিশন টেবিল */}
               <div className="border border-da-cardBorder rounded-lg overflow-hidden">
@@ -315,7 +321,7 @@ export default function OfficerPage({ onBack }: Props) {
                 <div className="divide-y divide-da-cardBorder/50 max-h-[35vh] overflow-y-auto">
                   {featureList.map(feature => (
                     <div key={feature} className="grid grid-cols-12 items-center p-1.5 text-[11px] font-bold text-da-textDark hover:bg-da-innerBg/50">
-                      <div className="col-span-4 truncate pr-1">{feature}</div>
+                      <div className="col-span-4 truncate pr-1">{FEATURE_LABELS[feature] || feature}</div>
                       <div className="col-span-2 flex justify-center">
                         <ToggleSwitch checked={permissions[feature]?.view || false} onChange={() => handlePermissionChange(feature, 'view')} />
                       </div>
@@ -369,8 +375,8 @@ export default function OfficerPage({ onBack }: Props) {
                 <div>
                   <label className="text-[11px] font-bold text-da-textDark mb-1 block">স্ট্যাটাস <span className="text-da-red">*</span></label>
                   <select value={officerForm.status} onChange={e => setOfficerForm({...officerForm, status: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green">
-                    <option>Active</option>
-                    <option>Inactive</option>
+                    <option value="Active">সক্রিয়</option>
+                    <option value="Inactive">নিষ্ক্রিয়</option>
                   </select>
                 </div>
               </div>
@@ -383,8 +389,8 @@ export default function OfficerPage({ onBack }: Props) {
                 <div>
                   <label className="text-[11px] font-bold text-da-textDark mb-1 block">কমিশন টাইপ</label>
                   <select value={officerForm.commissionType} onChange={e => setOfficerForm({...officerForm, commissionType: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green">
-                    <option>Officer Commission</option>
-                    <option>Fixed</option>
+                    <option value="Officer Commission">অফিসার কমিশন</option>
+                    <option value="Fixed">নির্দিষ্ট পরিমাণ</option>
                   </select>
                 </div>
               </div>
@@ -392,10 +398,10 @@ export default function OfficerPage({ onBack }: Props) {
               <div>
                 <label className="text-[11px] font-bold text-da-textDark mb-1 block">রোল</label>
                 <select value={officerForm.role} onChange={e => setOfficerForm({...officerForm, role: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green">
-                  <option>Default Officer</option>
+                  <option value="Default Officer">ডিফল্ট অফিসার</option>
                   {rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
                 </select>
-                <p className="text-[11px] text-da-textMuted mt-1">এই অফিসারের জন্য ডিলার-মালিকানাধীন রোল অ্যাসাইন করুন।</p>
+                <InfoTip text="এই অফিসারের জন্য ডিলার-মালিকানাধীন রোল অ্যাসাইন করুন।" />
               </div>
 
               {/* অ্যাডভান্সড অপশন */}
@@ -411,8 +417,8 @@ export default function OfficerPage({ onBack }: Props) {
                       <label className="text-[11px] font-bold text-da-textDark mb-1 block">কোম্পানি অ্যাক্সেস</label>
                       <div className="relative">
                         <select value={officerForm.companyAccess} onChange={e => setOfficerForm({...officerForm, companyAccess: e.target.value})} className="w-full bg-white border border-da-green/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-green outline-none appearance-none">
-                          <option>All Companies (Full Access)</option>
-                          <option>Specific Companies</option>
+                          <option value="All Companies (Full Access)">সব কোম্পানি (পূর্ণ অ্যাক্সেস)</option>
+                          <option value="Specific Companies">নির্দিষ্ট কোম্পানি</option>
                         </select>
                         <ChevronDown size={12} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-green" />
                       </div>
@@ -421,8 +427,8 @@ export default function OfficerPage({ onBack }: Props) {
                       <label className="text-[11px] font-bold text-da-textDark mb-1 block">রোড ও মার্কেট</label>
                       <div className="relative">
                         <select value={officerForm.marketAccess} onChange={e => setOfficerForm({...officerForm, marketAccess: e.target.value})} className="w-full bg-white border border-da-green/30 rounded-lg px-2 py-1.5 text-[11px] font-bold text-da-green outline-none appearance-none">
-                          <option>All Routes & Markets (Full Access)</option>
-                          <option>Specific Markets</option>
+                          <option value="All Routes & Markets (Full Access)">সব রুট ও মার্কেট (পূর্ণ অ্যাক্সেস)</option>
+                          <option value="Specific Markets">নির্দিষ্ট মার্কেট</option>
                         </select>
                         <ChevronDown size={12} className="absolute right-2 top-1/2 -translate-y-1/2 text-da-green" />
                       </div>

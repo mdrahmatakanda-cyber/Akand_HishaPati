@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Truck, ArrowRightLeft, Loader2, ArrowLeft, Search, Building2, Users, Warehouse, Phone, MapPin, ChevronRight, AlertTriangle, User } from 'lucide-react';
+import { Truck, ArrowRightLeft, Loader2, ArrowLeft, Search, Building2, Users, Warehouse, Phone, MapPin, ChevronRight, AlertTriangle, User, Trash2, Clock, X } from 'lucide-react';
 import TransactionEngine from '../../components/TransactionEngine';
 import type { EngineProduct, EngineParty } from '../../components/TransactionEngine';
 import { useAuth } from '../../context/AuthContext';
@@ -7,7 +7,8 @@ import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, dedupeNamed, buildProductRelationMaps, attachProductRelations } from '../../lib/db';
 import { toMoney, toSignedMoney, toBangla, formatMoney, friendlyErrorMessage } from '../../lib/utils';
-import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer } from '../../lib/demoData';
+import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer, demoTransferHistory, demoDeleteDealerTransferLine, demoDeleteDepotTransfer } from '../../lib/demoData';
+import { fetchTransferHistory, deleteDealerTransferLine, deleteDepotTransfer, type TransferHistoryEntry } from '../../lib/transferDelete';
 import { showAppToast } from '../../components/PremiumToast';
 import { ModeBadge } from '../../components/ui';
 
@@ -69,6 +70,12 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
   const [sectionErrors, setSectionErrors] = useState<{ companies?: string; dealers?: string; depots?: string; products?: string }>({});
 
   const [products, setProducts] = useState<EngineProduct[]>([]);
+  // ট্রান্সফার ইতিহাস (safe delete-সহ): ডিলার লাইন + ডিপো-টু-ডিপো।
+  const [history, setHistory] = useState<TransferHistoryEntry[]>([]);
+  const [historyError, setHistoryError] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<TransferHistoryEntry | null>(null);
+  const [selectedHistory, setSelectedHistory] = useState<TransferHistoryEntry | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [companies, setCompanies] = useState<CompanyCard[]>([]);
   const [dealerCards, setDealerCards] = useState<DealerCard[]>([]);
   const [depotCards, setDepotCards] = useState<DepotCard[]>([]);
@@ -92,11 +99,30 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
     return () => window.removeEventListener('appBack', handler);
   }, [view]);
 
-  useEffect(() => {
-    const fetchData = async () => {
+  const loadHistory = async (dealerList: DealerCard[], depotList: DepotCard[]) => {
+    try {
+      setHistoryError('');
+      if (isDemoMode) {
+        setHistory(demoTransferHistory() as TransferHistoryEntry[]);
+      } else if (activeBusiness?.id) {
+        const dealerMap = new Map(dealerList.map(d => [String(d.id), d.name]));
+        const depotMap = new Map(depotList.map(d => [String(d.id), d.name]));
+        setHistory(await fetchTransferHistory(
+          activeBusiness.id,
+          (id) => dealerMap.get(id) || '',
+          (id) => depotMap.get(id) || '',
+        ));
+      }
+    } catch (err: any) {
+      setHistory([]);
+      setHistoryError(friendlyErrorMessage(err, 'ট্রান্সফার ইতিহাস লোড করা যায়নি — আবার চেষ্টা করুন।'));
+    }
+  };
+
+  const fetchData = async (silent = false) => {
       // ব্যবসা না থাকলে অনন্ত লোডিং নয় — লোডিং থামিয়ে খালি অবস্থা দেখানো হয়।
       if (!isDemoMode && !activeBusiness?.id) { setIsLoading(false); setNoBusiness(true); return; }
-      setIsLoading(true);
+      if (!silent) setIsLoading(true);
       setNoBusiness(false);
       setSectionErrors({});
 
@@ -119,6 +145,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
           setDepotCards(demoDepots.map((d: any) => ({
             id: String(d.id), name: d.name, phone: d.phone, address: d.address, image_url: d.image_url,
           })));
+          await loadHistory([], []);
         } else {
           if (!activeBusiness) return;
           const bizId = activeBusiness.id; // ✅ লোকাল ভ্যারিয়েবল তৈরি করে নাল-চেক এড়ানো হলো
@@ -182,6 +209,10 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
               image_url: b.image_url || b.logo_url,
             })));
           }
+          await loadHistory(
+            (dealRes.data || []).map((d: any) => ({ id: d.id, name: d.name })),
+            (bizRes.data || []).map((b: any) => ({ id: b.id, name: b.name })),
+          );
         }
       } catch (error: any) {
         console.error(error);
@@ -190,9 +221,9 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
       } finally {
         setIsLoading(false);
       }
-    };
-    fetchData();
-  }, [isDemoMode, activeBusiness?.id]);
+  };
+
+  useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id]);
 
   // কোম্পানি কার্ড: প্রোফাইল এই পেজে নয় — কোম্পানি পেজে গিয়ে সেখানকার
   // সিস্টেম (মাল গ্রহণ/পাঠানোসহ) চলবে। কোন কোম্পানি, তা sessionStorage-এ
@@ -250,6 +281,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
         const fresh = demoDepotDealers.find((d: any) => String(d.id) === String(prev.id));
         return fresh ? { ...prev, due_balance: (fresh as any).due_balance } : prev;
       });
+      await loadHistory([], []);
       showAppToast('সফলভাবে সম্পন্ন হয়েছে (ডেমো)!', 'success');
       return;
     }
@@ -421,6 +453,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
           throw stepErr;
         }
       }
+      await fetchData(true);
       if (itemsWarning) {
         showAppToast('ট্রান্সফার সেভ হয়েছে ও স্টক কমেছে, কিন্তু আইটেমের তালিকা সেভ হয়নি — depot_transfer_items টেবিল এখনো তৈরি হয়নি।', 'error');
       } else {
@@ -430,6 +463,43 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
       // ধাপ ৫: এরর বার্তা একবারই — TransactionEngine-এর catch দেখাবে;
       // এখানেও toast দিলে এরর+এরর দুই বার্তা একসাথে আসত।
       throw error;
+    }
+  };
+
+
+  // ইতিহাস এন্ট্রি safe delete: স্টক/ডিলার বাকি/ক্যাশ উল্টে
+  // রিসাইকেল বিনে যায়; হিসাব অনিশ্চিত হলে বাংলা কারণে বন্ধ।
+  const handleDeleteHistory = async () => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      if (isDemoMode) {
+        if (deleteTarget.kind === 'depot_out') demoDeleteDepotTransfer(deleteTarget.id);
+        else demoDeleteDealerTransferLine(deleteTarget.id);
+        setProducts(demoProducts.map(p2 => ({
+          id: p2.id, name: p2.name, category: p2.category, company: p2.company,
+          stockQty: p2.stock, rate: p2.salePrice, unit: 'পিস',
+        })));
+        setDealerCards(demoDepotDealers.map((d: any) => ({
+          id: String(d.id), name: d.name, phone: d.phone, area: d.area,
+          dealer_code: d.dealer_code, shop_name: d.shop_name, image_url: d.image_url,
+          due_balance: d.due_balance,
+        })));
+        await loadHistory([], []);
+      } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা নির্বাচিত হয়নি');
+        if (deleteTarget.kind === 'depot_out') await deleteDepotTransfer(deleteTarget.id, activeBusiness.id);
+        else await deleteDealerTransferLine(deleteTarget.id);
+        // কার্ডের স্টক/বাকি তাজা করতে পুরো পেজের ডাটা আবার আনা হয়
+        // (ইতিহাসসহ — loadHistory fetchData-র ভেতরেই চলে)।
+        await fetchData(true);
+      }
+      showAppToast('এন্ট্রি রিসাইকেল বিনে সরানো হয়েছে — স্টক ও বাকি উল্টে দেওয়া হয়েছে।', 'success');
+      setDeleteTarget(null); setSelectedHistory(null);
+    } catch (err: any) {
+      showAppToast(friendlyErrorMessage(err, 'মোছা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -657,7 +727,86 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
               </div>
             )}
         </section>
+
+        <section>
+          <h2 className="font-black text-gray-800 flex items-center gap-2 mb-2"><Clock size={18} className="text-da-depotBlue" /> ট্রান্সফার ইতিহাস <span className="text-gray-400 text-sm">({toBangla(history.filter(h => matches(h.title, h.subtitle)).length)})</span></h2>
+          {historyError ? sectionErrorBox(historyError)
+            : history.filter(h => matches(h.title, h.subtitle)).length === 0
+              ? emptyBox(q ? 'খোঁজে কোনো ট্রান্সফার মেলেনি' : 'এখনো কোনো ট্রান্সফার হয়নি')
+              : (
+              <div className="flex flex-col gap-2">
+                {history.filter(h => matches(h.title, h.subtitle)).map(h => (
+                  <div key={`${h.kind}-${h.id}`} onClick={() => setSelectedHistory(h)} className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 flex items-start gap-3 cursor-pointer active:scale-[0.99] transition">
+                    <div className="flex-1 min-w-0">
+                      <p className="font-black text-sm text-gray-800 truncate">{h.title}</p>
+                      {h.subtitle && <p className="text-xs text-gray-500 font-bold truncate">{h.subtitle}</p>}
+                      <p className="text-[11px] text-gray-400 font-bold mt-0.5">
+                        {h.date ? toBangla(h.date) : ''} • মোট ৳{formatMoney(h.total)}
+                        {h.paid > 0 ? ` • নগদ ৳${formatMoney(h.paid)}` : ''}
+                      </p>
+                      {h.blockedReason && <p className="text-[11px] text-amber-700 font-bold mt-1">{h.blockedReason}</p>}
+                    </div>
+                    <ChevronRight size={16} className="text-gray-300 shrink-0 mt-0.5" />
+                  </div>
+                ))}
+              </div>
+            )}
+        </section>
       </div>
+
+      {selectedHistory && (
+        <div className="fixed inset-0 bg-black/50 z-[95] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+            <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm">ট্রান্সফারের বিস্তারিত</h2>
+              <button onClick={() => setSelectedHistory(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 flex flex-col gap-1.5">
+              <p className="font-black text-gray-800">{selectedHistory.title}</p>
+              {selectedHistory.subtitle && <p className="text-xs text-gray-500 font-bold">{selectedHistory.subtitle}</p>}
+              <p className="text-xs text-gray-500 font-bold">
+                {selectedHistory.date ? toBangla(selectedHistory.date) : ''} • মোট ৳{formatMoney(selectedHistory.total)}
+                {selectedHistory.paid > 0 ? ` • নগদ ৳${formatMoney(selectedHistory.paid)}` : ''}
+              </p>
+              {selectedHistory.blockedReason && <p className="text-[11px] text-amber-700 font-bold">{selectedHistory.blockedReason}</p>}
+            </div>
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              {!selectedHistory.blockedReason && (
+                <button onClick={() => setDeleteTarget(selectedHistory)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> মুছুন</button>
+              )}
+              <button onClick={() => setSelectedHistory(null)} className="flex-1 bg-da-depotNavy text-white py-2.5 rounded-xl font-bold text-sm">বন্ধ করুন</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+            <div className="bg-red-600 p-3 flex justify-between items-center text-white">
+              <h2 className="font-bold text-sm flex items-center gap-2"><Trash2 size={16} /> ট্রান্সফার এন্ট্রি মুছুন</h2>
+              <button onClick={() => setDeleteTarget(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            </div>
+            <div className="p-4 text-sm text-gray-700 flex flex-col gap-2">
+              <p className="font-black text-gray-800">{deleteTarget.title}</p>
+              {deleteTarget.subtitle && <p className="text-xs text-gray-500 font-bold">{deleteTarget.subtitle}</p>}
+              <p className="text-xs leading-relaxed">
+                {deleteTarget.kind === 'depot_out'
+                  ? 'মুছলে পাঠানো মালের পরিমাণ স্টকে ফেরত যাবে। এন্ট্রিটি রিসাইকেল বিনে থাকবে — সেখান থেকে ফেরালে স্টক আবার কমবে।'
+                  : deleteTarget.kind === 'advance'
+                    ? 'মুছলে এই অগ্রিম জমা বাতিল হবে: ডিলারের বাকি বেড়ে যাবে এবং ক্যাশবক্স থেকে এই নগদ জমা সরে যাবে (টাকা ডিলারকে ফেরত দেওয়া হয়েছে ধরে)। এন্ট্রিটি রিসাইকেল বিনে থাকবে।'
+                    : 'মুছলে এই লাইনের মাল স্টকে ফেরত যাবে, ডিলারের বাকি এই লাইনের বাকি অংশ কমে যাবে এবং ক্যাশবক্স থেকে এই লাইনের নগদ জমা সরে যাবে (টাকা ফেরত দেওয়া হয়েছে ধরে)। এন্ট্রিটি রিসাইকেল বিনে থাকবে — সেখান থেকে ফেরালে হিসাব আবার আগের মতো হবে।'}
+              </p>
+              <div className="flex gap-2 mt-2">
+                <button onClick={() => setDeleteTarget(null)} disabled={isDeleting} className="flex-1 bg-white border border-gray-300 text-gray-600 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition disabled:opacity-50">বাতিল</button>
+                <button onClick={handleDeleteHistory} disabled={isDeleting} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-2">
+                  {isDeleting ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />} রিসাইকেল বিনে পাঠান
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

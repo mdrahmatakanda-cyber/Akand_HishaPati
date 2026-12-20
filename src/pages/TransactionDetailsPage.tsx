@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Image as ImageIcon, UserPlus, Printer, Share2, ArrowUpRight, Loader2, Trash2, Edit3, RotateCcw, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, toSignedMoney, clampQty, clampDiscount, paymentMethodLabel, qtyInputError, moneyInputError, localDateStr } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, toSignedMoney, clampQty, clampDiscount, paymentMethodLabel, qtyInputError, moneyInputError, localDateStr, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -148,7 +148,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         if (dbData) {
           const isDepotTx = !!dbData.is_depot;
           const d = new Date(dbData[dateCol] || dbData.created_at);
-          const formattedDate = d.toLocaleString('en-GB', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+          const formattedDate = `${formatDate(d)}, ${toBangla(d.getHours() % 12 || 12)}:${toBangla(String(d.getMinutes()).padStart(2, '0'))} ${d.getHours() < 12 ? 'পূর্বাহ্ণ' : 'অপরাহ্ণ'}`;
           const totalAmt = Number(dbData.total_amount ?? dbData.grand_total ?? 0);
           const paidAmt = Number(dbData.paid_amount ?? totalAmt);
           const dueAmt = Number(dbData.due_amount ?? Math.max(0, totalAmt - paidAmt));
@@ -647,7 +647,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
-      <PageHeader title={type === 'purchase' ? 'ক্রয়ের বিবরণ' : 'বিক্রির বিবরণ'} onBack={onBack} right={<button onClick={() => setShowDeleteModal(true)} className="p-1.5 bg-red-500/80 hover:bg-red-600 rounded-lg transition text-white flex items-center gap-1 text-xs font-bold px-2.5"><Trash2 size={15} /> ডিলিট</button>} />
+      <PageHeader title={type === 'purchase' ? 'ক্রয়ের বিবরণ' : 'বিক্রির বিবরণ'} onBack={onBack} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-6">
         {actionMsg && (
@@ -821,6 +821,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
               </div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2 shrink-0">
+              <button onClick={() => setShowDeleteModal(true)} disabled={isProcessing} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
               <button onClick={() => setShowEditModal(false)} className="flex-1 bg-white border py-2.5 rounded-xl font-bold text-sm">বাতিল</button>
               <button onClick={handleSaveEdit} disabled={isProcessing} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold text-sm flex justify-center items-center">{isProcessing ? <Loader2 size={16} className="animate-spin"/> : 'আপডেট সেভ করুন'}</button>
             </div>

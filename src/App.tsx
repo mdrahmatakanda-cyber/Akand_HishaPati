@@ -256,9 +256,20 @@ function AppContent() {
           if (roleName && roleName !== 'OWNER') {
             // নেট ঝুলে থাকলে স্টাফ অনির্দিষ্টকাল লোডিংয়ে আটকাবে না —
             // ৮ সেকেন্ডে উত্তর না এলে সীমিত অবস্থা (আবার ঢুকলে যাচাই হবে)।
-            const roleQuery = supabase
-              .from('custom_roles').select('permissions, settings')
-              .eq('business_id', activeBusiness.id).eq('name', roleName).maybeSingle();
+            // মোছা পদবীর অনুমতি চলবে না — deleted_atসহ পড়ে যাচাই
+            // (কলাম না থাকলে পুরনো select-এ fallback)।
+            const roleQuery = (async () => {
+              let res: any = await supabase
+                .from('custom_roles').select('permissions, settings, deleted_at')
+                .eq('business_id', activeBusiness.id).eq('name', roleName).maybeSingle();
+              if (res.error && /deleted_at/.test(String(res.error.message || ''))) {
+                res = await supabase
+                  .from('custom_roles').select('permissions, settings')
+                  .eq('business_id', activeBusiness.id).eq('name', roleName).maybeSingle();
+              }
+              if (res.data?.deleted_at) return { ...res, data: null };
+              return res;
+            })();
             const timeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 8000));
             const result: any = await Promise.race([roleQuery, timeout]);
             if (result && !result.error && result.data) {

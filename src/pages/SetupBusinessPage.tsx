@@ -58,7 +58,6 @@ export default function SetupBusinessPage() {
         
         <div className="text-center mb-6">
           <h1 className="text-xl font-black text-da-textDark">আপনার ব্যবসা সেটআপ করুন</h1>
-          <p className="text-sm text-gray-500 mt-1 font-medium">শুরু করতে আপনার দোকান বা ডিপোর তথ্য দিন</p>
         </div>
 
         <form onSubmit={handleCreateBusiness} className="flex flex-col gap-4">

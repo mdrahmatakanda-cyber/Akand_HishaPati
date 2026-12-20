@@ -7,6 +7,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { fetchContactsByKind } from '../lib/db';
+import { friendlyErrorMessage } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { PageHeader, ConfirmDialog, ModeBadge, storedAppMode } from '../components/ui';
@@ -29,6 +30,7 @@ export default function ContactsPage({ onBack }: Props) {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [confirmDlg, setConfirmDlg] = useState<{ message: string; action: () => void } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   
   // ফর্ম স্টেট
   const [formData, setFormData] = useState({ name: '', address: '', mobile: '' });
@@ -115,18 +117,30 @@ export default function ContactsPage({ onBack }: Props) {
   };
 
   const doDelete = async (id: string) => {
-
+    if (deletingId) return; // দ্বিগুণ ক্লিকে দ্বিতীয়বার নয়
+    setDeletingId(id);
     try {
       if (isDemoMode) {
+        if (!contacts.some(c => String(c.id) === String(id))) throw new Error('তথ্যটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
         setContacts(contacts.filter(c => c.id !== id));
       } else {
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ডিলিট করা যাবে না।');
         let tableName = activeTab === 'customer' ? 'customers' : activeTab === 'supplier' ? 'suppliers' : 'employees';
-        const { error } = await supabase.from(tableName).delete().eq('id', id);
+        // স্থায়ী মুছা নয় — soft-delete, যাতে বাকি/ইতিহাস না হারায়
+        // আর রিসাইকেল বিন থেকে ফেরানো যায়। affected row যাচাইসহ।
+        const { data: delRows, error } = await supabase.from(tableName)
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', id).eq('business_id', activeBusiness.id).is('deleted_at', null)
+          .select('id');
         if (error) throw error;
+        if (!delRows || delRows.length === 0) throw new Error('তথ্যটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
         fetchContacts();
       }
+      showAppToast('ডিলিট হয়েছে — রিসাইকেল বিন থেকে ফেরানো যাবে।', 'success');
     } catch (error: any) {
-      showAppToast('ডিলিট করতে সমস্যা: ' + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -175,7 +189,7 @@ export default function ContactsPage({ onBack }: Props) {
                     </p>
                   </div>
                 </div>
-                <button onClick={() => handleDelete(contact.id)} className="text-red-400 hover:text-red-600 p-2 shrink-0 active:scale-90 transition">
+                <button onClick={() => handleDelete(contact.id)} disabled={deletingId !== null} className="text-red-400 hover:text-red-600 p-2 shrink-0 active:scale-90 transition disabled:opacity-40">
                   <Trash2 size={18} />
                 </button>
               </div>

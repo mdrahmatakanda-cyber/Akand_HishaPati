@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { ModeBadge } from '../../components/ui';
+import { ModeBadge, InfoTip } from '../../components/ui';
 import { 
   ArrowLeft, Search, Plus, X, Loader2, 
   User, Phone, MapPin, Wallet, 
@@ -12,7 +12,11 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { fetchDealers, fetchProducts, DEALERS_CACHE_NAME, isServingStaleCache } from '../../lib/db';
-import { demoDepotDealers } from '../../lib/demoData';
+import {
+  demoDepotDealers, demoDepots, demoTransfers, demoDepotProductRows,
+  demoDealerLedgerRows, demoRecordDealerLedgerAction, demoCollectOrPayDue,
+  demoUpsertDealer, demoDeleteDealer, demoUpsertDepot, demoDeleteDepot,
+} from '../../lib/demoData';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
@@ -39,6 +43,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   const [loadError, setLoadError] = useState(false);
   // ক্যাশ থেকে পুরনো তথ্য দেখানো হচ্ছে কি না (db.ts, TTL ৭ দিন)।
   const [isStaleData, setIsStaleData] = useState(false);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
   const [loadingDocKey, setLoadingDocKey] = useState<string | null>(null);
   
   const [selectedDealer, setSelectedDealer] = useState<any>(null);
@@ -126,11 +131,10 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     setIsStaleData(false);
     try {
       if (isDemoMode) {
-        setDealers(demoDepotDealers);
-        setDepots([
-          { id: 'dp1', name: "সেন্ট্রাল ডিপো", depot_code: "DP-001", owner_name: "আব্দুর রহিম", owner_phone: "01711111111", owner_phone_2: "01811111111", address: "ঢাকা", image_url: '', documents: [] },
-          { id: 'dp2', name: "গাজীপুর ডিপো", depot_code: "DP-002", owner_name: "করিম মিয়া", owner_phone: "01822222222", owner_phone_2: "", address: "গাজীপুর", image_url: '', documents: [] }
-        ]);
+        // ডেমো store-এর তালিকাই — যোগ/এডিট/মুছা store-এ লেখা হয়।
+        setLoadWarning(null);
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setDepots(demoDepots.map((d: any) => ({ ...d, documents: d.documents || [] })));
       } else {
         if (!activeBusiness?.id) return;
 
@@ -178,7 +182,8 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   const fetchDealerDetailsData = async (dealerId: string) => {
     try {
       if (isDemoMode) {
-        setDepotProducts([{ id: 'p1', name: 'ডেমো ফিড (৫০ কেজি)', depot_stock_quantity: 100, sale_price: 2200, purchase_price: 2000 }]);
+        setDepotProducts(demoDepotProductRows());
+        setDealerLedger(demoDealerLedgerRows(dealerId));
         return;
       }
       if (!activeBusiness?.id) return;
@@ -189,10 +194,12 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         fetchProducts(allBizIds, false, activeBusiness.id)
       ]);
 
-      if (!ledgerRes.error) setDealerLedger(ledgerRes.data || []);
+      if (ledgerRes.error) {
+        setLoadWarning(`সতর্কতা: ডিলারের লেজার লোড হয়নি (${ledgerRes.error.message}) — মোট হিসাব ভুল দেখাতে পারে। পেজ আবার খুলে দেখুন।`);
+      } else setDealerLedger(ledgerRes.data || []);
       setDepotProducts((prodList as any[]) || []);
-    } catch (err) {
-      console.error('Dealer details fetch error:', err);
+    } catch (err: any) {
+      setLoadWarning('সতর্কতা: ডিলারের বিস্তারিত লোড হয়নি (' + (err?.message || err) + ')। পেজ আবার খুলে দেখুন।');
     }
   };
 
@@ -210,7 +217,14 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   // পণ্যের স্টক ডিপোভিত্তিক আলাদা করে রাখা হয় না (products-এ একটাই
   // depot_stock_quantity), তাই ডিপোভিত্তিক স্টক দেখানো যায় না।
   const fetchDepotSummary = async (depotId: string) => {
-    if (isDemoMode) { setDepotTransfers([]); return; }
+    if (isDemoMode) {
+      setDepotTransfers(demoTransfers
+        .filter((t: any) => t.kind === 'depot_transfer'
+          && (String(t.from_depot_id || 'dep1') === String(depotId) || String(t.to_depot_id) === String(depotId)))
+        .slice(0, 10)
+        .map((t: any) => ({ ...t, from_depot_id: t.from_depot_id || 'dep1', created_at: new Date(t.rawDate).toISOString() })));
+      return;
+    }
     if (!activeBusiness?.id) return;
     setDepotSummaryLoading(true);
     try {
@@ -225,13 +239,18 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         () => supabase.from('depot_transfers').select('*')
           .eq('from_depot_id', depotId).limit(10),
       ];
+      let lastError: any = null;
       for (const attempt of attempts) {
         const { data, error } = await attempt();
-        if (!error) { setDepotTransfers(data || []); break; }
+        if (!error) { setDepotTransfers(data || []); lastError = null; break; }
+        lastError = error;
         if (!/does not exist|schema cache/i.test(String(error.message || ''))) break;
       }
-    } catch (err) {
-      console.error('Depot summary fetch error:', err);
+      if (lastError) {
+        setLoadWarning(`সতর্কতা: ডিপোর ট্রান্সফার সারাংশ লোড হয়নি (${lastError.message})। পেজ আবার খুলে দেখুন।`);
+      }
+    } catch (err: any) {
+      setLoadWarning('সতর্কতা: ডিপোর ট্রান্সফার সারাংশ লোড হয়নি (' + (err?.message || err) + ')।');
     } finally {
       setDepotSummaryLoading(false);
     }
@@ -388,17 +407,21 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         await fetchDealerDetailsData(selectedDealer.id);
         fetchData();
       } else {
-        setDealerLedger(prev => [{
-          id: Date.now().toString(),
-          entry_type: dealerActionModal,
-          is_damaged: dealerActionModal === 'return' ? dealerActionForm.isDamaged : false,
+        // ডেমো store-এ লেখা: স্টক, ডিলার বাকি, লেজার (product_idসহ)।
+        const result = demoRecordDealerLedgerAction({
+          dealerId: String(selectedDealer.id),
+          entryType: dealerActionModal,
+          productId: dealerActionForm.productId || undefined,
           quantity: qty,
-          total_amount: total,
-          paid_amount: dealerActionModal === 'transfer' ? paid : 0,
+          totalAmount: total,
+          paidAmount: paid,
+          isDamaged: dealerActionForm.isDamaged,
           notes: autoNote,
-          entry_date: new Date().toISOString().split('T')[0],
-        }, ...prev]);
-        setDealers(prev => prev.map(d => d.id === selectedDealer.id ? { ...d, due_balance: newDue } : d));
+        });
+        setDealerLedger(demoDealerLedgerRows(selectedDealer.id));
+        setDepotProducts(demoDepotProductRows());
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setSelectedDealer({ ...selectedDealer, due_balance: result.newDue });
       }
 
       setSelectedDealer({ ...selectedDealer, due_balance: newDue });
@@ -526,7 +549,8 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           image_url: dealerImage ? URL.createObjectURL(dealerImage) : '',
           documents: dealerDoc ? [dealerDoc.name] : []
         };
-        setDealers([newD, ...dealers]);
+        demoUpsertDealer(newD);
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
       }
       
       setIsAddDealerModalOpen(false);
@@ -612,25 +636,28 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           return;
         }
       } else {
-        const updated = dealers.map(d => d.id === selectedDealer.id ? {
-          ...d, name: editDealerData.name, phone: editDealerData.phone, phone_2: editDealerData.phone_2, area: editDealerData.area,
-          shop_name: editDealerData.shop_name.trim(), trade_license: editDealerData.trade_license.trim(),
-          dealer_code: editDealerData.dealer_code, due_balance: toSignedMoney(editDealerData.previous_due),
-          image_url: editDealerImage ? URL.createObjectURL(editDealerImage) : d.image_url,
-          documents: editDealerDoc ? [editDealerDoc.name] : d.documents
-        } : d);
-        setDealers(updated);
-        setSelectedDealer(updated.find(d => d.id === selectedDealer.id));
-        // Wave 2 (5d) ডেমো: বাকি বদলে থাকলে লেজারেও সমন্বয় এন্ট্রি দেখানো হয়।
+        // ডেমো store-এ এডিট; বাকি বদলে থাকলে সমন্বয় লেজারও store-এ।
         const demoDiff = toSignedMoney(editDealerData.previous_due) - Math.round(Number(selectedDealer.due_balance || 0));
         if (demoDiff !== 0) {
-          setDealerLedger(prev => [{
-            id: Date.now().toString(), entry_type: 'adjustment', quantity: 0,
-            total_amount: demoDiff, paid_amount: 0,
+          demoRecordDealerLedgerAction({
+            dealerId: String(selectedDealer.id), entryType: 'adjustment',
+            totalAmount: demoDiff,
             notes: `পূর্বের বাকি সমন্বয়: ৳${toBangla(selectedDealer.due_balance || 0)} → ৳${toBangla(editDealerData.previous_due || 0)}`,
-            entry_date: new Date().toISOString().split('T')[0],
-          }, ...prev]);
+          });
         }
+        const updatedRow = demoUpsertDealer({
+          ...selectedDealer,
+          name: editDealerData.name, phone: editDealerData.phone, phone_2: editDealerData.phone_2,
+          area: editDealerData.area, shop_name: editDealerData.shop_name.trim(),
+          trade_license: editDealerData.trade_license.trim(),
+          dealer_code: editDealerData.dealer_code,
+          due_balance: toSignedMoney(editDealerData.previous_due),
+          image_url: editDealerImage ? URL.createObjectURL(editDealerImage) : selectedDealer.image_url,
+          documents: editDealerDoc ? [editDealerDoc.name] : selectedDealer.documents,
+        });
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setSelectedDealer({ ...updatedRow });
+        setDealerLedger(demoDealerLedgerRows(selectedDealer.id));
       }
       setIsEditingProfile(false);
       showToast('ডিলারের তথ্য আপডেট হয়েছে!');
@@ -657,9 +684,17 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       const newDue = prevDue - amount;
 
       if (isDemoMode) {
-        setDealers(dealers.map(d => d.id === selectedDealer.id ? { ...d, due_balance: newDue } : d));
-        setDealerLedger(prev => [{ id: Date.now().toString(), entry_type: 'payment', total_amount: amount, notes: 'ডিলার পেমেন্ট জমা', entry_date: new Date().toISOString().split('T')[0] }, ...prev]);
-        setSelectedDealer({ ...selectedDealer, due_balance: newDue });
+        if (!demoDepotDealers.some((d: any) => String(d.id) === String(selectedDealer.id))) {
+          demoUpsertDealer({ ...selectedDealer });
+        }
+        demoCollectOrPayDue({
+          kind: 'dealer', partyId: String(selectedDealer.id), amount, isDepot: true,
+          note: 'ডিলার পেমেন্ট জমা',
+        });
+        const fresh = demoDepotDealers.find((d: any) => String(d.id) === String(selectedDealer.id));
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setDealerLedger(demoDealerLedgerRows(selectedDealer.id));
+        setSelectedDealer({ ...selectedDealer, due_balance: fresh ? Math.round(Number(fresh.due_balance || 0)) : newDue });
       } else {
         // Step 2 item 4: লেজার insert -> বাকি update। বাকি আপডেট ফেল করলে
         // এইমাত্র ঢোকানো লেজার রোটি মুছে ফেলা হয় (ক্ষতিপূরণমূলক রোলব্যাক)।
@@ -701,7 +736,10 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     if (!selectedDealer) return;
     setIsDeleting(true);
     try {
-      if (isDemoMode) setDealers(prev => prev.filter(d => d.id !== selectedDealer.id));
+      if (isDemoMode) {
+        demoDeleteDealer(selectedDealer.id);
+        setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+      }
       else if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       else {
         const { error } = await supabase.from('dealers').update({ deleted_at: new Date().toISOString() }).eq('id', selectedDealer.id);
@@ -716,7 +754,10 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     if (!selectedDepot) return;
     setIsDeleting(true);
     try {
-      if (isDemoMode) setDepots(prev => prev.filter(d => d.id !== selectedDepot.id));
+      if (isDemoMode) {
+        demoDeleteDepot(selectedDepot.id);
+        setDepots(demoDepots.map((d: any) => ({ ...d, documents: d.documents || [] })));
+      }
       else if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       else {
         const { error } = await supabase.from('depots').update({ deleted_at: new Date().toISOString() }).eq('id', selectedDepot.id);
@@ -760,13 +801,15 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         if (error) throw error;
         fetchData();
       } else {
-        const newD = { 
-          id: Date.now().toString(), 
+        const newD = {
+          id: Date.now().toString(),
           ...newDepotForm,
+          phone: newDepotForm.owner_phone,
           image_url: depotImage ? URL.createObjectURL(depotImage) : '',
           documents: depotDoc ? [depotDoc.name] : []
         };
-        setDepots([newD, ...depots]);
+        demoUpsertDepot(newD);
+        setDepots(demoDepots.map((d: any) => ({ ...d, documents: d.documents || [] })));
       }
       
       setIsAddDepotModalOpen(false);
@@ -812,6 +855,13 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       </header>
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
+        {loadWarning && (
+          <div className="bg-red-50 border border-red-300 rounded-xl px-3 py-2 flex items-start gap-2 shrink-0">
+            <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5"/>
+            <p className="flex-1 text-[11px] font-bold text-red-900 leading-relaxed">{loadWarning}</p>
+            <button onClick={() => setLoadWarning(null)} className="p-0.5 text-red-700 shrink-0" aria-label="বন্ধ করুন"><X size={14}/></button>
+          </div>
+        )}
         
         {/* ==================== ডিলার ভিউ ==================== */}
         {!selectedDealer && !selectedDepot && activeTab === 'dealer' && (
@@ -1140,15 +1190,15 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               </h3>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
-                  <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">এই ডিপো থেকে পাঠানো</span>
+                  <span className="text-[11px] font-bold text-da-depotNavy mb-0.5">এই ডিপো থেকে পাঠানো (শেষ ১০টি ট্রান্সফারের মধ্যে)</span>
                   <span className="font-black text-sm text-da-depotNavy">{toBangla(depotOutTransfers.length)} বার • ৳{formatMoney(depotOutTotal)}</span>
                 </div>
                 <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex flex-col items-center text-center">
-                  <span className="text-[11px] font-bold text-emerald-700 mb-0.5">এই ডিপোতে পাওয়া</span>
+                  <span className="text-[11px] font-bold text-emerald-700 mb-0.5">এই ডিপোতে পাওয়া (শেষ ১০টি ট্রান্সফারের মধ্যে)</span>
                   <span className="font-black text-sm text-emerald-700">{toBangla(depotInTransfers.length)} বার • ৳{formatMoney(depotInTotal)}</span>
                 </div>
               </div>
-              <p className="text-[11px] text-da-textMuted mt-2">পণ্যের স্টক ডিপোভিত্তিক আলাদা করে রাখা হয় না — স্টক কেন্দ্রীয় ডিপোর হিসাবে থাকে।</p>
+              <InfoTip text="উপরের পাঠানো/পাওয়া মোট শেষ ১০টি ট্রান্সফারের হিসাব — সর্বমোট নয়। পণ্যের স্টক ডিপোভিত্তিক আলাদা করে রাখা হয় না — স্টক কেন্দ্রীয় ডিপোর হিসাবে থাকে।" />
               {depotSummaryLoading ? (
                 <div className="flex justify-center py-4"><Loader2 className="animate-spin text-da-depotBlue" size={20}/></div>
               ) : depotTransfers.length === 0 ? (

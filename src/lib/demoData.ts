@@ -1,5 +1,6 @@
 // src/lib/demoData.ts
 import { useSyncExternalStore } from 'react';
+import { salesMarginOf, dealerLedgerMarginOf, dealerDispatchValueOf, profitOf } from './utils';
 
 export const demoProducts = [
   { id: 1, name: 'গ্রোয়ার ফিড', category: 'মাছের খাদ্য', company: 'নিউজা', stock: 50, purchasePrice: 1900, salePrice: 2050, image_url: '' },
@@ -208,7 +209,7 @@ export const demoDepotReportData = {
   totalExpenses: 15000,
   transportSurplus: 5000, // (-) হলে ঘাটতি, (+) হলে উদ্বৃত্ত
   totalProfit: 30000,
-  partnerProfit: 15000, // উদাহরণস্বরূপ ৫০% শেয়ার
+  partnerProfit: 30000, // পার্টনারদের মোট শেয়ার (৬০%+৪০%=১০০%) অনুযায়ী — sync-এ হিসাব হয়
 };
 
 export const demoDepotReportDetails = {
@@ -303,8 +304,8 @@ export const demoCustomersDetailed = [
 
 // ডিপো ট্রান্সফারের জন্য ডেমু ডাটা
 export const demoDepots = [
-  { id: 'dep1', name: 'কেন্দ্রীয় গুদাম', phone: '01700000000', address: 'হেড অফিস' },
-  { id: 'dep2', name: 'গাজীপুর ডিপো', phone: '01700000001', address: 'গাজীপুর' }
+  { id: 'dep1', name: 'সেন্ট্রাল ডিপো', depot_code: 'DP-001', owner_name: 'আব্দুর রহিম', owner_phone: '01711111111', owner_phone_2: '01811111111', phone: '01711111111', address: 'ঢাকা', image_url: '', documents: [] as string[] },
+  { id: 'dep2', name: 'গাজীপুর ডিপো', depot_code: 'DP-002', owner_name: 'করিম মিয়া', owner_phone: '01822222222', owner_phone_2: '', phone: '01822222222', address: 'গাজীপুর', image_url: '', documents: [] as string[] }
 ];
 
 export const demoDepotStockHistory = [
@@ -619,8 +620,16 @@ function cartItems(cart: AnyRow[]): AnyRow[] {
 }
 const itemsForReport = (items: AnyRow[]): AnyRow[] => items.map((i) => ({
   quantity: i.quantity, rate: i.rate, total: i.total, product_id: i.product_id,
-  products: { name: i.name, categories: { name: i.category || 'অন্যান্য' }, companies: { name: i.company || 'অন্যান্য' } },
+  products: {
+    name: i.name,
+    // লাভের হিসাবের জন্য বর্তমান কেনা দাম (রিয়েলের products.purchase_price-এর মতো)।
+    purchase_price: demoProductById(i.product_id) ? money(demoProductById(i.product_id)!.purchasePrice) : null,
+    categories: { name: i.category || 'অন্যান্য' }, companies: { name: i.company || 'অন্যান্য' },
+  },
 }));
+/** ডেমো পণ্যের কেনা দামের ম্যাপ — লাভের একটাই সূত্র (utils) ডেমোতেও চলে। */
+const demoPriceMap = (): Map<string, number | null> =>
+  new Map(products.map((p) => [String(p.id), money(p.purchasePrice)]));
 function makeSaleRow(input: AnyRow): AnyRow {
   const t = input.rawDate || Date.now();
   const total = money(input.total_amount);
@@ -701,8 +710,8 @@ export const demoPurchases: AnyRow[] = [
 ];
 export const demoTransfers: AnyRow[] = [];
 export const demoDealerLedger: AnyRow[] = [
-  { id: 'demo-dl-1', dealer_id: 'd1', entry_type: 'transfer', quantity: 25, total_amount: 50000, paid_amount: 35000, notes: 'বিক্রি (DA-1001) — গ্রোয়ার ফিড', entry_date: dayStrOf(atDaysAgo(0)), rawDate: atDaysAgo(0, 10) },
-  { id: 'demo-dl-2', dealer_id: 'd2', entry_type: 'transfer', quantity: 28, total_amount: 28000, paid_amount: 20000, notes: 'বিক্রি (DA-0995) — রুই পোনা খাদ্য', entry_date: dayStrOf(atDaysAgo(3)), rawDate: atDaysAgo(3) },
+  { id: 'demo-dl-1', dealer_id: 'd1', product_id: '1', is_damaged: false, entry_type: 'transfer', quantity: 25, total_amount: 50000, paid_amount: 35000, notes: 'বিক্রি (DA-1001) — গ্রোয়ার ফিড', entry_date: dayStrOf(atDaysAgo(0)), rawDate: atDaysAgo(0, 10) },
+  { id: 'demo-dl-2', dealer_id: 'd2', product_id: '4', is_damaged: false, entry_type: 'transfer', quantity: 28, total_amount: 28000, paid_amount: 20000, notes: 'বিক্রি (DA-0995) — রুই পোনা খাদ্য', entry_date: dayStrOf(atDaysAgo(3)), rawDate: atDaysAgo(3) },
 ];
 // কোম্পানি পাওনা খাত (DepotCompanyPage/DepotStockInPage-এর একই মডেল)।
 export const demoCompanyLedger: AnyRow[] = [
@@ -918,13 +927,33 @@ export function demoRecordDealerTransfer(input: {
   adjustDealerDue(String(dealer.id), total - paid);
   const s = shopDealers.find((x) => x.name === dealer.name);
   if (s && paid > 0) s.total_paid = money(s.total_paid) + paid;
-  demoDealerLedger.unshift({
-    id: nextId('dl'), dealer_id: String(dealer.id), entry_type: 'transfer',
-    quantity: items.reduce((a, i) => a + i.quantity, 0),
-    total_amount: total, paid_amount: Math.min(paid, total),
-    notes: `ট্রান্সফার — ${items.map((i) => `${i.name} × ${i.quantity}`).join(', ')}${input.remarks ? ` | ${input.remarks}` : ''}`,
-    entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
+  // রিয়েল ট্রান্সফার পেজের মতোই প্রতি আইটেমে আলাদা ledger row
+  // (product_idসহ, ছাড় লাইন ধরে বণ্টন) — নইলে লাভের হিসাবে কোন
+  // পণ্যের কেনা দাম বাদ যাবে তা জানা যেত না।
+  const grossTotal = items.reduce((a, i) => a + i.total, 0);
+  const discountTotal = Math.max(0, grossTotal - total);
+  let discountLeft = discountTotal;
+  let paidLeft = Math.min(paid, total);
+  const ledgerRows = items.map((item, idx) => {
+    const share = idx === items.length - 1
+      ? discountLeft
+      : Math.min(discountLeft, grossTotal > 0 ? Math.round(discountTotal * item.total / grossTotal) : 0);
+    discountLeft -= share;
+    const lineTotal = Math.max(0, item.total - share);
+    const linePaid = Math.min(paidLeft, lineTotal);
+    paidLeft -= linePaid;
+    return {
+      id: nextId('dl'), dealer_id: String(dealer.id), product_id: item.product_id,
+      entry_type: 'transfer', is_damaged: false,
+      quantity: item.quantity,
+      total_amount: lineTotal, paid_amount: linePaid,
+      notes: [`পণ্য: ${item.name}`, `পরিমাণ: ${item.quantity}`,
+        discountTotal > 0 ? `ছাড়সহ মোট বিল ৳${total}` : '', input.remarks || '']
+        .filter(Boolean).join(' | '),
+      entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
+    };
   });
+  [...ledgerRows].reverse().forEach((r) => demoDealerLedger.unshift(r));
   if (paid > total) {
     demoDealerLedger.unshift({
       id: nextId('dl'), dealer_id: String(dealer.id), entry_type: 'payment', quantity: 0,
@@ -968,7 +997,7 @@ export function demoRecordDepotTransfer(input: {
     || 'অন্য ডিপো';
   items.forEach((i) => adjustStock(i.product_id, -i.quantity));
   const row: AnyRow = {
-    id: nextId('TR'), kind: 'depot_transfer', to_depot_id: input.depotId, party_name: destName,
+    id: nextId('TR'), kind: 'depot_transfer', from_depot_id: 'dep1', to_depot_id: input.depotId, party_name: destName,
     total_amount: total, paid_amount: 0, due_amount: 0,
     receipt_no: input.receiptNo || '', rawDate: Date.now(), date: fmtDay(Date.now()),
     items, itemNames: items.map((i) => i.name).join(', '), note: input.remarks || '',
@@ -993,8 +1022,12 @@ export function demoRecordBonus(input: {
   items: { productId: string | number; quantity: number }[];
   note?: string; date?: string;
 }): AnyRow {
-  const lines = (input.items || []).filter((l) => l.productId && Number(l.quantity) > 0)
-    .map((l) => ({ productId: String(l.productId), quantity: Math.round(Number(l.quantity)) }));
+  // একই পণ্য একাধিক লাইনে এলে এক লাইনে যোগ হয় — ডিলিটে স্টক ফেরতের
+  // হিসাব তখন লাইন ধরে নয়, মোট পরিমাণ ধরে মেলে।
+  const lineMap = new Map<string, number>();
+  (input.items || []).filter((l) => l.productId && Number(l.quantity) > 0)
+    .forEach((l) => lineMap.set(String(l.productId), (lineMap.get(String(l.productId)) || 0) + Math.round(Number(l.quantity))));
+  const lines = [...lineMap.entries()].map(([productId, quantity]) => ({ productId, quantity }));
   if (lines.length === 0) throw new Error('অন্তত একটি বোনাস পণ্য যোগ করুন।');
   const partyName = input.entryType === 'inward'
     ? (input.companyName || companiesList.find((c) => String(c.id) === String(input.companyId))?.name || '')
@@ -1031,13 +1064,21 @@ export function demoDeleteBonus(entryId: string): void {
   if (idx < 0) return;
   const entry = bonusEntries[idx];
   const reverse = entry.entry_type === 'outward' ? 1 : -1;
+  // পুরনো এন্ট্রিতে একই পণ্যের ডুপ্লিকেট লাইন থাকতে পারে — যাচাই ও
+  // স্টক ফেরত দুটোই পণ্যভিত্তিক মোট পরিমাণ ধরে (লাইন ধরে যাচাই করলে
+  // ৬০+৬০ লাইন স্টক ১০০-তেও পাস করে স্টক নীরবে ০-তে আটকে যেত)।
+  const qtyByProduct = new Map<string, number>();
   (entry.items || []).forEach((i: AnyRow) => {
-    const p = demoProductById(i.product_id ?? i.id);
-    if (p && reverse < 0 && (Number(p.stock) || 0) < Number(i.quantity)) {
+    const pid = String(i.product_id ?? i.id ?? '');
+    if (pid) qtyByProduct.set(pid, (qtyByProduct.get(pid) || 0) + Number(i.quantity || 0));
+  });
+  for (const [pid, qty] of qtyByProduct) {
+    const p = demoProductById(pid);
+    if (p && reverse < 0 && (Number(p.stock) || 0) < qty) {
       throw new Error('এই বোনাসের মালের অংশ বিক্রি/ব্যবহার হয়ে গেছে — স্টক ঋণাত্মক হবে বলে ডিলিট করা যাবে না।');
     }
-  });
-  (entry.items || []).forEach((i: AnyRow) => adjustStock(i.product_id ?? i.id, reverse * Number(i.quantity || 0)));
+  }
+  for (const [pid, qty] of qtyByProduct) adjustStock(pid, reverse * qty);
   bonusEntries.splice(idx, 1);
   notifyDemoStore();
 }
@@ -1149,7 +1190,7 @@ function partyRow(kind: DemoPartyKind, id: string): AnyRow | undefined {
   if (kind === 'company') return companiesList.find((c) => String(c.id) === String(id));
   return depotDealers.find((d) => String(d.id) === String(id));
 }
-function reduceLedgerDue(rows: AnyRow[], key: string, id: string, amount: number): void {
+function reduceLedgerDue(rows: AnyRow[], key: string, id: string, amount: number): number {
   let left = amount;
   [...rows].reverse().forEach((r) => {
     if (left <= 0 || String(r[key] || '') !== String(id)) return;
@@ -1160,9 +1201,22 @@ function reduceLedgerDue(rows: AnyRow[], key: string, id: string, amount: number
       left -= cut;
     }
   });
+  return amount - left;
+}
+// ম্যানুয়াল বাকি (বাকির খাতা থেকে যোগ করা) — বিক্রি/ক্রয়ের দলিলে নেই
+// বলে ড্যাশবোর্ডের বাকি মোটে আলাদা করে ধরা হয়; আদায়/পরিশোধে দলিলের
+// বাকির পর বাকি অংশ এখান থেকে কমে, যাতে মোট = পার্টির due_balance থাকে।
+export const demoManualDues: AnyRow[] = [];
+function reduceManualDue(kind: DemoPartyKind, partyId: string, amount: number): void {
+  let left = amount;
+  [...demoManualDues].reverse().forEach((r) => {
+    if (left <= 0 || r.kind !== kind || String(r.party_id) !== String(partyId)) return;
+    const cut = Math.min(left, money(r.due_amount));
+    if (cut > 0) { r.due_amount = money(r.due_amount) - cut; left -= cut; }
+  });
 }
 export function demoCollectOrPayDue(input: {
-  kind: DemoPartyKind; partyId: string; amount: number; isDepot?: boolean; note?: string;
+  kind: DemoPartyKind; partyId: string; amount: number; isDepot?: boolean; note?: string; entryDate?: string;
 }): void {
   const party = partyRow(input.kind, input.partyId);
   if (!party) throw new Error('পার্টি পাওয়া যায়নি।');
@@ -1171,15 +1225,17 @@ export function demoCollectOrPayDue(input: {
   const receivable = input.kind === 'customer' || input.kind === 'dealer';
   if (input.kind === 'dealer') adjustDealerDue(input.partyId, -amt);
   else party.due_balance = signedMoney(party.due_balance) - amt;
-  if (input.kind === 'customer') reduceLedgerDue(demoSales, 'customer_id', input.partyId, amt);
-  if (input.kind === 'dealer') reduceLedgerDue(demoSales, 'dealer_id', input.partyId, amt);
-  if (input.kind === 'supplier') reduceLedgerDue(demoPurchases, 'supplier_id', input.partyId, amt);
-  if (input.kind === 'company') reduceLedgerDue(demoPurchases, 'company_id', input.partyId, amt);
+  let appliedToDocs = 0;
+  if (input.kind === 'customer') appliedToDocs = reduceLedgerDue(demoSales, 'customer_id', input.partyId, amt);
+  if (input.kind === 'dealer') appliedToDocs = reduceLedgerDue(demoSales, 'dealer_id', input.partyId, amt);
+  if (input.kind === 'supplier') appliedToDocs = reduceLedgerDue(demoPurchases, 'supplier_id', input.partyId, amt);
+  if (input.kind === 'company') appliedToDocs = reduceLedgerDue(demoPurchases, 'company_id', input.partyId, amt);
+  if (amt > appliedToDocs) reduceManualDue(input.kind, input.partyId, amt - appliedToDocs);
   if (input.kind === 'dealer') {
     demoDealerLedger.unshift({
       id: nextId('dl'), dealer_id: input.partyId, entry_type: 'payment', quantity: 0,
       total_amount: amt, paid_amount: 0, notes: input.note || 'বাকি আদায়',
-      entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
+      entry_date: input.entryDate || dayStrOf(Date.now()), rawDate: Date.now(),
     });
   }
   if (input.kind !== 'company') {
@@ -1189,7 +1245,17 @@ export function demoCollectOrPayDue(input: {
       amount: amt, isIncome: receivable, note: input.note || '',
     });
   } else {
+    // কোম্পানি পেমেন্টের ledger row এখানেই বসে — কোম্পানি প্রোফাইল/
+    // বাকির খাতা যেখান থেকেই পেমেন্ট হোক, পাওনা-নিটের হিসাব এক থাকে।
+    demoCompanyLedger.unshift({
+      id: nextId('cl'), company_id: input.partyId, entry_type: 'payment', category: 'payment',
+      quantity: 0, amount: amt, notes: input.note || 'কোম্পানিকে পেমেন্ট',
+      entry_date: input.entryDate || dayStrOf(Date.now()), rawDate: Date.now(),
+    });
     pushActivity(demoCompanyActivities as AnyRow[], 'লেনদেন', amt, `কোম্পানিকে পেমেন্ট (${party.name})`);
+  }
+  if (input.kind === 'supplier') {
+    pushActivity(demoSupplierActivities as AnyRow[], 'পেমেন্ট', amt, input.note || `সাপ্লায়ার পেমেন্ট (${party.name})`);
   }
   notifyDemoStore();
 }
@@ -1203,10 +1269,250 @@ export function demoAddManualDue(input: {
     else if (input.kind === 'supplier') party = demoFindOrCreateSupplier(input.name, input.phone || '');
   }
   if (!party) throw new Error('পার্টি সিলেক্ট করুন অথবা নাম লিখুন।');
+  if (amt <= 0) throw new Error('সঠিক টাকার পরিমাণ দিন।');
   if (input.kind === 'dealer') adjustDealerDue(String(party.id), amt);
   else party.due_balance = signedMoney(party.due_balance) + amt;
+  demoManualDues.unshift({
+    id: nextId('mdue'), kind: input.kind, party_id: String(party.id),
+    amount: amt, due_amount: amt, note: input.note || 'ম্যানুয়াল বাকি',
+    entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
+  });
   notifyDemoStore();
   return party;
+}
+
+
+// ---- কোম্পানি/সাপ্লায়ার/ডিলার/ডিপো পেজের store লেখা ---------------------
+// DepotCompanyPage/DepotDealerPage ডেমোতে পেজ-লোকাল ledger/তালিকা না
+// রেখে এই function-গুলো দিয়ে store-এ লেখে — পেজ বদলে এলেও হিসাব থাকে,
+// ড্যাশবোর্ড/খাতার সঙ্গে মেলে।
+export function demoDepotProductRows(): AnyRow[] {
+  return products.map((p) => ({
+    id: String(p.id), name: p.name,
+    category_id: '', company_id: String(companiesList.find((c) => c.name === p.company)?.id || ''),
+    categories: { name: p.category || '' }, companies: { name: p.company || '' },
+    stock_quantity: Number(p.stock) || 0, depot_stock_quantity: Number(p.stock) || 0,
+    purchase_price: money(p.purchasePrice), sale_price: money(p.salePrice),
+    image_url: p.image_url || '',
+  }));
+}
+export function demoCompanyStockValue(companyName: string): number {
+  const key = String(companyName || '').trim().toLowerCase();
+  return products.filter((p) => String(p.company || '').trim().toLowerCase() === key)
+    .reduce((a, p) => a + (Number(p.stock) || 0) * money(p.purchasePrice), 0);
+}
+export function demoCompanyLedgerRows(companyId: string): AnyRow[] {
+  // store-এ নতুন এন্ট্রি সামনে বসে (unshift) — সেই ক্রমই নতুন→পুরনো।
+  return demoCompanyLedger.filter((r) => String(r.company_id) === String(companyId));
+}
+export function demoAddCompanyLedgerRows(rows: AnyRow[]): { added: AnyRow[]; skipped: AnyRow[] } {
+  const added: AnyRow[] = [];
+  const skipped: AnyRow[] = [];
+  [...rows].reverse().forEach((row) => {
+    // মাসিক ফি: একই কোম্পানি+খাত+মাস দুইবার বসবে না (store-স্তরেই গার্ড)।
+    if (row.period_key && demoCompanyLedger.some((r) =>
+      String(r.company_id) === String(row.company_id)
+      && (r.category || r.entry_type) === (row.category || row.entry_type)
+      && r.period_key === row.period_key)) {
+      skipped.push(row);
+      return;
+    }
+    const entry: AnyRow = {
+      id: row.id || nextId('cl'), rawDate: row.rawDate || Date.now(),
+      entry_date: row.entry_date || dayStrOf(Date.now()), ...row,
+    };
+    demoCompanyLedger.unshift(entry);
+    added.push(entry);
+  });
+  if (added.length > 0) notifyDemoStore();
+  return { added, skipped };
+}
+export function demoRecordCompanyAction(input: {
+  companyId: string;
+  type: 'direct_delivery' | 'damage_return' | 'payment' | 'commission';
+  lines?: { productId: string; name: string; quantity: number; rate: number; total: number }[];
+  dealerId?: string; destinationLabel?: string;
+  amount?: number; quantity?: number; rate?: number;
+  notes?: string; paymentMethod?: string; entryDate?: string;
+}): { newDue: number } {
+  const company = companiesList.find((c) => String(c.id) === String(input.companyId));
+  if (!company) throw new Error('কোম্পানি পাওয়া যায়নি।');
+  const today = input.entryDate || dayStrOf(Date.now());
+  if (input.type === 'payment') {
+    // ledger row + বাকি কমা demoCollectOrPayDue-তেই (একটাই পথ)।
+    demoCollectOrPayDue({
+      kind: 'company', partyId: String(company.id), amount: money(input.amount), isDepot: true,
+      note: input.notes || 'কোম্পানিকে পেমেন্ট', entryDate: today,
+    });
+    return { newDue: signedMoney(company.due_balance) };
+  }
+  if (input.type === 'commission') {
+    const qty = Math.round((Number(input.quantity) || 0) * 1000) / 1000;
+    demoAddCompanyLedgerRows([{
+      company_id: String(company.id), dealer_id: null, product_id: null,
+      entry_type: 'commission', category: 'ton_commission',
+      quantity: qty, amount: money(input.amount),
+      notes: input.notes || `টন কমিশন: ${qty} টন × ৳${money(input.rate)}/টন`,
+      entry_date: today,
+    }]);
+    return { newDue: signedMoney(company.due_balance) };
+  }
+  const lines = input.lines || [];
+  if (lines.length === 0) throw new Error('অন্তত একটি পণ্য যোগ করুন।');
+  assertStock(lines.map((l) => ({ id: l.productId, quantity: l.quantity })));
+  const total = lines.reduce((a, l) => a + money(l.total), 0);
+  const dealer = input.type === 'direct_delivery' && input.dealerId
+    ? depotDealers.find((d) => String(d.id) === String(input.dealerId)) : undefined;
+  if (input.type === 'direct_delivery' && input.dealerId && !dealer) {
+    throw new Error('ডিলার পাওয়া যায়নি।');
+  }
+  lines.forEach((l) => adjustStock(l.productId, -l.quantity));
+  demoAddCompanyLedgerRows(lines.map((l) => ({
+    company_id: String(company.id),
+    dealer_id: dealer ? String(dealer.id) : null,
+    product_id: l.productId,
+    entry_type: input.type, category: input.type,
+    return_source: input.type === 'damage_return' ? 'depot' : null,
+    quantity: l.quantity, amount: money(l.total),
+    notes: [input.destinationLabel, `পণ্য: ${l.name}`, `পরিমাণ: ${l.quantity} × ৳${l.rate}`, input.notes]
+      .filter(Boolean).join(' | '),
+    entry_date: today,
+  })));
+  if (dealer) {
+    adjustDealerDue(String(dealer.id), total);
+    lines.forEach((l) => demoDealerLedger.unshift({
+      id: nextId('dl'), dealer_id: String(dealer.id), product_id: l.productId,
+      entry_type: 'transfer', is_damaged: false, quantity: l.quantity,
+      total_amount: money(l.total), paid_amount: 0,
+      notes: `কোম্পানি থেকে সরাসরি ডেলিভারি (${company.name}) | পণ্য: ${l.name} | পরিমাণ: ${l.quantity} × ৳${l.rate}`,
+      entry_date: today, rawDate: Date.now(),
+    }));
+    notifyDemoStore();
+  }
+  return { newDue: signedMoney(company.due_balance) };
+}
+export function demoUpsertCompany(input: AnyRow): AnyRow {
+  const existing = input.id ? companiesList.find((c) => String(c.id) === String(input.id)) : undefined;
+  if (existing) { Object.assign(existing, input, { id: existing.id }); notifyDemoStore(); return existing; }
+  const row: AnyRow = { ...input, id: input.id || nextId('comp') };
+  companiesList.unshift(row);
+  notifyDemoStore();
+  return row;
+}
+export function demoDeleteCompany(companyId: string): void {
+  const idx = companiesList.findIndex((c) => String(c.id) === String(companyId));
+  if (idx >= 0) companiesList.splice(idx, 1);
+  for (let i = demoCompanyLedger.length - 1; i >= 0; i -= 1) {
+    if (String(demoCompanyLedger[i].company_id) === String(companyId)) demoCompanyLedger.splice(i, 1);
+  }
+  notifyDemoStore();
+}
+export function demoUpsertSupplier(input: AnyRow): AnyRow {
+  const existing = input.id ? suppliers.find((x) => String(x.id) === String(input.id)) : undefined;
+  if (existing) { Object.assign(existing, input, { id: existing.id }); notifyDemoStore(); return existing; }
+  const row: AnyRow = { ...input, id: input.id || nextId('sup') };
+  suppliers.unshift(row);
+  notifyDemoStore();
+  return row;
+}
+export function demoDeleteSupplier(supplierId: string): void {
+  const idx = suppliers.findIndex((x) => String(x.id) === String(supplierId));
+  if (idx >= 0) suppliers.splice(idx, 1);
+  notifyDemoStore();
+}
+export function demoSupplierPurchases(supplierId: string): AnyRow[] {
+  return demoPurchases
+    .filter((p) => String(p.supplier_id || '') === String(supplierId))
+    .sort((a, b) => (a.rawDate || 0) - (b.rawDate || 0));
+}
+export function demoDealerLedgerRows(dealerId: string): AnyRow[] {
+  return demoDealerLedger.filter((r) => String(r.dealer_id) === String(dealerId));
+}
+export function demoRecordDealerLedgerAction(input: {
+  dealerId: string;
+  entryType: 'transfer' | 'return' | 'adjustment';
+  productId?: string; quantity?: number; totalAmount: number; paidAmount?: number;
+  isDamaged?: boolean; notes?: string;
+}): { newDue: number } {
+  const dealer = depotDealers.find((d) => String(d.id) === String(input.dealerId));
+  if (!dealer) throw new Error('ডিলার পাওয়া যায়নি।');
+  const qty = Math.max(0, Math.round(Number(input.quantity) || 0));
+  const total = input.entryType === 'adjustment' ? signedMoney(input.totalAmount) : money(input.totalAmount);
+  const paid = input.entryType === 'transfer' ? money(input.paidAmount) : 0;
+  if (input.entryType === 'transfer') {
+    if (input.productId) {
+      assertStock([{ id: input.productId, quantity: qty }]);
+      adjustStock(input.productId, -qty);
+    }
+    adjustDealerDue(String(dealer.id), total - paid);
+    const shop = shopDealers.find((x) => x.name === dealer.name || String(x.id) === String(dealer.id));
+    if (shop && paid > 0) shop.total_paid = money(shop.total_paid) + paid;
+    if (paid > 0) {
+      pushCash(true, {
+        source: 'dealer', type: 'ডিলার জমা', title: `ডিলার ট্রান্সফার (${dealer.name})`,
+        amount: paid, isIncome: true, note: input.notes || '',
+      });
+    }
+  } else if (input.entryType === 'return') {
+    if (input.productId && qty > 0 && !input.isDamaged) adjustStock(input.productId, qty);
+    adjustDealerDue(String(dealer.id), -total);
+  } else {
+    adjustDealerDue(String(dealer.id), total);
+  }
+  demoDealerLedger.unshift({
+    id: nextId('dl'), dealer_id: String(dealer.id), product_id: input.productId || null,
+    entry_type: input.entryType,
+    is_damaged: input.entryType === 'return' ? Boolean(input.isDamaged) : false,
+    quantity: qty, total_amount: total, paid_amount: paid,
+    notes: input.notes || '', entry_date: dayStrOf(Date.now()), rawDate: Date.now(),
+  });
+  notifyDemoStore();
+  return { newDue: signedMoney(dealer.due_balance) };
+}
+export function demoUpsertDealer(input: AnyRow): AnyRow {
+  const existing = input.id ? depotDealers.find((d) => String(d.id) === String(input.id)) : undefined;
+  if (existing) {
+    const oldName = existing.name;
+    Object.assign(existing, input, { id: existing.id });
+    const shop = shopDealers.find((x) => String(x.id) === String(existing.id) || x.name === oldName);
+    if (shop) Object.assign(shop, {
+      name: existing.name, phone: existing.phone, area: existing.area,
+      due_balance: signedMoney(existing.due_balance),
+    });
+    notifyDemoStore();
+    return existing;
+  }
+  const row: AnyRow = { ...input, id: input.id || nextId('dealer') };
+  depotDealers.unshift(row);
+  shopDealers.unshift({
+    id: row.id, name: row.name, phone: row.phone || '', area: row.area || '',
+    due_balance: signedMoney(row.due_balance), total_paid: 0,
+  });
+  notifyDemoStore();
+  return row;
+}
+export function demoDeleteDealer(dealerId: string): void {
+  const dealer = depotDealers.find((d) => String(d.id) === String(dealerId));
+  const idx = depotDealers.findIndex((d) => String(d.id) === String(dealerId));
+  if (idx >= 0) depotDealers.splice(idx, 1);
+  const sIdx = shopDealers.findIndex((x) => String(x.id) === String(dealerId) || (dealer && x.name === dealer.name));
+  if (sIdx >= 0) shopDealers.splice(sIdx, 1);
+  notifyDemoStore();
+}
+export function demoUpsertDepot(input: AnyRow): AnyRow {
+  const depots = demoDepots as AnyRow[];
+  const existing = input.id ? depots.find((d) => String(d.id) === String(input.id)) : undefined;
+  if (existing) { Object.assign(existing, input, { id: existing.id }); notifyDemoStore(); return existing; }
+  const row: AnyRow = { ...input, id: input.id || nextId('depot') };
+  depots.unshift(row);
+  notifyDemoStore();
+  return row;
+}
+export function demoDeleteDepot(depotId: string): void {
+  const depots = demoDepots as AnyRow[];
+  const idx = depots.findIndex((d) => String(d.id) === String(depotId));
+  if (idx >= 0) depots.splice(idx, 1);
+  notifyDemoStore();
 }
 
 // ---- derived হিসাব (ড্যাশবোর্ড/রিপোর্ট/legacy aggregate) -------------------
@@ -1220,22 +1526,31 @@ export function demoStockValue(): number {
   return products.reduce((a, p) => a + (Number(p.stock) || 0) * money(p.purchasePrice), 0);
 }
 export function demoBusinessProfitNow(): number {
-  // পার্টনার পেজের সংজ্ঞা: দোকান+ডিপো সব বিক্রি − সব ক্রয় − সব খরচ।
-  return sumRows(demoSales, 'total_amount') - sumRows(demoPurchases, 'total_amount')
-    - sumRows(shopExpenses, 'amount') - sumRows(depotExpenses, 'amount');
+  // পার্টনার পেজের সংজ্ঞা — লাভের একটাই সূত্র: Σ(বিক্রিমূল্য − কেনা
+  // দাম) − খরচ। দোকান+ডিপো sales আইটেম + ডিলারে পাঠানো (কোম্পানি
+  // সরাসরি ও ডিপো বিক্রির ledger row বাদে) − রিটার্ন margin − সব খরচ।
+  const priceMap = demoPriceMap();
+  const margin = salesMarginOf(demoSales, priceMap).margin
+    + dealerLedgerMarginOf(demoDealerLedger, priceMap).margin;
+  return profitOf(margin, sumRows(shopExpenses, 'amount') + sumRows(depotExpenses, 'amount'));
 }
 export function demoDashboardStatsFor(period: 'TODAY' | 'WEEK' | 'MONTH'): AnyRow {
   const { start, end } = periodBounds(period);
   const sales = shopSales().filter((s) => inRange(s.rawDate, start, end));
   const purchases = shopPurchases().filter((p) => inRange(p.rawDate, start, end));
   const expenses = shopExpenses.filter((e) => inRange(e.rawDate, start, end));
+  // ম্যানুয়াল বাকিও মোটে ধরা হয় (দলিলের বাকির বাইরে) — নইলে বাকির
+  // খাতায় যোগ করা বাকি ড্যাশবোর্ডে দেখা যেত না।
+  const manualInRange = demoManualDues.filter((r) => inRange(r.rawDate, start, end));
   return {
     sales: sumRows(sales, 'total_amount'),
     expense: sumRows(expenses, 'amount'),
     // কার্ডের লেবেল অনুযায়ী: "দিয়েছি" = কাস্টমারকে দেওয়া বাকি,
     // "নিয়েছি" = সাপ্লায়ারের কাছ থেকে নেওয়া বাকি।
-    due_received: sumRows(sales, 'due_amount'),
-    due_given: sumRows(purchases, 'due_amount'),
+    due_received: sumRows(sales, 'due_amount')
+      + sumRows(manualInRange.filter((r) => r.kind === 'customer'), 'due_amount'),
+    due_given: sumRows(purchases, 'due_amount')
+      + sumRows(manualInRange.filter((r) => r.kind === 'supplier'), 'due_amount'),
     unread_inbox: 2,
   };
 }
@@ -1253,6 +1568,7 @@ export function demoShopReportRaw(): AnyRow {
     customers: [...customers],
     suppliers: [...suppliers],
     partnerCapital: demoPartnerCapitalTotal(),
+    purchasePriceById: Object.fromEntries(demoPriceMap()),
   };
 }
 export function demoDepotReportFor(input: {
@@ -1273,6 +1589,23 @@ export function demoDepotReportFor(input: {
   const totalSales = sumRows(sales, 'total_amount');
   const totalPurchases = sumRows(purchases, 'total_amount');
   const totalExpenses = sumRows(expenses, 'amount');
+  // লাভের একটাই সূত্র: ডিপো বিক্রির margin + ডিলারে পাঠানোর margin
+  // − রিটার্ন margin − খরচ। কোম্পানি/ক্যাটাগরি ফিল্টারে ledger লাইন
+  // পণ্যের কোম্পানি/ক্যাটাগরি দিয়ে মেলানো হয় (রিয়েলের একই নিয়ম)।
+  const priceMap = demoPriceMap();
+  const salesMargin = salesMarginOf(sales, priceMap);
+  const ledgerRows = demoDealerLedger.filter((r) => {
+    if (!inRange(r.rawDate, input.start, input.end)) return false;
+    if ((!input.companyName || input.companyName === 'All')
+      && (!input.categoryName || input.categoryName === 'All')) return true;
+    const p = r.product_id ? demoProductById(r.product_id) : undefined;
+    if (!p) return false;
+    const compOk = !input.companyName || input.companyName === 'All' || p.company === input.companyName;
+    const catOk = !input.categoryName || input.categoryName === 'All' || p.category === input.categoryName;
+    return compOk && catOk;
+  });
+  const ledgerMargin = dealerLedgerMarginOf(ledgerRows, priceMap);
+  const totalProfit = profitOf(salesMargin.margin + ledgerMargin.margin, totalExpenses);
   const transportIn = sumRows(transportInRows, 'amount');
   const transportOut = sumRows(transportOutRows, 'amount');
   const detailRow = (r: AnyRow, party: string): AnyRow => ({
@@ -1286,8 +1619,23 @@ export function demoDepotReportFor(input: {
       totalSales, totalPurchases, totalExpenses,
       totalInvestment: demoPartnerCapitalTotal(),
       transportIn, transportOut, transportSurplus: transportIn - transportOut,
-      totalProfit: totalSales - totalPurchases - totalExpenses,
-      partnerProfit: Math.round((totalSales - totalPurchases - totalExpenses) / 2),
+      totalProfit,
+      profitBreakdown: {
+        salesMargin: salesMargin.margin,
+        dispatchMargin: ledgerMargin.dispatchMargin,
+        returnMargin: ledgerMargin.returnMargin,
+        dispatchValue: ledgerMargin.dispatchValue,
+        returnValue: ledgerMargin.returnValue,
+        discount: salesMargin.discount,
+        missingCostLines: salesMargin.missingCostLines + ledgerMargin.missingCostLines,
+        noItemSales: salesMargin.noItemSales,
+      },
+      // পার্টনারদের মোট লাভ = নিট লাভ × মোট শেয়ার% (আগে অর্ধেক ধরা হতো,
+      // শেয়ার ৬০/৪০ হলেও)। শেয়ার সেট না থাকলে পুরো লাভই পার্টনারদের।
+      partnerProfit: Math.round(totalProfit
+        * (partners.reduce((a, p) => a + (Number(p.share_percentage) || 0), 0) > 0
+          ? Math.min(100, partners.reduce((a, p) => a + (Number(p.share_percentage) || 0), 0)) / 100
+          : 1)),
     },
     details: {
       sales: sales.map((s) => detailRow(s, s.party_name)),
@@ -1331,7 +1679,10 @@ function syncDemoDerived(): void {
   depotStats.stockValue = demoStockValue();
   depotStats.marketDue = depotDealers.reduce((a, d) => a + Math.max(0, signedMoney(d.due_balance)), 0);
   depotStats.companyPayable = companiesList.reduce((a, c) => a + Math.max(0, signedMoney(c.due_balance)), 0);
-  depotStats.todaySale = sumRows(depotSales().filter((s) => inRange(s.rawDate, today.start, today.end)), 'total_amount');
+  // ডিপো ড্যাশবোর্ডের বিক্রির অঙ্কে ডিলারে পাঠানোও যোগ হয় (কোম্পানি
+  // সরাসরি ডেলিভারি ও ডিপো বিক্রির ledger row বাদে) — রিয়েলের একই নিয়ম।
+  depotStats.todaySale = sumRows(depotSales().filter((s) => inRange(s.rawDate, today.start, today.end)), 'total_amount')
+    + dealerDispatchValueOf(demoDealerLedger.filter((r) => inRange(r.rawDate, today.start, today.end)));
   depotStats.todayExpense = sumRows(depotExpenses.filter((e) => inRange(e.rawDate, today.start, today.end)), 'amount');
   const companyStats = demoCompanyStats as AnyRow;
   companyStats.currentStockValue = demoStockValue();
@@ -1346,7 +1697,8 @@ function syncDemoDerived(): void {
   report.totalPurchase = sumRows(shopPurchases(), 'total_amount');
   report.totalSales = sumRows(shopSales(), 'total_amount');
   report.totalExpense = sumRows(shopExpenses, 'amount');
-  report.totalProfit = report.totalSales - report.totalPurchase - report.totalExpense;
+  // দোকান লাভ: বিক্রিমূল্য − কেনা দাম − খরচ (ডিলারে পাঠানো ডিপোর হিসাব)।
+  report.totalProfit = profitOf(salesMarginOf(shopSales(), demoPriceMap()).margin, report.totalExpense);
   report.stockValue = demoStockValue();
   report.customerDue = customers.reduce((a, c) => a + Math.max(0, signedMoney(c.due_balance)), 0);
   report.supplierDue = supplierStats.totalDue;
@@ -1360,6 +1712,7 @@ function syncDemoDerived(): void {
   replaceArrayContents(rawTarget.customers, raw.customers);
   replaceArrayContents(rawTarget.suppliers, raw.suppliers);
   rawTarget.partnerCapital = raw.partnerCapital;
+  rawTarget.purchasePriceById = raw.purchasePriceById;
   // ডিপো রিপোর্ট aggregate (চলতি মাস) + বিস্তারিত (সর্বমোট তালিকা)
   const month = periodBounds('MONTH');
   const depotMonth = demoDepotReportFor({ start: month.start, end: month.end });
@@ -1372,19 +1725,16 @@ function syncDemoDerived(): void {
   replaceArrayContents(details.transport, depotAll.details.transport);
   replaceArrayContents(details.profit, [{
     id: 'pr1', month: 'চলতি মাস', date: fmtDay(Date.now()),
-    amount: depotMonth.data.totalProfit, note: 'মোট লাভ (বিক্রি − ক্রয় − খরচ)',
+    amount: depotMonth.data.totalProfit, note: 'মোট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ)',
   }]);
-  const totalCapital = partners.reduce((a, p) => a
-    + money(p.initial_capital)
-    + partnerTxs.filter((t) => String(t.partner_id) === String(p.id)).reduce((x, t) => x + signedMoney(t.amount), 0), 0);
+  // পার্টনারভিত্তিক লাভ share_percentage অনুযায়ী — partnerProfit
+  // (মোট) ও এই ভাঙনের যোগফল একই ভিত্তিতে মেলে।
   replaceArrayContents(details.partner_profit, partners.map((p) => {
-    const capital = money(p.initial_capital)
-      + partnerTxs.filter((t) => String(t.partner_id) === String(p.id)).reduce((x, t) => x + signedMoney(t.amount), 0);
-    const share = totalCapital > 0 ? capital / totalCapital : 0;
+    const sharePct = Number(p.share_percentage) || 0;
     return {
       id: `pp-${p.id}`, name: p.name, date: fmtDay(Date.now()),
-      amount: Math.round(depotMonth.data.totalProfit * share),
-      note: `${Math.round(share * 100)}% শেয়ার`,
+      amount: Math.round(depotMonth.data.totalProfit * sharePct / 100),
+      note: `${Math.round(sharePct)}% শেয়ার`,
     };
   }));
   demoBusinessProfit = demoBusinessProfitNow();
@@ -1438,15 +1788,24 @@ bonusEntries.forEach((e, idx) => {
 function seedCashbox(): void {
   shopCashbox.length = 0;
   depotCashbox.length = 0;
+  // পার্টনার মূলধনের নগদ seed অঙ্ক থেকে হিসাব করে বসে: প্রারম্ভিক
+  // মূলধন + জমা − উত্তোলন (demoPartnerCapitalTotal-এর "মোট বিনিয়োগ"
+  // থেকে উত্তোলনটুকু কম — উত্তোলনের নগদ বেরিয়ে গেছে)। আগে ক্যাশবক্সে
+  // ৩,০০,০০০ আর পার্টনার মূলধন ৮,০০,০০০+ ছিল — মিলত না। দোকান ২/৩,
+  // ডিপো ১/৩ ভাগে দুই ক্যাশবক্সে যায়; seed বদলালেও মোট মিলে থাকে।
+  const partnerNetCash = partners.reduce((a, p) => a + money(p.initial_capital), 0)
+    + partnerTxs.reduce((a, t) => a + signedMoney(t.amount), 0);
+  const shopCapital = Math.round(partnerNetCash * 2 / 3);
+  const depotCapital = partnerNetCash - shopCapital;
   pushCash(false, {
     id: 'sc-capital', source: 'partner', type: 'পার্টনার জমা',
-    title: 'পার্টনার মূলধন জমা', amount: 200000, isIncome: true,
-    rawDate: atDaysAgo(12), note: 'প্রারম্ভিক মূলধন (ডেমো)',
+    title: 'পার্টনার মূলধন জমা', amount: Math.abs(shopCapital), isIncome: shopCapital >= 0,
+    rawDate: atDaysAgo(12), note: 'প্রারম্ভিক মূলধন + জমা − উত্তোলনের দোকান-অংশ (ডেমো)',
   });
   pushCash(true, {
     id: 'dc-capital', source: 'partner', type: 'পার্টনার জমা',
-    title: 'পার্টনার মূলধন জমা', amount: 100000, isIncome: true,
-    rawDate: atDaysAgo(12), note: 'প্রারম্ভিক মূলধন (ডেমো)',
+    title: 'পার্টনার মূলধন জমা', amount: Math.abs(depotCapital), isIncome: depotCapital >= 0,
+    rawDate: atDaysAgo(12), note: 'প্রারম্ভিক মূলধন + জমা − উত্তোলনের ডিপো-অংশ (ডেমো)',
   });
   [...demoSales].reverse().forEach((s) => {
     if (money(s.paid_amount) > 0) {
@@ -1485,3 +1844,105 @@ function seedCashbox(): void {
 }
 seedCashbox();
 syncDemoDerived();
+
+// ---- ঋণ (নেওয়া/দেওয়া) -------------------------------------------------
+// ব্যবসার সামগ্রিক বিষয় — দুই মোডের ক্যাশবক্সেই একই ঋণের নগদ ওঠে।
+export const demoLoans: AnyRow[] = [];
+export const demoLoanPayments: AnyRow[] = [];
+
+function loanCash(loan: AnyRow, amount: number, isIncome: boolean, title: string, dateStr: string, refId: string): void {
+  const t = dateStr ? new Date(`${dateStr}T12:00:00`).getTime() : Date.now();
+  [false, true].forEach((isDepot) => pushCash(isDepot, {
+    id: `loan-${refId}`, rawId: loan.id, source: 'loan',
+    type: 'ঋণ', title, amount, isIncome, rawDate: t, note: loan.note || '',
+  }));
+}
+function removeLoanCash(refId: string): void {
+  [shopCashbox, depotCashbox].forEach((arr) => {
+    const i = arr.findIndex((c) => c.id === `loan-${refId}`);
+    if (i >= 0) arr.splice(i, 1);
+  });
+}
+export function demoAddLoan(input: AnyRow): AnyRow {
+  const row: AnyRow = {
+    id: nextId('loan'), direction: input.direction, party_name: input.party_name,
+    party_phone: input.party_phone || '', amount: money(input.amount),
+    loan_date: input.loan_date, payment_method: input.payment_method || 'cash',
+    note: input.note || '', deleted_at: null,
+  };
+  demoLoans.unshift(row);
+  const taken = row.direction === 'taken';
+  loanCash(row, row.amount, taken, taken ? `ঋণ নিয়েছি (${row.party_name})` : `ঋণ দিয়েছি (${row.party_name})`, row.loan_date, row.id);
+  notifyDemoStore();
+  return row;
+}
+export function demoAddLoanPayment(input: AnyRow): AnyRow {
+  const loan = demoLoans.find((l) => String(l.id) === String(input.loan_id) && !l.deleted_at);
+  if (!loan) throw new Error('ঋণটি পাওয়া যাচ্ছে না।');
+  const paid = demoLoanPayments.filter((p) => String(p.loan_id) === String(loan.id) && !p.deleted_at)
+    .reduce((a, p) => a + money(p.amount), 0);
+  const amount = money(input.amount);
+  if (amount <= 0) throw new Error('পরিমাণ দিন।');
+  if (paid + amount > money(loan.amount)) throw new Error('বাকির বেশি পরিশোধ করা যাবে না।');
+  const row: AnyRow = {
+    id: nextId('loanpay'), loan_id: loan.id, amount,
+    payment_date: input.payment_date, payment_method: input.payment_method || 'cash',
+    note: input.note || '', deleted_at: null,
+  };
+  demoLoanPayments.unshift(row);
+  const taken = loan.direction === 'taken';
+  loanCash(loan, amount, !taken, taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`, row.payment_date, row.id);
+  notifyDemoStore();
+  return row;
+}
+export function demoDeleteLoan(loanId: string): void {
+  const loan = demoLoans.find((l) => String(l.id) === String(loanId));
+  if (!loan || loan.deleted_at) return;
+  loan.deleted_at = new Date().toISOString();
+  removeLoanCash(loan.id);
+  demoLoanPayments.filter((p) => String(p.loan_id) === String(loan.id) && !p.deleted_at)
+    .forEach((p) => removeLoanCash(p.id));
+  demoDeletedItems.unshift({
+    id: loan.id, type: 'Loan', name: `${loan.direction === 'taken' ? 'ঋণ নিয়েছি' : 'ঋণ দিয়েছি'} — ${loan.party_name}`,
+    amount: money(loan.amount), deletedAt: loan.deleted_at,
+  } as any);
+  notifyDemoStore();
+}
+export function demoDeleteLoanPayment(paymentId: string): void {
+  const p = demoLoanPayments.find((x) => String(x.id) === String(paymentId));
+  if (!p || p.deleted_at) return;
+  p.deleted_at = new Date().toISOString();
+  removeLoanCash(p.id);
+  const loan = demoLoans.find((l) => String(l.id) === String(p.loan_id));
+  demoDeletedItems.unshift({
+    id: p.id, type: 'LoanPayment', name: `ঋণের কিস্তি — ${loan?.party_name || ''}`,
+    amount: money(p.amount), deletedAt: p.deleted_at,
+  } as any);
+  notifyDemoStore();
+}
+export function demoRestoreLoan(loanId: string): void {
+  const loan = demoLoans.find((l) => String(l.id) === String(loanId));
+  if (!loan || !loan.deleted_at) return;
+  loan.deleted_at = null;
+  const taken = loan.direction === 'taken';
+  loanCash(loan, money(loan.amount), taken, taken ? `ঋণ নিয়েছি (${loan.party_name})` : `ঋণ দিয়েছি (${loan.party_name})`, loan.loan_date, loan.id);
+  demoLoanPayments.filter((p) => String(p.loan_id) === String(loan.id) && !p.deleted_at)
+    .forEach((p) => loanCash(loan, money(p.amount), !taken,
+      taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`, p.payment_date, p.id));
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(loan.id) && d.type === 'Loan');
+  if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}
+export function demoRestoreLoanPayment(paymentId: string): void {
+  const p = demoLoanPayments.find((x) => String(x.id) === String(paymentId));
+  if (!p || !p.deleted_at) return;
+  const loan = demoLoans.find((l) => String(l.id) === String(p.loan_id));
+  if (!loan || loan.deleted_at) throw new Error('আগে মূল ঋণটি ফেরান।');
+  p.deleted_at = null;
+  const taken = loan.direction === 'taken';
+  loanCash(loan, money(p.amount), !taken,
+    taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`, p.payment_date, p.id);
+  const i = demoDeletedItems.findIndex((d: any) => String(d.id) === String(p.id) && d.type === 'LoanPayment');
+  if (i >= 0) demoDeletedItems.splice(i, 1);
+  notifyDemoStore();
+}

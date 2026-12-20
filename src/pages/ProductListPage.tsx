@@ -13,7 +13,9 @@ import type { Category, Company, Product } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
 import { ConfirmDialog, PageHeader, ModeBadge, storedAppMode, type AppMode } from '../components/ui';
 import { uploadImageToSupabase } from '../lib/upload'; // ✅ নতুন আপলোড ফাংশন
-import { Html5Qrcode } from 'html5-qrcode';
+// html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
+// আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
+import type { Html5Qrcode } from 'html5-qrcode';
 
 interface Props {
   onBack: () => void;
@@ -99,27 +101,43 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
   // প্রোডাক্টের id বা নামের সাথে মিললে সেই প্রোডাক্ট খোলে, না মিললে
   // কোডটি সার্চে বসে।
   useEffect(() => {
+    if (!isScannerOpen) return;
+    let cancelled = false;
     let html5QrCode: Html5Qrcode | null = null;
-    if (isScannerOpen) {
-      html5QrCode = new Html5Qrcode('product-reader');
-      html5QrCode.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        (decodedText) => {
-          const found = products.find(p => String(p.id) === decodedText)
-            || products.find(p => p.name.toLowerCase() === decodedText.trim().toLowerCase());
-          if (found) handleOpenEditProduct(found);
-          else {
-            setSearchQuery(decodedText);
-            showToast('এই কোডের প্রোডাক্ট পাওয়া যায়নি — কোডটি সার্চে বসানো হয়েছে।', 'error');
-          }
-          html5QrCode?.stop().catch(() => {});
-          setIsScannerOpen(false);
-        },
-        () => { }
-      ).catch(() => setScannerError('ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।'));
-    }
+    // ভারী html5-qrcode শুধু স্ক্যানার খুললেই লোড হয় — পেজ খোলার
+    // সময় নয়, তাই প্রোডাক্ট লিস্ট দ্রুত খোলে।
+    (async () => {
+      try {
+        const { Html5Qrcode } = await import('html5-qrcode');
+        if (cancelled) return;
+        html5QrCode = new Html5Qrcode('product-reader');
+        await html5QrCode.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 250, height: 250 } },
+          (decodedText) => {
+            const found = products.find(p => String(p.id) === decodedText)
+              || products.find(p => p.name.toLowerCase() === decodedText.trim().toLowerCase());
+            if (found) handleOpenEditProduct(found);
+            else {
+              setSearchQuery(decodedText);
+              showToast('এই কোডের প্রোডাক্ট পাওয়া যায়নি — কোডটি সার্চে বসানো হয়েছে।', 'error');
+            }
+            html5QrCode?.stop().catch(() => {});
+            setIsScannerOpen(false);
+          },
+          () => { }
+        );
+        // লোড/চালু হওয়ার আগেই স্ক্যানার বন্ধ হয়ে গেলে ক্যামেরা বন্ধ রাখা।
+        if (cancelled && html5QrCode.isScanning) {
+          await html5QrCode.stop().catch(() => {});
+          html5QrCode.clear();
+        }
+      } catch {
+        if (!cancelled) setScannerError('ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।');
+      }
+    })();
     return () => {
+      cancelled = true;
       if (html5QrCode && html5QrCode.isScanning) {
         html5QrCode.stop().then(() => html5QrCode?.clear()).catch(() => {});
       }
@@ -181,7 +199,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     const isUsed = products.some(p => p.category_id === id);
     if (isUsed) return showToast('এই ক্যাটাগরির অধীনে পণ্য আছে। আগে পণ্যগুলো মুছুন বা ক্যাটাগরি পরিবর্তন করুন।', 'error');
     
-    setConfirmDlg({ message: 'আপনি কি এই ক্যাটাগরি মুছে ফেলতে চান?', action: () => { void doDeleteCategory(id); } });
+    setConfirmDlg({ message: 'ক্যাটাগরিটি রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে।', action: () => { void doDeleteCategory(id); } });
   };
 
   const doDeleteCategory = async (id: string) => {
@@ -190,7 +208,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
         if (isDemoMode) {
           setCategories(categories.filter(c => c.id !== id));
         } else {
-          const { error } = await supabase.from('categories').delete().eq('id', id);
+          const { error } = await supabase.from('categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null);
           if (error) throw error;
           fetchData();
         }
@@ -230,7 +248,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     const isUsed = products.some(p => p.company_id === id);
     if (isUsed) return showToast('এই কোম্পানির অধীনে পণ্য আছে। আগে পণ্যগুলো মুছুন বা কোম্পানি পরিবর্তন করুন।', 'error');
     
-    setConfirmDlg({ message: 'আপনি কি এই কোম্পানি মুছে ফেলতে চান?', action: () => { void doDeleteCompany(id); } });
+    setConfirmDlg({ message: 'কোম্পানিটি রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে।', action: () => { void doDeleteCompany(id); } });
   };
 
   const doDeleteCompany = async (id: string) => {
@@ -239,7 +257,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
         if (isDemoMode) {
           setCompanies(companies.filter(c => c.id !== id));
         } else {
-          const { error } = await supabase.from('companies').delete().eq('id', id);
+          const { error } = await supabase.from('companies').update({ deleted_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null);
           if (error) throw error;
           fetchData();
         }
@@ -281,7 +299,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
   };
 
   const handleSaveProduct = async () => {
-    if (!formData.name || !formData.category_id || !formData.company_id || !formData.sale_price) {
+    if (!formData.name.trim() || !formData.category_id || !formData.company_id || !formData.sale_price.trim()) {
       return showToast('পণ্যের নাম, ক্যাটাগরি, কোম্পানি এবং খুচরা মূল্য আবশ্যক', 'error');
     }
     
@@ -298,6 +316,8 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     }
     const stockErr = qtyInputError(formData.stock_quantity, isDepotBiz ? 'ডিপো স্টক' : 'স্টক');
     if (stockErr) return showToast(stockErr, 'error');
+    const alertErr = qtyInputError(formData.low_stock_alert, 'কম-স্টক সতর্কতা');
+    if (alertErr) return showToast(alertErr, 'error');
     if (formData.weight_kg !== '' && !(Number(formData.weight_kg) >= 0)) return showToast('ওজন ঋণাত্মক হতে পারে না', 'error');
 
     setIsSaving(true);
@@ -310,7 +330,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       }
 
       const productData = {
-        name: formData.name, category_id: formData.category_id, company_id: formData.company_id, unit: formData.unit,
+        name: formData.name.trim(), category_id: formData.category_id, company_id: formData.company_id, unit: formData.unit,
         sale_price: Number(formData.sale_price) || 0, purchase_price: Number(formData.purchase_price) || 0, wholesale_price: Number(formData.wholesale_price) || 0, dealer_price: Number(formData.dealer_price) || 0,
         // M-21: শুধু চলতি মোডের স্টক কলাম লেখা হয়; অন্য কলাম ছোঁয়া হয় না।
         ...(isDepotBiz
@@ -346,9 +366,12 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
           if (error) throw productSaveError(error);
           const otherIds = (selectedProduct._mergedIds || []).filter(id => id !== selectedProduct.id);
           if (otherIds.length) {
-            await supabase.from('products')
+            const { error: mergedError } = await supabase.from('products')
               .update(isDepotBiz ? { depot_stock_quantity: 0 } : { stock_quantity: 0 })
               .in('id', otherIds);
+            // নীরবে গিলে ফেলা নয়: ডুপ্লিকেটের স্টক শূন্য না হলে মোট
+            // স্টক দ্বিগুণ দেখাত — ব্যবহারকারীকে জানিয়ে আবার সেভ করতে বলা।
+            if (mergedError) throw new Error('মূল পণ্য সেভ হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার সেভ করে দেখুন।');
           }
         } else {
           const { error } = await supabase.from('products').insert([dbProductData]);
@@ -367,7 +390,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
   };
 
   const handleDeleteProduct = (id: string) => {
-    setConfirmDlg({ message: 'আপনি কি সত্যিই এই পণ্যটি মুছে ফেলতে চান?', action: () => { void doDeleteProduct(id); } });
+    setConfirmDlg({ message: 'পণ্যটি রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে।', action: () => { void doDeleteProduct(id); } });
   };
 
   const doDeleteProduct = async (id: string) => {
@@ -377,7 +400,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
           setProducts(products.filter(p => p.id !== id));
         } else {
           const mergedIds = products.find(p => p.id === id)?._mergedIds || [id];
-          const { error } = await supabase.from('products').delete().in('id', mergedIds);
+          const { error } = await supabase.from('products').update({ deleted_at: new Date().toISOString() }).in('id', mergedIds).is('deleted_at', null);
           if (error) throw error;
           fetchData();
         }

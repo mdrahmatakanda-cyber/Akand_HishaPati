@@ -4,14 +4,14 @@ import {
   ArrowLeft, Plus, Search, Loader2, X, Gift, 
   Trash2, FileText, ArrowDownLeft, ArrowUpRight, ChevronRight
 } from 'lucide-react';
-import { toBangla, clampQty, qtyInputError } from '../../lib/utils';
+import { toBangla, clampQty, qtyInputError, friendlyErrorMessage } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { dedupeProducts, dedupeNamed } from '../../lib/db';
+import { dedupeProducts, dedupeNamed, buildProductRelationMaps, attachProductRelations, fetchItemsByParentIds } from '../../lib/db';
 import { demoBonusEntries, demoProducts, demoCompaniesList, demoDepotDealers, demoRecordBonus, demoDeleteBonus } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
-import { Pagination, usePagination } from '../../components/ListHelpers';
+import { Pagination, LoadErrorState, usePagination } from '../../components/ListHelpers';
 
 interface Props {
   onBack: () => void;
@@ -27,7 +27,9 @@ export default function DepotBonusPage({ onBack }: Props) {
   const [companies, setCompanies] = useState<any[]>([]);
   const [dealers, setDealers] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -48,6 +50,7 @@ export default function DepotBonusPage({ onBack }: Props) {
 
   const fetchData = async () => {
     setIsLoading(true);
+    setLoadError('');
     try {
       if (isDemoMode) {
         setEntries(demoBonusEntries.map((e: any) => ({
@@ -63,59 +66,78 @@ export default function DepotBonusPage({ onBack }: Props) {
         setCompanies(demoCompaniesList || []);
         setDealers(demoDepotDealers.map((d: any) => ({ id: d.id, name: d.name })));
       } else {
-        if (!activeBusiness?.id) return;
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
         const bizId = activeBusiness.id;
         const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : [bizId];
 
         // ✅ সব বিজনেস থেকে সেন্ট্রাল পণ্য ও কোম্পানি এবং বর্তমান ডিপোর বোনাস ও ডিলার লোড
-        const [entryRes, prodRes, compRes, dealRes] = await Promise.all([
+        // fix round 8: embed bonus_items/products/categories/companies
+        // নয় — plain কলাম + আলাদা query ও আইডি-ম্যাপ। সব error চেক।
+        const [entryRes, prodRes, compRes, dealRes, catRes] = await Promise.all([
           supabase
             .from('bonus_entries')
-            .select('*, bonus_items(product_id, quantity, products(name))')
+            .select('*')
             .eq('business_id', bizId)
             .is('deleted_at', null)
             .order('date', { ascending: false }),
-          supabase.from('products').select('id, name, depot_stock_quantity, stock_quantity, company_id, category_id, unit, business_id, categories(name), companies(name)').in('business_id', allBizIds),
+          supabase.from('products').select('id, name, depot_stock_quantity, stock_quantity, company_id, category_id, unit, business_id').in('business_id', allBizIds),
           supabase.from('companies').select('id, name').in('business_id', allBizIds),
-          supabase.from('dealers').select('id, name').eq('business_id', bizId).is('deleted_at', null)
+          supabase.from('dealers').select('id, name').eq('business_id', bizId).is('deleted_at', null),
+          supabase.from('categories').select('id, name').in('business_id', allBizIds)
         ]);
+        for (const res of [entryRes, prodRes, compRes, dealRes, catRes]) {
+          if ((res as any).error) throw (res as any).error;
+        }
 
         const compList = compRes.data || [];
         const dealList = dealRes.data || [];
-        if (compRes.data) setCompanies(dedupeNamed(compList, bizId));
-        if (dealRes.data) setDealers(dealList);
+        setCompanies(dedupeNamed(compList, bizId));
+        setDealers(dealList);
 
-        if (prodRes.data) {
-          setProducts(dedupeProducts(prodRes.data as any, bizId).map((p: any) => ({
-            id: p.id,
-            name: p.name,
-            company: compList.find((c: any) => c.id === p.company_id)?.name || 'সাধারণ',
-            stockQty: Number(p.depot_stock_quantity ?? 0)
-          })));
+        const relationMaps = buildProductRelationMaps(prodRes.data || [], catRes.data || [], compList);
+        setProducts(dedupeProducts(attachProductRelations((prodRes.data || []) as any, relationMaps), bizId).map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          company: p.companies?.name || compList.find((c: any) => c.id === p.company_id)?.name || 'সাধারণ',
+          stockQty: Number(p.depot_stock_quantity ?? 0)
+        })));
+
+        const bonusItemsByEntry = await fetchItemsByParentIds(
+          'bonus_items', 'bonus_entry_id', (entryRes.data || []).map((e: any) => e.id),
+          'bonus_entry_id, product_id, quantity');
+        // পণ্য তালিকায় না থাকলে (মোছা/অন্য ব্যবসা) নাম আলাদা করে আনা হয়।
+        const productNameById = new Map((prodRes.data || []).map((p: any) => [String(p.id), p.name]));
+        const missingProductIds = [...new Set(
+          [...bonusItemsByEntry.values()].flat().map((i: any) => i.product_id).filter(Boolean).map(String),
+        )].filter(id => !productNameById.has(id));
+        if (missingProductIds.length) {
+          const { data: missingRows, error: missingErr } = await supabase
+            .from('products').select('id, name').in('id', missingProductIds);
+          if (missingErr) throw missingErr;
+          (missingRows || []).forEach((p: any) => productNameById.set(String(p.id), p.name));
         }
 
-        if (entryRes.data) {
-          setEntries(entryRes.data.map((e: any) => ({
-            id: e.id,
-            entry_type: e.entry_type || 'inward',
-            company_id: e.company_id,
-            dealer_id: e.dealer_id,
-            party_name: e.entry_type === 'outward'
-              ? (dealList.find((d: any) => d.id === e.dealer_id)?.name || 'ডিলার')
-              : (compList.find((c: any) => c.id === e.company_id)?.name || 'কোম্পানি'),
-            date: new Date(e.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-            rawDate: new Date(e.date).getTime(),
-            note: e.note,
-            items: e.bonus_items?.map((i: any) => ({
-              product_id: i.product_id,
-              product_name: i.products?.name || 'পণ্য',
-              quantity: Number(i.quantity || 0)
-            })) || []
-          })));
-        }
+        setEntries((entryRes.data || []).map((e: any) => ({
+          id: e.id,
+          entry_type: e.entry_type || 'inward',
+          company_id: e.company_id,
+          dealer_id: e.dealer_id,
+          party_name: e.entry_type === 'outward'
+            ? (dealList.find((d: any) => d.id === e.dealer_id)?.name || 'ডিলার')
+            : (compList.find((c: any) => c.id === e.company_id)?.name || 'কোম্পানি'),
+          date: new Date(e.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          rawDate: new Date(e.date).getTime(),
+          note: e.note,
+          items: (bonusItemsByEntry.get(String(e.id)) || []).map((i: any) => ({
+            product_id: i.product_id,
+            product_name: productNameById.get(String(i.product_id)) || 'পণ্য',
+            quantity: Number(i.quantity || 0)
+          }))
+        })));
       }
     } catch (error: any) {
-      showAppToast('ডাটা লোড করতে সমস্যা: ' + error.message, 'error');
+      console.error('Depot bonus fetch error:', error);
+      setLoadError(friendlyErrorMessage(error, 'বোনাসের তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।'));
     } finally {
       setIsLoading(false);
     }
@@ -169,7 +191,8 @@ export default function DepotBonusPage({ onBack }: Props) {
         throw new Error('ব্যবসা লোড হয়নি — বোনাস সেভ করা যাবে না।');
       } else if (activeBusiness?.id) {
         // Wave 2 (8d): স্টক DB থেকে তাজা পড়া হয় — লোকাল স্টেট পুরনো হতে পারে।
-        const { data: freshRows } = await supabase.from('products').select('id, depot_stock_quantity').in('id', normCart.map(c => c.id));
+        const { data: freshRows, error: freshErr } = await supabase.from('products').select('id, depot_stock_quantity').in('id', normCart.map(c => c.id));
+        if (freshErr) throw freshErr;
         const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [r.id, Number(r.depot_stock_quantity || 0)]));
         const freshStockOf = (id: string) => freshMap.has(id) ? (freshMap.get(id) as number) : Number(products.find(p => p.id === id)?.stockQty || 0);
 
@@ -233,14 +256,16 @@ export default function DepotBonusPage({ onBack }: Props) {
         await supabase.from('products').update({ depot_stock_quantity: prev }).eq('id', prodId);
       }
       if (!isDemoMode && activeBusiness?.id) await fetchData();
-      showAppToast("সমস্যা: " + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'বোনাস সেভ করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDeleteEntry = async () => {
-    if (!deleteConfirmId) return;
+    // guard: ডিলিট চলার সময় আবার চাপলে দ্বিতীয়বার স্টক ফেরত যাবে না।
+    if (!deleteConfirmId || isDeleting) return;
+    setIsDeleting(true);
     // Wave 2 (8c/8d): স্টক ফেরতের আগে তাজা স্টক পড়া হয়; সফট-ডিলিট ফেল
     // করলে ফেরত দেওয়া স্টক আগের মানে ফিরিয়ে নেওয়া হয়।
     const reversed: { id: string; prev: number }[] = [];
@@ -248,25 +273,38 @@ export default function DepotBonusPage({ onBack }: Props) {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode) {
         const entry = entries.find(e => e.id === deleteConfirmId);
-        // রিভার্স স্টক সমন্বয়
-        if (entry?.items) {
-          const { data: freshRows } = await supabase.from('products').select('id, depot_stock_quantity').in('id', entry.items.map((it: any) => it.product_id));
-          const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [r.id, Number(r.depot_stock_quantity || 0)]));
+        // রিভার্স স্টক সমন্বয় — একই পণ্যের একাধিক line আগে aggregate
+        // করে পণ্যপ্রতি একবারই stock update (fix round 8; আগে প্রতি
+        // line একই পুরনো স্টক থেকে update হয়ে আগের line মুছে যেত)।
+        if (entry?.items?.length) {
+          const qtyByProduct = new Map<string, number>();
+          entry.items.forEach((it: any) => {
+            if (!it.product_id) return;
+            const key = String(it.product_id);
+            qtyByProduct.set(key, (qtyByProduct.get(key) || 0) + Number(it.quantity || 0));
+          });
+          const { data: freshRows, error: freshErr } = await supabase.from('products')
+            .select('id, depot_stock_quantity').in('id', [...qtyByProduct.keys()]);
+          if (freshErr) throw freshErr;
+          const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [String(r.id), Number(r.depot_stock_quantity || 0)]));
+          const curStockOf = (productId: string) => freshMap.has(productId)
+            ? (freshMap.get(productId) as number)
+            : Number(products.find(p => String(p.id) === productId)?.stockQty || 0);
           // বোনাসের মাল বিক্রি হয়ে গেলে ডিলিটে স্টক ঋণাত্মক হতো —
           // clamp করে লুকানো নয়, ডিলিট আটকে স্পষ্ট জানানো হয়।
-          for (const it of entry.items) {
-            const curStock = freshMap.has(it.product_id) ? (freshMap.get(it.product_id) as number) : Number(products.find(p => p.id === it.product_id)?.stockQty || 0);
-            const reverseQty = entry.entry_type === 'inward' ? -Number(it.quantity) : Number(it.quantity);
+          for (const [productId, totalQty] of qtyByProduct) {
+            const curStock = curStockOf(productId);
+            const reverseQty = entry.entry_type === 'inward' ? -totalQty : totalQty;
             if (curStock + reverseQty < 0) {
               throw new Error(`এই বোনাসের মালের অংশ বিক্রি/ব্যবহার হয়ে গেছে (বর্তমান স্টক ${curStock}, ফেরত দিতে হবে ${-reverseQty}) — স্টক ঋণাত্মক হবে বলে ডিলিট করা যাবে না।`);
             }
           }
-          for (const it of entry.items) {
-            const curStock = freshMap.has(it.product_id) ? (freshMap.get(it.product_id) as number) : Number(products.find(p => p.id === it.product_id)?.stockQty || 0);
-            const reverseQty = entry.entry_type === 'inward' ? -Number(it.quantity) : Number(it.quantity);
-            const { error: pErr } = await supabase.from('products').update({ depot_stock_quantity: curStock + reverseQty }).eq('id', it.product_id);
+          for (const [productId, totalQty] of qtyByProduct) {
+            const curStock = curStockOf(productId);
+            const reverseQty = entry.entry_type === 'inward' ? -totalQty : totalQty;
+            const { error: pErr } = await supabase.from('products').update({ depot_stock_quantity: curStock + reverseQty }).eq('id', productId);
             if (pErr) throw pErr;
-            reversed.push({ id: it.product_id, prev: curStock });
+            reversed.push({ id: productId, prev: curStock });
           }
         }
         const { error: delErr } = await supabase.from('bonus_entries').update({ deleted_at: new Date().toISOString() }).eq('id', deleteConfirmId);
@@ -284,7 +322,9 @@ export default function DepotBonusPage({ onBack }: Props) {
         await supabase.from('products').update({ depot_stock_quantity: r.prev }).eq('id', r.id);
       }
       if (!isDemoMode && activeBusiness?.id) await fetchData();
-      showAppToast('ডিলিট করতে সমস্যা: ' + err.message, 'error');
+      showAppToast(friendlyErrorMessage(err, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -368,6 +408,11 @@ export default function DepotBonusPage({ onBack }: Props) {
 
         {isLoading ? (
           <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+        ) : loadError ? (
+          <div>
+            <p className="text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 text-center">{loadError}</p>
+            <LoadErrorState onRetry={fetchData} />
+          </div>
         ) : filteredEntries.length === 0 ? (
           <div className="text-center text-da-textMuted mt-10 text-sm font-bold">
             {activeTab === 'inward' ? 'কোম্পানি থেকে কোনো বোনাস এন্ট্রি পাওয়া যায়নি' : 'ডিলারদের কোনো বোনাস বিতরণের তথ্য পাওয়া যায়নি'}
@@ -563,7 +608,8 @@ export default function DepotBonusPage({ onBack }: Props) {
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               <button
                 onClick={() => setDeleteConfirmId(selectedEntry.id)}
-                className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition"
+                disabled={isDeleting}
+                className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50 disabled:pointer-events-none"
               >
                 <Trash2 size={14} /> ডিলিট
               </button>
@@ -580,8 +626,8 @@ export default function DepotBonusPage({ onBack }: Props) {
             <h3 className="font-bold text-sm text-gray-800 mb-1">বোনাস এন্ট্রি ডিলিট করবেন?</h3>
             <p className="text-xs text-gray-500 mb-4">ডিলিট করলে এই মালের স্টক পূর্বের অবস্থায় ফিরে যাবে।</p>
             <div className="flex gap-2">
-              <button onClick={() => setDeleteConfirmId(null)} className="flex-1 bg-white border py-2 rounded-xl font-bold text-xs">বাতিল</button>
-              <button onClick={handleDeleteEntry} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold text-xs">ডিলিট করুন</button>
+              <button onClick={() => setDeleteConfirmId(null)} disabled={isDeleting} className="flex-1 bg-white border py-2 rounded-xl font-bold text-xs disabled:opacity-50 disabled:pointer-events-none">বাতিল</button>
+              <button onClick={handleDeleteEntry} disabled={isDeleting} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold text-xs flex justify-center items-center disabled:opacity-50 disabled:pointer-events-none">{isDeleting ? <Loader2 size={14} className="animate-spin" /> : 'ডিলিট করুন'}</button>
             </div>
           </div>
         </div>

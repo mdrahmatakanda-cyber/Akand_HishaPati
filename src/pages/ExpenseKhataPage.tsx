@@ -1,5 +1,5 @@
 import { useState, useEffect, } from 'react';
-import { FileText, Plus, Loader2, X, Clock, Banknote } from 'lucide-react';
+import { FileText, Plus, Loader2, X, Clock, Banknote, Trash2 } from 'lucide-react';
 import { toBangla, toMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -149,8 +149,16 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
                     <p className="text-[11px] text-gray-500 mt-0.5">{item.date}</p>
                   </div>
                 </div>
-                <div className="text-right">
+                <div className="text-right flex items-center gap-2">
                   <p className="font-black text-red-500">{toBangla(item.amount)} ৳</p>
+                  <button aria-label="খরচ ডিলিট" onClick={async () => {
+                    if (!window.confirm('এই খরচ রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return;
+                    try {
+                      if (isDemoMode) { const i = demoExpenses.findIndex((e: any) => String(e.id) === String(item.id)); if (i >= 0) demoExpenses.splice(i, 1); }
+                      else { const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
+                      showAppToast('খরচ রিসাইকেল বিনে সরানো হয়েছে', 'success'); fetchExpenses();
+                    } catch (e: any) { showAppToast('ডিলিট হয়নি: ' + e.message, 'error'); }
+                  }} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
                 </div>
               </div>
             ))}

@@ -5,13 +5,13 @@ import {
   Package, Users, Truck, ChevronDown, Loader2,
   Banknote, X, ArrowRightLeft, RefreshCw, Info, Building2,
 } from 'lucide-react';
-import { toBangla, formatMoney } from '../lib/utils';
+import { toBangla, formatMoney, toMoney, toSignedMoney, friendlyErrorMessage, localDateStr } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoDeletedItems } from '../lib/demoData';
+import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader } from '../components/ui';
+import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -21,8 +21,8 @@ export const RECYCLE_TYPES: Record<
   string,
   { label: string; icon: any; table: string; nameField: string; amountField?: string }
 > = {
-  Sale:      { label: 'বিক্রি',      icon: FileText,        table: 'sales',     nameField: 'invoice_no',   amountField: 'grand_total' },
-  Purchase:  { label: 'ক্রয়',         icon: ShoppingBag,     table: 'purchases', nameField: 'invoice_no',   amountField: 'grand_total' },
+  Sale:      { label: 'বিক্রি',      icon: FileText,        table: 'sales',     nameField: 'receipt_no',   amountField: 'total_amount' },
+  Purchase:  { label: 'ক্রয়',         icon: ShoppingBag,     table: 'purchases', nameField: 'challan_no',   amountField: 'total_amount' },
   Product:   { label: 'প্রোডাক্ট',   icon: Package,         table: 'products',  nameField: 'name' },
   Customer:  { label: 'কাস্টমার',   icon: Users,           table: 'customers', nameField: 'name' },
   Supplier:  { label: 'সাপ্লায়ার',   icon: Truck,           table: 'suppliers', nameField: 'name' },
@@ -33,6 +33,22 @@ export const RECYCLE_TYPES: Record<
   Transfer:  { label: 'ট্রান্সফার',   icon: ArrowRightLeft, table: '', nameField: '' },
   Partner:   { label: 'পার্টনার',     icon: Users,           table: 'partners',  nameField: 'name' },
   Officer:   { label: 'অফিসার',       icon: Users,           table: 'employees', nameField: 'name' },
+  Cashbox:   { label: 'ক্যাশবক্স এন্ট্রি', icon: Banknote,    table: 'cashbox_transactions', nameField: 'title', amountField: 'amount' },
+  Bonus:     { label: 'বোনাস',         icon: Package,         table: 'bonus_entries', nameField: 'party_name' },
+  Warranty:  { label: 'ওয়ারেন্টি',    icon: FileText,        table: 'warranty_records', nameField: 'product_name' },
+  Market:    { label: 'মার্কেট',       icon: Building2,       table: 'markets',   nameField: 'name' },
+  MarketShop:{ label: 'মার্কেটের দোকান', icon: Building2,     table: 'market_shops', nameField: 'name' },
+  Category:  { label: 'ক্যাটাগরি',     icon: Package,         table: 'categories', nameField: 'name' },
+  Loan:      { label: 'ঋণ',            icon: Banknote,        table: 'loans',     nameField: 'party_name', amountField: 'amount' },
+  LoanPayment:{ label: 'ঋণের কিস্তি',  icon: Banknote,        table: 'loan_payments', nameField: 'note', amountField: 'amount' },
+  DuePayment:{ label: 'বাকি আদায়/পরিশোধ', icon: Banknote,    table: 'due_payments', nameField: 'party_name', amountField: 'amount' },
+  DealerLedger:{ label: 'ডিলার লেজার', icon: FileText,        table: 'depot_dealer_ledger', nameField: 'notes', amountField: 'total_amount' },
+  CompanyLedger:{ label: 'কোম্পানি লেজার', icon: FileText,    table: 'depot_company_ledger', nameField: 'notes', amountField: 'amount' },
+  PartnerTx: { label: 'পার্টনার লেনদেন', icon: Banknote,      table: 'partner_transactions', nameField: 'note', amountField: 'amount' },
+  OfficerTx: { label: 'অফিসার লেনদেন', icon: Banknote,       table: 'officer_transactions', nameField: 'note', amountField: 'amount' },
+  Expired:   { label: 'মেয়াদোত্তীর্ণ', icon: Package,         table: 'expired_items', nameField: 'product_name' },
+  Notification:{ label: 'নোটিফিকেশন', icon: FileText,        table: 'notifications', nameField: 'title' },
+  Role:      { label: 'পদবী',          icon: Users,           table: 'custom_roles', nameField: 'name' },
 };
 
 type TransferCfg = {
@@ -130,17 +146,28 @@ export default function RecycleBinPage({ onBack }: Props) {
         const results = await Promise.all([
           ...simpleTypes.map(async ([type, cfg]) => {
             try {
-              const { data, error } = await supabase
+              let res: any = await supabase
                 .from(cfg.table)
                 .select('*')
                 .in('business_id', allBizIds.length ? allBizIds : [bizId])
                 .not('deleted_at', 'is', null);
+              if (res.error && /business_id/.test(String(res.error.message || ''))) {
+                res = await supabase.from(cfg.table).select('*').not('deleted_at', 'is', null);
+              }
+              const { data, error } = res;
               if (error) return [];
               return (data || []).map((row: any) => ({
                 id: row.id,
                 type,
                 sourceTable: cfg.table,
-                name: row[cfg.nameField] || row.name || row.title || row.invoice_no || row.receipt_no || `${cfg.label} (নাম দেওয়া হয়নি)`,
+                // নাম/অঙ্ক আসল field থেকে: বিক্রি receipt_no, ক্রয়
+                // challan_no, অঙ্ক total_amount (invoice_no/grand_total
+                // নামে কোনো কলাম নেই — আগে নাম/অঙ্ক ফাঁকা আসত)।
+                name: type === 'Sale'
+                  ? (row.receipt_no ? `বিক্রি রসিদ #${row.receipt_no}` : `বিক্রি #${String(row.id).slice(0, 6).toUpperCase()}`)
+                  : type === 'Purchase'
+                    ? (row.challan_no ? `ক্রয় চালান #${row.challan_no}` : row.receipt_no ? `ক্রয় রসিদ #${row.receipt_no}` : `ক্রয় #${String(row.id).slice(0, 6).toUpperCase()}`)
+                    : row[cfg.nameField] || row.name || row.title || `${cfg.label} (নাম দেওয়া হয়নি)`,
                 amount: cfg.amountField ? Number(row[cfg.amountField] || 0) : 0,
                 deletedAt: row.deleted_at,
                 rawDeletedAt: new Date(row.deleted_at).getTime(),
@@ -165,7 +192,7 @@ export default function RecycleBinPage({ onBack }: Props) {
         setItems(results.flat().sort((a, b) => b.rawDeletedAt - a.rawDeletedAt));
       }
     } catch (err: any) {
-      showToast('ডাটা লোডে সমস্যা: ' + err.message, 'error');
+      showToast(friendlyErrorMessage(err, 'ডাটা লোড করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsLoading(false);
     }
@@ -206,18 +233,302 @@ export default function RecycleBinPage({ onBack }: Props) {
   };
 
   /* ============== ACTIONS ============== */
+
+  const parseCompanyMarker = (note: string) => {
+    const m = String(note || '').match(/\[কোম্পানি-হিসাব: id=([^;\]]+)(?:;name=([^;\]]*))?(?:;advance=(\d+);pawna=(\d+);excess=(\d+))?\]/);
+    if (!m) return null;
+    return {
+      id: m[1], name: m[2] || '',
+      advance: m[3] !== undefined ? Number(m[3]) : null,
+      pawna: m[4] !== undefined ? Number(m[4]) : null,
+      excess: m[5] !== undefined ? Number(m[5]) : null,
+    };
+  };
+
+  // বিক্রি/ক্রয় পুনরুদ্ধার: ডিলিটের (TransactionDetailsPage) ঠিক
+  // বিপরীত হিসাব আবার প্রয়োগ হয় — items থেকে স্টক (একই পণ্যের
+  // লাইন যোগ করে), পার্টি/ডিলার/কোম্পানির ব্যালেন্স, আর ডিলার/
+  // কোম্পানির adjustment লেজার। কোনো ধাপে অনিশ্চয়তা থাকলে
+  // (ডিলার খুঁজে না পাওয়া/একাধিক, পার্টি নেই, স্টক ঋণাত্মক হতো)
+  // পুনরুদ্ধার বন্ধ করে স্পষ্ট কারণ দেখানো হয় — ভুল হিসাব নয়।
+  // মাঝপথে ব্যর্থ হলে প্রয়োগ করা ধাপগুলো উল্টে আগের অবস্থায়
+  // ফেরানো হয় (deleted_at-সহ)।
+  const restoreSalePurchase = async (item: any) => {
+    const isSale = item.type === 'Sale';
+    const table = isSale ? 'sales' : 'purchases';
+    const itemsTable = isSale ? 'sale_items' : 'purchase_items';
+    const fkCol = isSale ? 'sale_id' : 'purchase_id';
+    const label = isSale ? 'বিক্রি' : 'ক্রয়';
+
+    const { data: row, error: rowErr } = await supabase.from(table).select('*').eq('id', item.id).maybeSingle();
+    if (rowErr) throw rowErr;
+    if (!row) throw new Error(`এই ${label}টি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।`);
+    if (!(row as any).deleted_at) throw new Error(`এই ${label}টি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।`);
+    const bizId = (row as any).business_id || activeBusiness?.id;
+    const isDepotTx = !!(row as any).is_depot;
+    const total = toMoney((row as any).total_amount);
+    const paid = toMoney((row as any).paid_amount);
+    const receiptLabel = (row as any).receipt_no || (row as any).challan_no || String(item.id).slice(0, 6).toUpperCase();
+
+    const { data: itemRows, error: itemsErr } = await supabase.from(itemsTable).select('*').eq(fkCol, item.id);
+    if (itemsErr) throw itemsErr;
+    const qtyByProduct = new Map<string, number>();
+    (itemRows || []).forEach((it: any) => {
+      if (!it.product_id || Number(it.quantity) <= 0) return;
+      qtyByProduct.set(String(it.product_id), (qtyByProduct.get(String(it.product_id)) || 0) + Number(it.quantity));
+    });
+
+    // পার্টি নির্ধারণ — TransactionDetailsPage.resolveParty-র একই নিয়ম।
+    let party: { table: string; id: string; kind: string; marker?: any } | null = null;
+    if (isSale && isDepotTx) {
+      if ((row as any).dealer_id) {
+        party = { table: 'dealers', id: (row as any).dealer_id, kind: 'dealer' };
+      } else {
+        const m = String((row as any).note || '').match(/ডিলার:\s*([^|]+)/);
+        const dealerName = m ? m[1].trim() : '';
+        if (!dealerName) throw new Error('এই ডিপো বিক্রির ডিলার খুঁজে পাওয়া যাচ্ছে না (নোটে ডিলারের নাম নেই) — হিসাব মেলানো ছাড়া পুনরুদ্ধার বন্ধ রাখা হলো।');
+        const { data: dealerRows, error: dealerErr } = await supabase.from('dealers').select('id, name')
+          .eq('business_id', bizId).eq('name', dealerName).is('deleted_at', null);
+        if (dealerErr) throw dealerErr;
+        if (!dealerRows || dealerRows.length === 0) throw new Error(`ডিলার "${dealerName}" খুঁজে পাওয়া যায়নি — হিসাব মেলানো ছাড়া পুনরুদ্ধার বন্ধ রাখা হলো।`);
+        if (dealerRows.length > 1) throw new Error(`"${dealerName}" নামে একাধিক ডিলার আছে — কোনজনের বাকি বদলাবে তা নিশ্চিত নয় বলে পুনরুদ্ধার বন্ধ রাখা হলো।`);
+        party = { table: 'dealers', id: dealerRows[0].id, kind: 'dealer' };
+      }
+    } else if (!isSale) {
+      const marker = parseCompanyMarker((row as any).note || '');
+      const companyId = (row as any).company_id || marker?.id;
+      if (companyId) party = { table: 'companies', id: companyId, kind: 'company', marker };
+      else if ((row as any).supplier_id) party = { table: 'suppliers', id: (row as any).supplier_id, kind: 'supplier' };
+    } else if ((row as any).customer_id) {
+      party = { table: 'customers', id: (row as any).customer_id, kind: 'customer' };
+    }
+
+    // ব্যালেন্সের delta: ডিলিটে যা কমেছিল, পুনরুদ্ধারে তাই বাড়ে।
+    let delta = 0;
+    if (party) {
+      delta = party.kind === 'company'
+        ? (party.marker && party.marker.advance !== null
+            ? party.marker.advance + (party.marker.excess || 0)
+            : total)
+        : total - paid;
+      // পার্টি সত্যিই আছে কি না আগেই যাচাই — না থাকলে বন্ধ।
+      const { data: partyRow, error: partyErr } = await supabase.from(party.table)
+        .select('id, due_balance').eq('id', party.id).maybeSingle();
+      if (partyErr) throw partyErr;
+      if (!partyRow) throw new Error('এই লেনদেনের পার্টি আর পাওয়া যাচ্ছে না — হিসাব মেলানো ছাড়া পুনরুদ্ধার বন্ধ রাখা হলো।');
+    }
+
+    // স্টক পরিকল্পনা (তাজা স্টকে): বিক্রি ফিরলে স্টক কমে, ক্রয়
+    // ফিরলে স্টক বাড়ে। ঋণাত্মক হলে বন্ধ।
+    const stockCol = isDepotTx ? 'depot_stock_quantity' : 'stock_quantity';
+    const stockPlan: { productId: string; prev: number; next: number }[] = [];
+    for (const [productId, qty] of qtyByProduct) {
+      const { data: prod, error: prodErr } = await supabase.from('products')
+        .select(`id, name, ${stockCol}`).eq('id', productId).maybeSingle();
+      if (prodErr) throw prodErr;
+      if (!prod) throw new Error('এই লেনদেনের একটি পণ্য আর পাওয়া যাচ্ছে না — স্টক মেলানো ছাড়া পুনরুদ্ধার বন্ধ রাখা হলো।');
+      const prev = Number((prod as any)[stockCol] || 0);
+      const next = isSale ? prev - qty : prev + qty;
+      if (next < 0) throw new Error(`${(prod as any).name || 'পণ্য'}: স্টকে আছে ${toBangla(prev)}টি — এই ${label} পুনরুদ্ধার করলে স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
+      stockPlan.push({ productId, prev, next });
+    }
+
+    // প্রয়োগ — প্রথমে deleted_at শর্তসহ দাবি (দ্বিগুণ পুনরুদ্ধার
+    // আটকাতে), তারপর স্টক/ব্যালেন্স/লেজার; ব্যর্থ হলে সব উল্টো।
+    const appliedStock: { productId: string; prev: number }[] = [];
+    let appliedBalance: { prev: number } | null = null;
+    const appliedLedgers: { table: string; id: string }[] = [];
+    let claimed = false;
+    try {
+      const { data: claimRows, error: claimErr } = await supabase.from(table)
+        .update({ deleted_at: null }).eq('id', item.id).not('deleted_at', 'is', null).select('id');
+      if (claimErr) throw claimErr;
+      if (!claimRows || claimRows.length === 0) throw new Error(`এই ${label}টি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।`);
+      claimed = true;
+
+      for (const sp of stockPlan) {
+        const { data: updRows, error: stockErr } = await supabase.from('products')
+          .update({ [stockCol]: sp.next }).eq('id', sp.productId).select('id');
+        if (stockErr) throw stockErr;
+        if (!updRows || updRows.length === 0) throw new Error('পণ্যের স্টক আপডেট হয়নি — পুনরুদ্ধার বাতিল করা হলো।');
+        appliedStock.push({ productId: sp.productId, prev: sp.prev });
+      }
+
+      if (party && delta !== 0) {
+        const { data: freshRow, error: freshErr } = await supabase.from(party.table)
+          .select('due_balance').eq('id', party.id).single();
+        if (freshErr) throw freshErr;
+        const freshDue = toSignedMoney((freshRow as any)?.due_balance);
+        const { data: updRows, error: balErr } = await supabase.from(party.table)
+          .update({ due_balance: freshDue + delta })
+          .eq('id', party.id).eq('due_balance', freshDue).select('id');
+        if (balErr) throw balErr;
+        if (!updRows || updRows.length === 0) throw new Error('পার্টির ব্যালেন্স এর মধ্যে বদলে গেছে — পুনরুদ্ধার বাতিল করা হলো, আবার চেষ্টা করুন।');
+        appliedBalance = { prev: freshDue };
+
+        if (party.kind === 'dealer') {
+          const { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([{
+            business_id: bizId, dealer_id: party.id, product_id: null,
+            entry_type: 'adjustment', is_damaged: false, quantity: 0,
+            total_amount: delta, paid_amount: 0,
+            notes: `লেনদেন পুনরুদ্ধার সমন্বয় (${label} ${receiptLabel}): মোট ৳${total}, জমা ৳${paid}`,
+            entry_date: localDateStr(),
+          }]).select('id').single();
+          if (ledErr) throw ledErr;
+          if ((ledData as any)?.id) appliedLedgers.push({ table: 'depot_dealer_ledger', id: (ledData as any).id });
+        } else if (party.kind === 'company') {
+          const { data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([{
+            business_id: bizId, company_id: party.id, dealer_id: null, product_id: null,
+            entry_type: 'adjustment', category: 'adjustment', quantity: 0,
+            amount: delta,
+            notes: `লেনদেন পুনরুদ্ধার সমন্বয় (${label} ${receiptLabel}): মোট ৳${total}, জমা ৳${paid}`,
+            entry_date: localDateStr(),
+          }]).select('id').single();
+          if (ledErr) throw ledErr;
+          if ((ledData as any)?.id) appliedLedgers.push({ table: 'depot_company_ledger', id: (ledData as any).id });
+          if (party.marker?.pawna) {
+            const { data: pawnaData, error: pawnaErr } = await supabase.from('depot_company_ledger').insert([{
+              business_id: bizId, company_id: party.id, dealer_id: null, product_id: null,
+              entry_type: 'goods_receipt', category: 'goods_receipt', quantity: 0,
+              amount: party.marker.pawna,
+              notes: `মাল গ্রহণ পুনরুদ্ধার — পাওনা সমন্বয় ফেরত (ক্রয় ${receiptLabel})`,
+              entry_date: localDateStr(),
+            }]).select('id').single();
+            if (pawnaErr) throw pawnaErr;
+            if ((pawnaData as any)?.id) appliedLedgers.push({ table: 'depot_company_ledger', id: (pawnaData as any).id });
+          }
+        }
+      }
+    } catch (applyErr: any) {
+      // ক্ষতিপূরণমূলক rollback — প্রয়োগ করা ধাপ উল্টে, deleted_at ফেরত।
+      for (const l of appliedLedgers.reverse()) {
+        await supabase.from(l.table).delete().eq('id', l.id);
+      }
+      if (party && appliedBalance) {
+        await supabase.from(party.table).update({ due_balance: appliedBalance.prev }).eq('id', party.id);
+      }
+      for (const sp of appliedStock.reverse()) {
+        await supabase.from('products').update({ [stockCol]: sp.prev }).eq('id', sp.productId);
+      }
+      if (claimed) {
+        await supabase.from(table).update({ deleted_at: (row as any).deleted_at }).eq('id', item.id);
+      }
+      throw new Error(`পুনরুদ্ধার হয়নি — হিসাব আগের অবস্থায় ফেরানো হয়েছে। ${friendlyErrorMessage(applyErr, 'আবার চেষ্টা করুন।')}`);
+    }
+  };
+
   const handleRestore = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || isProcessing) return;
     setIsProcessing(true);
     try {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
-      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
-      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
-        const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
-        if (table) {
-          const { error } = await supabase.from(table).update({ deleted_at: null }).eq('id', selectedItem.id);
+        if (selectedItem.type === 'Sale' || selectedItem.type === 'Purchase') {
+          await restoreSalePurchase(selectedItem);
+        } else if (selectedItem.type === 'Bonus') {
+          // বোনাস ডিলিটে স্টক উল্টেছিল — ফেরালে আবার প্রয়োগ।
+          const { data: entry, error: entryErr } = await supabase.from('bonus_entries')
+            .select('*').eq('id', selectedItem.id).maybeSingle();
+          if (entryErr) throw entryErr;
+          if (!entry || !(entry as any).deleted_at) throw new Error('বোনাস এন্ট্রিটি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+          const { data: bonusItems, error: itemsErr } = await supabase.from('bonus_items')
+            .select('*').eq('bonus_entry_id', selectedItem.id);
+          const items = itemsErr ? [] : (bonusItems || []);
+          const qtyByProduct = new Map<string, number>();
+          items.forEach((it: any) => {
+            if (!it.product_id) return;
+            qtyByProduct.set(String(it.product_id), (qtyByProduct.get(String(it.product_id)) || 0) + Number(it.quantity || 0));
+          });
+          const applied: { id: string; prev: number }[] = [];
+          try {
+            const { data: claimRows, error: claimErr } = await supabase.from('bonus_entries')
+              .update({ deleted_at: null }).eq('id', selectedItem.id).not('deleted_at', 'is', null).select('id');
+            if (claimErr) throw claimErr;
+            if (!claimRows?.length) throw new Error('বোনাস এন্ট্রিটি আগেই পুনরুদ্ধার হয়েছে।');
+            for (const [productId, qty] of qtyByProduct) {
+              const { data: prod, error: prodErr } = await supabase.from('products')
+                .select('id, depot_stock_quantity').eq('id', productId).maybeSingle();
+              if (prodErr) throw prodErr;
+              if (!prod) throw new Error('বোনাসের একটি পণ্য আর পাওয়া যাচ্ছে না — পুনরুদ্ধার বন্ধ রাখা হলো।');
+              const prev = Number((prod as any).depot_stock_quantity || 0);
+              const next = (entry as any).entry_type === 'inward' ? prev + qty : prev - qty;
+              if (next < 0) throw new Error('স্টক ঋণাত্মক হয়ে যেত বলে বোনাস পুনরুদ্ধার বন্ধ রাখা হলো।');
+              const { error: stockErr } = await supabase.from('products')
+                .update({ depot_stock_quantity: next }).eq('id', productId);
+              if (stockErr) throw stockErr;
+              applied.push({ id: productId, prev });
+            }
+          } catch (bonusErr) {
+            for (const a of applied.reverse()) {
+              await supabase.from('products').update({ depot_stock_quantity: a.prev }).eq('id', a.id);
+            }
+            await supabase.from('bonus_entries')
+              .update({ deleted_at: (entry as any).deleted_at }).eq('id', selectedItem.id);
+            throw bonusErr;
+          }
+        } else if (selectedItem.type === 'DuePayment') {
+          // আদায় ডিলিটে দলিল/ব্যালান্স উল্টেছিল — ফেরালে আবার প্রয়োগ।
+          const { data: pay, error: payErr } = await supabase.from('due_payments')
+            .select('*').eq('id', selectedItem.id).maybeSingle();
+          if (payErr) throw payErr;
+          if (!pay || !(pay as any).deleted_at) throw new Error('আদায়টি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+          const amount = Math.round(Number((pay as any).amount || 0));
+          const allocations: { doc_id: string; amount: number }[] =
+            Array.isArray((pay as any).allocations) ? (pay as any).allocations : [];
+          const docTable = (pay as any).direction === 'in' ? 'sales' : 'purchases';
+          const applied: { id: string; paid: number; due: number }[] = [];
+          let partyPrev: number | null = null;
+          const partyTable = (pay as any).party_kind === 'supplier' ? 'suppliers' : 'customers';
+          try {
+            for (const a of allocations) {
+              const alloc = Math.round(Number(a.amount || 0));
+              const { data: doc, error: docErr } = await supabase.from(docTable)
+                .select('id, paid_amount, due_amount, deleted_at').eq('id', a.doc_id).maybeSingle();
+              if (docErr) throw docErr;
+              if (!doc || (doc as any).deleted_at) throw new Error('মূল দলিল পাওয়া যাচ্ছে না — পুনরুদ্ধার বন্ধ রাখা হলো।');
+              const paid = Math.round(Number((doc as any).paid_amount || 0));
+              const due = Math.round(Number((doc as any).due_amount || 0));
+              if (due < alloc) throw new Error('দলিলের বাকি এর মধ্যে বদলে গেছে — পুনরুদ্ধার বন্ধ রাখা হলো।');
+              const { data: rows, error } = await supabase.from(docTable)
+                .update({ paid_amount: paid + alloc, due_amount: due - alloc })
+                .eq('id', a.doc_id).eq('due_amount', (doc as any).due_amount).select('id');
+              if (error) throw error;
+              if (!rows?.length) throw new Error('দলিল এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+              applied.push({ id: a.doc_id, paid, due });
+            }
+            if ((pay as any).party_id) {
+              const { data: party, error: pErr } = await supabase.from(partyTable)
+                .select('due_balance').eq('id', (pay as any).party_id).single();
+              if (pErr) throw pErr;
+              partyPrev = Math.round(Number((party as any).due_balance || 0));
+              const { data: rows, error } = await supabase.from(partyTable)
+                .update({ due_balance: partyPrev - amount })
+                .eq('id', (pay as any).party_id).eq('due_balance', (party as any).due_balance).select('id');
+              if (error) throw error;
+              if (!rows?.length) throw new Error('পার্টির ব্যালান্স এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+            }
+            const { data: claimRows, error: claimErr } = await supabase.from('due_payments')
+              .update({ deleted_at: null }).eq('id', selectedItem.id).not('deleted_at', 'is', null).select('id');
+            if (claimErr) throw claimErr;
+            if (!claimRows?.length) throw new Error('আদায়টি আগেই পুনরুদ্ধার হয়েছে।');
+          } catch (restoreErr) {
+            for (const a of applied.reverse()) {
+              await supabase.from(docTable).update({ paid_amount: a.paid, due_amount: a.due }).eq('id', a.id);
+            }
+            if (partyPrev !== null && (pay as any).party_id) {
+              await supabase.from(partyTable).update({ due_balance: partyPrev }).eq('id', (pay as any).party_id);
+            }
+            throw restoreErr;
+          }
+        } else if (selectedItem.type === 'DealerLedger' || selectedItem.type === 'CompanyLedger') {
+          throw new Error('লেজার এন্ট্রি সরাসরি ফেরানো যাবে না — হিসাব মেলাতে সংশ্লিষ্ট প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
+        } else {
+          const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
+          if (!table) throw new Error('এই ধরনের ডাটা পুনরুদ্ধার করা যাচ্ছে না।');
+          const { data: updRows, error } = await supabase.from(table)
+            .update({ deleted_at: null }).eq('id', selectedItem.id).not('deleted_at', 'is', null).select('id');
           if (error) throw error;
+          if (!updRows || updRows.length === 0) throw new Error('ডাটাটি আগেই পুনরুদ্ধার হয়েছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
 
           // যদি টাইপ 'Partner' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
           if (selectedItem.type === 'Partner') {
@@ -225,7 +536,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               .from('partner_transactions')
               .update({ deleted_at: null })
               .eq('partner_id', selectedItem.id);
-            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু পার্টনার লেনদেন ফেরেনি: ' + childErr.message);
+            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু পার্টনার লেনদেন ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
           }
 
           // ✅ যদি টাইপ 'Officer' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
@@ -234,86 +545,133 @@ export default function RecycleBinPage({ onBack }: Props) {
               .from('officer_transactions')
               .update({ deleted_at: null })
               .eq('employee_id', selectedItem.id);
-            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু অফিসার লেনদেন ফেরেনি: ' + childErr.message);
+            if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু অফিসার লেনদেন ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
           }
         }
       }
-      setItems((prev) => prev.filter((i) => i.id !== selectedItem.id));
+      if (isDemoMode && selectedItem.type === 'Loan') demoRestoreLoan(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'LoanPayment') demoRestoreLoanPayment(selectedItem.id);
+      setItems((prev) => prev.filter((i) => !(i.id === selectedItem.id && i.type === selectedItem.type)));
       showToast(`"${selectedItem.name}" সম্পূর্ণ তথ্যসহ পুনরুদ্ধার হয়েছে!`, 'success');
       setIsRestoreModalOpen(false);
       setSelectedItem(null);
     } catch (err: any) {
-      showToast('সমস্যা: ' + err.message, 'error');
+      showToast(friendlyErrorMessage(err), 'error');
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || isProcessing) return;
     setIsProcessing(true);
     try {
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
         const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
-        if (table) {
-          // যদি পার্টনার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
-          if (selectedItem.type === 'Partner') {
-            const { error: childErr } = await supabase
-              .from('partner_transactions')
-              .delete()
-              .eq('partner_id', selectedItem.id);
-            if (childErr) throw childErr;
-          }
+        if (!table) throw new Error('এই ধরনের ডাটা মুছা যাচ্ছে না।');
+        // যদি পার্টনার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
+        if (selectedItem.type === 'Partner') {
+          const { error: childErr } = await supabase
+            .from('partner_transactions')
+            .delete()
+            .eq('partner_id', selectedItem.id);
+          if (childErr) throw childErr;
+        }
 
-          // ✅ যদি অফিসার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
-          if (selectedItem.type === 'Officer') {
-            const { error: childErr } = await supabase
-              .from('officer_transactions')
-              .delete()
-              .eq('employee_id', selectedItem.id);
-            if (childErr) throw childErr;
-          }
+        // ✅ যদি অফিসার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
+        if (selectedItem.type === 'Officer') {
+          const { error: childErr } = await supabase
+            .from('officer_transactions')
+            .delete()
+            .eq('employee_id', selectedItem.id);
+          if (childErr) throw childErr;
+        }
 
-          const { error } = await supabase.from(table).delete().eq('id', selectedItem.id);
-          if (error) throw error;
+        // child row আগে — FK-তে মূল row আটকাবে না, orphan-ও থাকবে না।
+        const childMap: Record<string, [string, string]> = {
+          Sale: ['sale_items', 'sale_id'], Purchase: ['purchase_items', 'purchase_id'],
+          Loan: ['loan_payments', 'loan_id'], Bonus: ['bonus_items', 'bonus_entry_id'],
+          Market: ['market_shops', 'market_id'],
+        };
+        const child = childMap[selectedItem.type];
+        if (child) {
+          const { error: childErr } = await supabase.from(child[0]).delete().eq(child[1], selectedItem.id);
+          if (childErr && !/does not exist|schema cache/i.test(String(childErr.message || ''))) throw childErr;
+        }
+        const { data: delRows, error } = await supabase.from(table)
+          .delete().eq('id', selectedItem.id).not('deleted_at', 'is', null).select('id');
+        if (error) throw error;
+        if (!delRows || delRows.length === 0) throw new Error('ডাটাটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+      }
+      if (isDemoMode && selectedItem.type === 'Loan') {
+        const li = demoLoans.findIndex((l) => String(l.id) === String(selectedItem.id));
+        if (li >= 0) demoLoans.splice(li, 1);
+        for (let i = demoLoanPayments.length - 1; i >= 0; i--) {
+          if (String(demoLoanPayments[i].loan_id) === String(selectedItem.id)) demoLoanPayments.splice(i, 1);
         }
       }
-      setItems((prev) => prev.filter((i) => i.id !== selectedItem.id));
+      if (isDemoMode && selectedItem.type === 'LoanPayment') {
+        const pi = demoLoanPayments.findIndex((x) => String(x.id) === String(selectedItem.id));
+        if (pi >= 0) demoLoanPayments.splice(pi, 1);
+      }
+      if (isDemoMode) {
+        const di = demoDeletedItems.findIndex((d: any) => String(d.id) === String(selectedItem.id) && d.type === selectedItem.type);
+        if (di >= 0) demoDeletedItems.splice(di, 1);
+      }
+      setItems((prev) => prev.filter((i) => !(i.id === selectedItem.id && i.type === selectedItem.type)));
       showToast('ডাটা স্থায়ীভাবে মুছে ফেলা হয়েছে!', 'success');
       setIsDeleteModalOpen(false);
       setSelectedItem(null);
     } catch (err: any) {
-      showToast('সমস্যা: ' + err.message, 'error');
+      showToast(friendlyErrorMessage(err), 'error');
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleClearAll = async () => {
+    if (isProcessing) return;
     setIsProcessing(true);
     try {
+      if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
         const groups = items.reduce<Record<string, string[]>>((acc, it) => {
           const t = it.sourceTable || RECYCLE_TYPES[it.type]?.table;
           if (t) (acc[t] = acc[t] || []).push(it.id);
           return acc;
         }, {});
+        const expected = Object.values(groups).reduce((a, ids) => a + ids.length, 0);
+        // পার্টনার/অফিসারের লেনদেন আগে — নাহলে FK-তে মূল row মুছত না।
+        if (groups['partners']?.length) {
+          const { error: childErr } = await supabase.from('partner_transactions').delete().in('partner_id', groups['partners']);
+          if (childErr) throw childErr;
+        }
+        if (groups['employees']?.length) {
+          const { error: childErr } = await supabase.from('officer_transactions').delete().in('employee_id', groups['employees']);
+          if (childErr) throw childErr;
+        }
         let deletedCount = 0;
         for (const [table, ids] of Object.entries(groups)) {
           if (!ids.length) continue;
-          const { error } = await supabase.from(table).delete().in('id', ids);
+          const { data: delRows, error } = await supabase.from(table)
+            .delete().in('id', ids).not('deleted_at', 'is', null).select('id');
           if (error) {
             await fetchDeletedItems();
-            throw new Error(`আংশিক মুছেছে (${deletedCount}টি), বাকিগুলো রয়ে গেছে: ${error.message}`);
+            throw new Error(`আংশিক মুছেছে (${toBangla(deletedCount)}টি), বাকিগুলো রয়ে গেছে — ${friendlyErrorMessage(error, 'আবার চেষ্টা করুন।')}`);
           }
-          deletedCount += ids.length;
+          deletedCount += (delRows || []).length;
+        }
+        if (deletedCount < expected) {
+          await fetchDeletedItems();
+          throw new Error(`সব মুছেনি — ${toBangla(deletedCount)}টি মুছেছে, ${toBangla(expected - deletedCount)}টি রয়ে গেছে (আগেই মুছে/ফিরে গিয়ে থাকতে পারে)। তালিকা রিফ্রেশ করা হয়েছে।`);
         }
       }
       setItems([]);
       showToast('রিসাইকেল বিন খালি করা হয়েছে!', 'success');
       setIsClearAllModalOpen(false);
     } catch (err: any) {
-      showToast('সমস্যা: ' + err.message, 'error');
+      showToast(friendlyErrorMessage(err), 'error');
     } finally {
       setIsProcessing(false);
     }
@@ -460,7 +818,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               <p><strong>পুনরুদ্ধার:</strong> ডাটাটি আবার মূল জায়গায় ফিরিয়ে আনা হয় (soft-restore)।</p>
               <p><strong>স্থায়ীভাবে মুছুন:</strong> ডাটাবেস থেকে চিরতরে মুছে যায় — আর ফেরানো যাবে না।</p>
               <p><strong>সব মুছুন:</strong> রিসাইকেল বিনের সব ডাটা একবারে স্থায়ীভাবে মুছে ফেলে।</p>
-              <p className="text-[11px] text-gray-500 italic">টিপস: সার্চ ও ফিল্টার দিয়ে দ্রুত নির্দিষ্ট ডাটা খুঁজে বের করুন।</p>
+              <InfoTip text="টিপস: সার্চ ও ফিল্টার দিয়ে দ্রুত নির্দিষ্ট ডাটা খুঁজে বের করুন।" />
             </div>
             <div className="p-3 border-t bg-gray-50">
               <button onClick={() => setIsHelpOpen(false)} className="w-full bg-da-depotBlue text-white py-2 rounded-xl font-bold text-sm">বুঝেছি</button>
@@ -480,6 +838,7 @@ export default function RecycleBinPage({ onBack }: Props) {
               <h2 className="font-bold text-lg text-gray-800">পুনরুদ্ধার করবেন?</h2>
               <p className="text-xs text-gray-600 mt-1">
                 আপনি কি <strong>{selectedItem.name}</strong> ডাটাটি পুনরুদ্ধার করতে চান?
+                {(selectedItem.type === 'Sale' || selectedItem.type === 'Purchase') && ' স্টক ও পার্টির বাকিও ডিলিটের আগের হিসাবে ফিরে যাবে।'}
               </p>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">

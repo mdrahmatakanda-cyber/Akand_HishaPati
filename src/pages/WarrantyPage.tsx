@@ -136,15 +136,13 @@ export default function WarrantyPage({ onBack }: Props) {
         if (!error && (!data || data.length === 0)) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই।');
         if (error) {
           if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
-            const { error: delErr } = await supabase.from('warranty_records').delete().eq('id', target.id);
-            if (delErr) throw delErr;
-            soft = false;
+            throw new Error('রিসাইকেল বিনের ব্যবস্থা এখনো চালু হয়নি — SQL ১১ চালান, তারপর ডিলিট হবে। স্থায়ীভাবে মোছা হয়নি।');
           } else throw error;
         }
         setItems(prev => prev.filter(x => x.id !== target.id));
       }
       setDeleteTarget(null);
-      showAppToast(soft ? `"${target.productName}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.productName}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+      showAppToast(soft ? `"${target.productName}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.productName}" রিসাইকেল বিনে গেছে।`, 'success');
     } catch (err: any) {
       showAppToast('মুছতে সমস্যা: ' + err.message, 'error');
     } finally { setIsDeleting(false); }

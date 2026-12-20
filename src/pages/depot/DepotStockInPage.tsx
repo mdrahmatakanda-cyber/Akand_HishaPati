@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { InfoTip } from '../../components/ui';
 import { Loader2, X, Gift, Trash2 } from 'lucide-react';
 import TransactionEngine, { fetchEngineData, type EngineProduct, type EngineParty } from '../../components/TransactionEngine';
 import { useAppContext } from '../../context/AppContext';
@@ -6,7 +7,7 @@ import { showAppToast } from '../../components/PremiumToast';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed } from '../../lib/db';
-import { toBangla, toMoney, toSignedMoney, clampQty, formatMoney } from '../../lib/utils';
+import { toBangla, toMoney, toSignedMoney, clampQty, formatMoney, qtyInputError } from '../../lib/utils';
 import { demoProducts, demoCompaniesList, demoRecordPurchase, demoRecordBonus, demoCompanyPawnaNet } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
@@ -31,6 +32,29 @@ const pawnaNetOf = (rows: any[]): number => {
   });
   return pawna - offset;
 };
+
+// ধাপ E — মাল গ্রহণের সমন্বয়-সূত্র একটাই: সেভ (handleFinalizeStockIn)
+// ও ধাপ ৩-এর নিট প্রিভিউ দুটোই এই ফাংশন ব্যবহার করে, দ্বিতীয় হিসাব
+// নয়। নিয়ম: মালের দাম প্রথমে অগ্রিম (due ঋণাত্মক অংশ) থেকে, তারপর
+// পাওনা খাতের নিট থেকে কাটে; বাকিটা (excess) বাকিতে যোগ হয়।
+// টন কমিশন পাওনায় যোগ হয় বলে pawnaNetAfter/netAfter-এ ধরা আছে।
+const tonCommissionOf = (totalTon: number, company: any): { rate: number; amount: number } => {
+  const rate = company
+    ? (totalTon <= 100 ? Number(company.commission_rate_upto_100 || 0) : Number(company.commission_rate_above_100 || 0))
+    : 0;
+  return { rate, amount: toMoney(totalTon * rate) };
+};
+const goodsReceiptSettlementOf = (finalTotal: number, due: number, pawnaNet: number, tonCommission = 0) => {
+  const advanceUsed = Math.min(finalTotal, Math.max(-due, 0));
+  const receivableUsed = Math.min(finalTotal - advanceUsed, Math.max(pawnaNet, 0));
+  const excess = finalTotal - advanceUsed - receivableUsed;
+  const dueNew = due + advanceUsed + excess;
+  const pawnaNetAfter = pawnaNet - receivableUsed + tonCommission;
+  return { advanceUsed, receivableUsed, excess, dueNew, tonCommission, pawnaNetAfter, netAfter: pawnaNetAfter - dueNew };
+};
+
+const normalizePartyName = (v: any): string =>
+  String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 const columnMissingError = (error: any): string => {
   const msg = String(error?.message || error || '');
@@ -94,7 +118,9 @@ export default function DepotStockInPage({ onBack }: Props) {
           if (compRes.error) throw compRes.error;
           setCompanies(dedupeNamed(compRes.data || [], activeBusiness.id));
         }
-      } catch (error) { console.error(error); } finally { setIsDataLoading(false); }
+      } catch (error: any) {
+        showAppToast('ডাটা লোড করতে সমস্যা হয়েছে: ' + (error?.message || error) + ' — পেজ আবার খুলে দেখুন।', 'error');
+      } finally { setIsDataLoading(false); }
     };
     load();
   }, [isDemoMode, activeBusiness?.id]);
@@ -119,7 +145,12 @@ export default function DepotStockInPage({ onBack }: Props) {
       if (!activeBusiness?.id) return;
       const { data, error } = await supabase.from('depot_company_ledger').select('*')
         .eq('business_id', activeBusiness.id).eq('company_id', companyId);
-      if (!cancelled) setCompanyPawnaNet(error ? null : pawnaNetOf(data || []));
+      if (!cancelled) {
+        if (error) {
+          setCompanyPawnaNet(null);
+          showAppToast(`সতর্কতা: কোম্পানির পাওনা হিসাব লোড হয়নি (${error.message}) — ব্যালান্স preview দেখানো যাচ্ছে না।`, 'error');
+        } else setCompanyPawnaNet(pawnaNetOf(data || []));
+      }
     };
     loadPawna();
     return () => { cancelled = true; };
@@ -127,13 +158,25 @@ export default function DepotStockInPage({ onBack }: Props) {
 
   const handleFinalizeStockIn = async (data: any) => {
     const finalTotal = toMoney(data.finalTotal);
+    // মালিকহীন বাকি নয়: মোট টাকা বাকি থাকলে (ডিপো মাল গ্রহণে নগদ
+    // পরিশোধের ঘর নেই, পুরো অঙ্কই বাকি) কোম্পানি অথবা তালিকার
+    // সাপ্লায়ার বাছতেই হবে। শুধু নাম টাইপ করলে purchase-এর বাকি
+    // কোনো পার্টির হিসাবে যেত না। throw করলে কার্ট থেকে যায়।
+    if (finalTotal > 0 && !selectedCompany) {
+      const supplierRow = suppliers.find(x => String(x.id) === String(data.partyId || ''));
+      const demoCompanyRow = isDemoMode
+        ? companies.find(c => String(c.id) === String(data.partyId || '')) : null;
+      const nameMatches = supplierRow
+        && normalizePartyName(data.partyName) === normalizePartyName(supplierRow.name);
+      if (!demoCompanyRow && !(supplierRow && nameMatches)) {
+        throw new Error('বাকি আছে — উপরে কোম্পানি বাছুন অথবা সাপ্লায়ার তালিকা থেকে সিলেক্ট করুন। শুধু নাম টাইপ করলে বাকি কোনো পার্টির হিসাবে যাবে না (মালিকহীন বাকি হবে)। কার্ট রাখা হলো — পার্টি বেছে আবার সেভ করুন।');
+      }
+    }
     const totalWeightKg = Number(data.totalWeightKg || 0);
     const totalTon = totalWeightKg / 1000;
-    // টন কমিশন: দুই ধাপের বিদ্যমান rate, পুরো টনের ওপর, পূর্ণ টাকা।
-    const commissionRate = selectedCompany
-      ? (totalTon <= 100 ? Number(selectedCompany.commission_rate_upto_100 || 0) : Number(selectedCompany.commission_rate_above_100 || 0))
-      : 0;
-    const tonCommission = toMoney(totalTon * commissionRate);
+    // টন কমিশন: দুই ধাপের বিদ্যমান rate, পুরো টনের ওপর, পূর্ণ টাকা
+    // (প্রিভিউর সঙ্গে একই tonCommissionOf সূত্র)।
+    const { rate: commissionRate, amount: tonCommission } = tonCommissionOf(totalTon, selectedCompany);
 
     if (selectedCompany && tonCommission <= 0) {
       // M-8: টন কমিশন নীরবে ০ হবে না — কারণসহ সতর্কবার্তা।
@@ -221,8 +264,8 @@ export default function DepotStockInPage({ onBack }: Props) {
     });
 
     if (error) {
-      showAppToast("সেভ করতে সমস্যা: " + error.message, 'error');
-      throw error;
+      // throw করলে কার্ট থেকে যায় (ইঞ্জিন সফল হলেই কার্ট মোছে)।
+      throw new Error('স্টক ইন সেভ হয়নি: ' + error.message + ' — কার্ট রাখা হলো, ঠিক করে আবার সেভ করুন।');
     }
 
     // C-5: কোম্পানির মাল হলে purchase-এর due দ্বিতীয় দায় নয় — মার্কার
@@ -279,6 +322,7 @@ export default function DepotStockInPage({ onBack }: Props) {
     // কোম্পানি নির্বাচিত থাকলে মালের দাম প্রথমে অগ্রিম থেকে, তারপর
     // পাওনা থেকে কাটে; বাকিটা কোম্পানির বাকিতে যোগ হয়।
     let ledgerFailed: string | null = null;
+    let ledgerStep = 'কোম্পানির ব্যালান্স/পাওনা পড়া';
     if (selectedCompany) {
       try {
         const [{ data: compRow, error: compErr }, { data: ledgerRows, error: ledErr }] = await Promise.all([
@@ -289,11 +333,11 @@ export default function DepotStockInPage({ onBack }: Props) {
         if (ledErr) throw ledErr;
         const due = toSignedMoney((compRow as any)?.due_balance);
         const pawnaNet = pawnaNetOf(ledgerRows || []);
-        const advanceUsed = Math.min(finalTotal, Math.max(-due, 0));
-        const receivableUsed = Math.min(finalTotal - advanceUsed, Math.max(pawnaNet, 0));
-        const excess = finalTotal - advanceUsed - receivableUsed;
-        const dueNew = due + advanceUsed + excess;
+        // ধাপ ৩ প্রিভিউর একই সূত্র (goodsReceiptSettlementOf)।
+        const { advanceUsed, receivableUsed, excess, dueNew } =
+          goodsReceiptSettlementOf(finalTotal, due, pawnaNet, tonCommission);
         const today = new Date().toISOString().split('T')[0];
+        ledgerStep = 'মাল গ্রহণের পাওনা-সমন্বয় (goods_receipt) ledger এন্ট্রি';
 
         const { error: grErr } = await supabase.from('depot_company_ledger').insert([{
           business_id: activeBusiness.id,
@@ -308,6 +352,7 @@ export default function DepotStockInPage({ onBack }: Props) {
           entry_date: today,
         }]);
         if (grErr) throw grErr;
+        ledgerStep = 'টন কমিশন ledger এন্ট্রি';
 
         if (tonCommission > 0) {
           const tcRow: any = {
@@ -321,7 +366,10 @@ export default function DepotStockInPage({ onBack }: Props) {
             amount: tonCommission,
             notes: `টন কমিশন: ${Math.round(totalWeightKg * 100) / 100} কেজি (${Math.round(totalTon * 1000) / 1000} টন) × ৳${commissionRate}/টন`,
             entry_date: today,
-            reference_key: `stockin:${data.challan || ''}:${finalTotal}:${Math.round(totalWeightKg * 100) / 100}`,
+            // reference_key-তে purchase আইডি (না পেলে অনন্য টোকেন) —
+            // একই চালান/অঙ্ক/ওজনের আলাদা বৈধ মাল গ্রহণের কমিশন
+            // ডুপ্লিকেট ধরে আটকে যাবে না।
+            reference_key: `stockin:${linkedPurchaseId || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`}:${data.challan || ''}:${finalTotal}:${Math.round(totalWeightKg * 100) / 100}`,
           };
           let { error: tcErr } = await supabase.from('depot_company_ledger').insert([tcRow]);
           if (tcErr && /reference_key|column|schema cache/i.test(String(tcErr.message))) {
@@ -336,11 +384,13 @@ export default function DepotStockInPage({ onBack }: Props) {
           }
         }
 
+        ledgerStep = 'কোম্পানির বাকি (due_balance) আপডেট';
         const { error: updErr } = await supabase.from('companies').update({ due_balance: dueNew }).eq('id', selectedCompany.id);
         if (updErr) throw updErr;
         // এডিট/ডিলিটে সঠিক উল্টো হিসাবের জন্য অঙ্কগুলো purchase নোটের
         // মার্কারে লিখে রাখা হয় (অগ্রিম/পাওনা/অতিরিক্ত বাকি)।
         if (linkedPurchaseId) {
+          ledgerStep = 'purchase নোটে সমন্বয়ের অঙ্ক লেখা';
           const { data: purRow } = await supabase.from('purchases').select('note').eq('id', linkedPurchaseId).single();
           const baseNote = String((purRow as any)?.note || '').replace(/;advance=\d+;pawna=\d+;excess=\d+/, '');
           await supabase.from('purchases').update({
@@ -349,7 +399,7 @@ export default function DepotStockInPage({ onBack }: Props) {
         }
         setCompanies(prev => prev.map(c => String(c.id) === String(selectedCompany.id) ? { ...c, due_balance: dueNew } : c));
       } catch (err: any) {
-        ledgerFailed = columnMissingError(err);
+        ledgerFailed = `${ledgerStep} হয়নি (${columnMissingError(err)})`;
       }
     }
 
@@ -357,13 +407,17 @@ export default function DepotStockInPage({ onBack }: Props) {
     setBonusCompanyName(selectedCompany?.name || '');
     if (transportCashFailed || ledgerFailed || purchaseLinkFailed) {
       const parts: string[] = [];
-      if (ledgerFailed) parts.push(`কোম্পানি ব্যালান্স/কমিশন ledger হয়নি (${ledgerFailed}) — কোম্পানি প্রোফাইল থেকে হিসাব মিলিয়ে নিন`);
-      if (transportCashFailed) parts.push('পরিবহন ভাড়ার ক্যাশ এন্ট্রি হয়নি — ক্যাশবক্সে আবার যোগ করুন');
+      if (ledgerFailed) parts.push(`${ledgerFailed} — কোম্পানি প্রোফাইল থেকে হিসাব মিলিয়ে নিন`);
+      if (transportCashFailed) parts.push('পরিবহন ভাড়ার ক্যাশবক্স এন্ট্রি হয়নি — ক্যাশবক্সে আলাদা করে যোগ করুন');
       if (purchaseLinkFailed) parts.push('purchase-এর বাকি কোম্পানির হিসাবে মেলানো যায়নি — বাকির খাতায় দুইবার দেখালে কোম্পানি প্রোফাইল থেকে মিলিয়ে নিন');
-      showAppToast('স্টক ইন সেভ হয়েছে, কিন্তু ' + parts.join('; ') + '।', 'error');
       // M-10: মাঝপথে ব্যর্থ হলেও বোনাসের সুযোগ বাদ যাবে না।
       setBonusStep('ask');
-      return;
+      // throw করলে ইঞ্জিন কার্ট মোছে না — কার্ট শুধু দেখার জন্য থাকে।
+      // স্টক/ক্রয় ইতিমধ্যে সেভ, তাই আবার এন্ট্রি দিলে ডুপ্লিকেট হবে।
+      throw new Error(
+        'স্টক ইন ইতিমধ্যে সেভ হয়েছে, কিন্তু বাকি ধাপ: ' + parts.join('; ')
+        + '। আবার সেভ/এন্ট্রি দেবেন না — ডুপ্লিকেট স্টক ও বাকি হবে। কার্ট শুধু দেখার জন্য রাখা হলো; বোনাসের ধাপ শেষ করে পেজ থেকে বেরিয়ে যান।',
+      );
     }
 
     showAppToast('স্টক ইন সফলভাবে সম্পন্ন হয়েছে!', 'success');
@@ -373,6 +427,16 @@ export default function DepotStockInPage({ onBack }: Props) {
   // বোনাস গ্রহণ: bonus_entries inward (company_id) + bonus_items +
   // ডিপো স্টক বাড়ে; মাঝপথে ফেল করলে ক্ষতিপূরণমূলক rollback।
   const handleSaveBonus = async () => {
+    // বোনাস পরিমাণ নীরব clamp নয় — ভুল পরিমাণে স্পষ্ট validation বার্তা।
+    for (const [idx, line] of bonusCart.entries()) {
+      if (!line.productId && !String(line.quantity || '').trim()) continue;
+      if (!line.productId) return showAppToast(`${toBangla(idx + 1)} নম্বর লাইনে বোনাস পণ্য সিলেক্ট করুন`, 'error');
+      const qErr = qtyInputError(line.quantity, 'বোনাসের পরিমাণ');
+      if (qErr) return showAppToast(qErr, 'error');
+      if (!String(line.quantity || '').trim() || Number(line.quantity) < 1) {
+        return showAppToast('বোনাসের পরিমাণ অন্তত ১ হতে হবে (পূর্ণ সংখ্যায় দিন)', 'error');
+      }
+    }
     const lines = bonusCart
       .filter(l => l.productId)
       .map(l => ({ productId: l.productId, quantity: clampQty(l.quantity) }));
@@ -472,9 +536,12 @@ export default function DepotStockInPage({ onBack }: Props) {
         <div className="bg-white border border-gray-300 rounded-xl shadow-sm p-2.5 flex flex-col gap-1.5">
           <label className="text-[11px] font-bold text-gray-500">কোম্পানি (মাল যার কাছ থেকে এসেছে)</label>
           <select value={companyId} onChange={e => setCompanyId(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotNavy bg-white">
-            <option value="">-- কোম্পানি ছাড়া (শুধু স্টক ইন) --</option>
+            <option value="">-- কোম্পানি ছাড়া (নিচে সাপ্লায়ার বাছতে হবে) --</option>
             {companies.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
+          {!selectedCompany && (
+            <InfoTip text="কোম্পানি না বাছলে নিচে সাপ্লায়ার তালিকা থেকে সিলেক্ট করতে হবে — শুধু নাম টাইপ করলে বাকি মালিকহীন হবে বলে সেভ আটকাবে।" />
+          )}
           {selectedCompany && (
             <p className="text-[11px] font-bold text-gray-600">
               {companyDue < 0 ? `অগ্রিম জমা: ৳${toBangla(Math.abs(companyDue))}` : `কোম্পানিকে বাকি: ৳${toBangla(companyDue)}`}
@@ -497,6 +564,19 @@ export default function DepotStockInPage({ onBack }: Props) {
         initialPartyId={stockInCtx?.supplierId}
         initialCompanyFilter={stockInCtx?.companyName || selectedCompany?.name}
         depotGoodsReceipt
+        depotSettlementPreview={selectedCompany ? {
+          companyName: selectedCompany.name,
+          pawnaNet: companyPawnaNet,
+          // সেভের একই সূত্র; ইনপুট বর্তমান লোড করা বাকি/পাওনা
+          // (সেভে তাজা মান পড়া হয় — নিয়ম একই থাকে)।
+          compute: companyPawnaNet === null ? undefined : (previewTotal: number, previewWeightKg: number) =>
+            goodsReceiptSettlementOf(
+              previewTotal,
+              toSignedMoney(selectedCompany.due_balance),
+              companyPawnaNet,
+              tonCommissionOf(previewWeightKg / 1000, selectedCompany).amount,
+            ),
+        } : null}
       />
 
       {/* বোনাস ধাপ */}

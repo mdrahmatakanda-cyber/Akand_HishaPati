@@ -3,16 +3,16 @@ import {
   Printer, TrendingUp, ShoppingBag, Banknote, Truck,
   Target, CalendarDays, X, ChevronRight, Check, Loader2, Wallet
 } from 'lucide-react';
-import { formatMoney, formatDate, numberToWordsBn } from '../../lib/utils';
+import { formatMoney, formatDate, numberToWordsBn, friendlyErrorMessage, salesMarginOf, dealerLedgerMarginOf, profitOf } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { dedupeNamed } from '../../lib/db';
+import { dedupeNamed, fetchPartyNameMaps, purchasePartyName, purchaseMatchesCompany, fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts, fetchDealerLedgerForProfit, fetchPurchasePriceMap } from '../../lib/db';
 import { demoCompaniesList, demoCategories, demoDepotReportFor } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import TransactionDetailsPage from '../TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
-import { PageHeader } from '../../components/ui';
+import { PageHeader, InfoTip } from '../../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -23,9 +23,11 @@ export default function DepotReportsPage({ onBack }: Props) {
   const { activeBusiness, businesses } = useAuth();
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadWarning, setLoadWarning] = useState('');
   const [reportData, setReportData] = useState<any>({
     totalSales: 0, totalPurchases: 0, totalExpenses: 0,
     totalInvestment: 0, transportIn: 0, transportOut: 0, transportSurplus: 0, totalProfit: 0,
+    profitBreakdown: null,
   });
 
   const [selectedPeriod, setSelectedPeriod] = useState<'TODAY' | 'WEEK' | 'MONTH' | 'CUSTOM'>('MONTH');
@@ -132,10 +134,13 @@ export default function DepotReportsPage({ onBack }: Props) {
       setIsDetailLoading(true);
       try {
         if (detailType.key === 'profit') {
+          // লাভ = বিক্রিমূল্য − কেনা দাম − খরচ; ভাঙনটা সেইভাবেই দেখানো হয়।
+          const bd = reportData.profitBreakdown || {};
           setDetailListData([
-            { id: 'pr1', label: 'মোট বিক্রি (+)', value: reportData.totalSales },
-            { id: 'pr2', label: 'মোট ক্রয় (-)', value: reportData.totalPurchases },
-            { id: 'pr3', label: 'মোট ডিপো খরচ (-)', value: reportData.totalExpenses },
+            { id: 'pr1', label: 'ডিপো বিক্রির লাভ (বিক্রিমূল্য − কেনা দাম − ছাড়) (+)', value: bd.salesMargin ?? 0 },
+            { id: 'pr6', label: 'ডিলারে পাঠানো মালের লাভ (বিক্রিমূল্য − কেনা দাম) (+)', value: bd.dispatchMargin ?? 0 },
+            { id: 'pr7', label: 'ডিলার রিটার্নে কমে যাওয়া লাভ (-)', value: -(bd.returnMargin ?? 0) },
+            { id: 'pr3', label: (selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট ডিপো খরচ (অনির্বাচিত মোট — খরচে কোম্পানি/ক্যাটাগরি ফিল্টার প্রযোজ্য নয়) (-)' : 'মোট ডিপো খরচ (-)', value: -reportData.totalExpenses },
             { id: 'pr5', label: 'নিট লাভ (ডিপো পরিধি, নির্বাচিত সময়)', value: reportData.totalProfit },
             { id: 'pr4', label: 'গাড়ি ভাড়া উদ্বৃত্ত (আলাদা হিসাব — লাভে যোগ হয় না)', value: reportData.transportSurplus },
           ]);
@@ -171,9 +176,10 @@ export default function DepotReportsPage({ onBack }: Props) {
           const { data, error } = await supabase.from('partners').select('id, name, initial_capital, created_at').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false });
           if (error) throw error;
           const ids = (data || []).map((x: any) => x.id);
-          const txRes = ids.length
+          const txRes: any = ids.length
             ? await supabase.from('partner_transactions').select('partner_id, amount').in('partner_id', ids).is('deleted_at', null)
-            : { data: [] as any[] };
+            : { data: [] as any[], error: null };
+          if (txRes.error) throw txRes.error;
           const laterByPartner = new Map<string, number>();
           (txRes.data || []).filter((t: any) => Number(t.amount) > 0).forEach((t: any) =>
             laterByPartner.set(t.partner_id, (laterByPartner.get(t.partner_id) || 0) + Number(t.amount || 0)));
@@ -184,15 +190,33 @@ export default function DepotReportsPage({ onBack }: Props) {
             initial_capital: Number(x.initial_capital || 0) + (laterByPartner.get(x.id) || 0),
           })));
         } else if (detailType.key === 'sales') {
-          const { data, error, count } = await supabase.from('sales').select('id, receipt_no, total_amount, sale_date, customers(name)', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startLocal).lte('sale_date', endLocal).order('sale_date', { ascending: false }).limit(50);
+          // embed customers(name) নয় — plain customer_id + নামের ম্যাপ।
+          const [{ data, error, count }, customerNames] = await Promise.all([
+            supabase.from('sales').select('id, receipt_no, total_amount, sale_date, customer_id, note', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startLocal).lte('sale_date', endLocal).order('sale_date', { ascending: false }).limit(50),
+            fetchCustomerNameMap(activeBusiness.id),
+          ]);
           if (error) throw error;
           setDetailTotalCount(count ?? (data || []).length);
-          setDetailListData(data || []);
+          setDetailListData((data || []).map((r: any) => ({
+            ...r,
+            customers: r.customer_id && customerNames.get(String(r.customer_id))
+              ? { name: customerNames.get(String(r.customer_id)) }
+              : null,
+          })));
         } else if (detailType.key === 'purchases') {
-          const { data, error, count } = await supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, note, suppliers(name), companies(name)', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startLocal).lte('purchase_date', endLocal).order('purchase_date', { ascending: false }).limit(50);
+          // embed join নয় (FK নেই বলে ফেল করে) — plain কলাম + নামের ম্যাপ।
+          const [{ data, error, count }, maps] = await Promise.all([
+            supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, supplier_id, note', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startLocal).lte('purchase_date', endLocal).order('purchase_date', { ascending: false }).limit(50),
+            fetchPartyNameMaps(allBizIds.length ? allBizIds : [activeBusiness.id]),
+          ]);
           if (error) throw error;
-          setDetailTotalCount(count ?? (data || []).length);
-          setDetailListData(data || []);
+          if (maps.warning) showAppToast(maps.warning, 'error');
+          const selComp = selectedCompany === 'All' ? null : companies.find(c => String(c.id) === String(selectedCompany));
+          const rows = (data || [])
+            .filter((r: any) => !selComp || purchaseMatchesCompany(r, selComp, maps))
+            .map((r: any) => ({ ...r, party_name: purchasePartyName(r, maps) }));
+          setDetailTotalCount(selComp ? rows.length : (count ?? rows.length));
+          setDetailListData(rows);
         } else if (detailType.key === 'expenses') {
           const { data, error, count } = await supabase.from('expenses').select('id, expense_type, amount, date, note', { count: 'exact' }).eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('date', startDay).lte('date', endDay).order('date', { ascending: false }).limit(50);
           if (error) throw error;
@@ -203,6 +227,8 @@ export default function DepotReportsPage({ onBack }: Props) {
             supabase.from('cashbox_transactions').select('id, title, amount, tx_date, note').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('tx_type', 'transport_in').is('deleted_at', null).gte('tx_date', startDay).lte('tx_date', endDay).order('tx_date', { ascending: false }).limit(50),
             supabase.from('expenses').select('id, expense_type, amount, date, note').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('expense_type', 'পরিবহন খরচ').is('deleted_at', null).gte('date', startDay).lte('date', endDay).order('date', { ascending: false }).limit(50)
           ]);
+          if (tInRes.error) throw tInRes.error;
+          if (tOutRes.error) throw tOutRes.error;
           const combined = [
             ...(tInRes.data || []).map((x: any) => ({ id: x.id, title: `${x.title} (প্রাপ্ত)`, amount: x.amount, date: x.tx_date, note: x.note })),
             ...(tOutRes.data || []).map((x: any) => ({ id: x.id, title: `${x.expense_type} (খরচ)`, amount: -Number(x.amount), date: x.date, note: x.note })),
@@ -211,7 +237,8 @@ export default function DepotReportsPage({ onBack }: Props) {
           setDetailListData(combined);
         }
       } catch (error: any) {
-        showAppToast('বিস্তারিত আনতে সমস্যা: ' + error.message, 'error');
+        console.error('Depot report detail fetch error:', error);
+        showAppToast(friendlyErrorMessage(error, 'বিস্তারিত তথ্য আনা যায়নি — আবার চেষ্টা করুন।'), 'error');
         setDetailListData([]);
       } finally {
         setIsDetailLoading(false);
@@ -231,6 +258,10 @@ export default function DepotReportsPage({ onBack }: Props) {
           supabase.from('companies').select('id, name, business_id').in('business_id', allBizIds).is('deleted_at', null),
           supabase.from('categories').select('id, name, business_id').in('business_id', allBizIds)
         ]);
+        if (compRes.error || catRes.error) {
+          console.error('Depot report filters fetch error:', compRes.error || catRes.error);
+          setLoadWarning('কোম্পানি/ক্যাটাগরির তালিকা লোড হয়নি — ফিল্টার এখন ব্যবহার করা যাবে না। আবার চেষ্টা করুন।');
+        }
         if (compRes.data) setCompanies(dedupeNamed(compRes.data, activeBusiness.id));
         if (catRes.data) setCategories(dedupeNamed(catRes.data, activeBusiness.id));
       }
@@ -245,7 +276,7 @@ export default function DepotReportsPage({ onBack }: Props) {
       try {
         if (isDemoMode) {
           // ডেমো store-এর ledger থেকে নির্বাচিত সময়ের হিসাব;
-          // লাভের একটাই সংজ্ঞা: বিক্রি − ক্রয় − খরচ।
+          // লাভের একটাই সংজ্ঞা: বিক্রিমূল্য − কেনা দাম − খরচ।
           const { start, end } = getPeriodRange();
           const compName = companies.find(c => String(c.id) === String(selectedCompany))?.name;
           const catName = categories.find(c => String(c.id) === String(selectedCategory))?.name;
@@ -278,18 +309,28 @@ export default function DepotReportsPage({ onBack }: Props) {
           supabase.from('partners').select('id, initial_capital').in('business_id', allBizIds).is('deleted_at', null),
           // ফলব্যাক হিসাবের জন্য আইটেমের কোম্পানি/ক্যাটাগরিও আনা হয় —
           // RPC ফেল করলে ক্লায়েন্টেই একই ফিল্টার প্রয়োগ করা যায় (10a)।
-          supabase.from('sales').select('id, receipt_no, total_amount, sale_date, sale_items(products(companies(id, name), categories(id, name)))').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startIso).lte('sale_date', endIso).order('sale_date', { ascending: false }),
-          supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, purchase_items(products(companies(id, name), categories(id, name)))').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startIso).lte('purchase_date', endIso).order('purchase_date', { ascending: false }),
+          // fix round 8: embed sale_items/purchase_items নয় — plain
+          // row, আইটেম ও পণ্যের নাম আলাদা query/ম্যাপে নিচে বসানো হয়।
+          supabase.from('sales').select('id, receipt_no, total_amount, discount, sale_date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startIso).lte('sale_date', endIso).order('sale_date', { ascending: false }),
+          supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, supplier_id, note').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startIso).lte('purchase_date', endIso).order('purchase_date', { ascending: false }),
           supabase.from('expenses').select('id, expense_type, amount, date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('date', startDay).lte('date', endDay).order('date', { ascending: false }),
           supabase.from('cashbox_transactions').select('amount').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('tx_type', 'transport_in').is('deleted_at', null).gte('tx_date', startDay).lte('tx_date', endDay)
         ]);
 
+        // সব মূল query-র error চেক (RPC ব্যতিক্রম — না থাকলে নিচের
+        // ক্লায়েন্ট হিসাবই চলে, সেটা নীরব ০ নয়)। ব্যর্থ হলে toast-এ
+        // বাংলা বার্তা, আগের অঙ্ক নতুন বলে দেখানো হয় না।
+        for (const res of [invRes, saleRes, purRes, expRes, transInRes]) {
+          if ((res as any).error) throw (res as any).error;
+        }
+
         // মোট ইনভেস্ট = প্রারম্ভিক মূলধন + পরের বিনিয়োগ (ধনাত্মক
         // partner_transactions) — পার্টনার পেজের একই সংজ্ঞা।
         const invPartnerIds = (invRes.data || []).map((c: any) => c.id);
-        const invTxRes = invPartnerIds.length
+        const invTxRes: any = invPartnerIds.length
           ? await supabase.from('partner_transactions').select('amount').in('partner_id', invPartnerIds).is('deleted_at', null)
-          : { data: [] as any[] };
+          : { data: [] as any[], error: null };
+        if (invTxRes.error) throw invTxRes.error;
         const totalInv = (invRes.data?.reduce((a, c) => a + Number(c.initial_capital || 0), 0) || 0)
           + ((invTxRes.data || []).filter((t: any) => Number(t.amount) > 0).reduce((a: number, t: any) => a + Number(t.amount || 0), 0));
         // Wave 3 (10a) — RPC না থাকলে/ফেল করলে ফলব্যাক হিসাবেও
@@ -297,19 +338,38 @@ export default function DepotReportsPage({ onBack }: Props) {
         // আইটেমের পণ্য নির্বাচিত কোম্পানি/ক্যাটাগরির হলে সেই লেনদেন
         // ধরা হয়। খরচের রো-তে কোম্পানি/ক্যাটাগরি কলাম নেই, তাই খরচে
         // এই দুই ফিল্টার প্রযোজ্য হয় না (শুধু সময়ের ফিল্টার)।
+        const selComp = selectedCompany === 'All' ? null : companies.find(c => String(c.id) === String(selectedCompany));
+        const [partyMaps, relationMaps, saleItemsByParent, purchaseItemsByParent, dealerLedgerRows, purchasePriceMap] = await Promise.all([
+          fetchPartyNameMaps(allBizIds.length ? allBizIds : [activeBusiness.id]),
+          fetchProductRelationMaps(allBizIds.length ? allBizIds : [activeBusiness.id]),
+          fetchItemsByParentIds('sale_items', 'sale_id', (saleRes.data || []).map((s: any) => s.id), 'sale_id, product_id, quantity, rate, total'),
+          fetchItemsByParentIds('purchase_items', 'purchase_id', (purRes.data || []).map((p: any) => p.id), 'purchase_id, product_id'),
+          // লাভের জন্য ডিলারে পাঠানো/রিটার্নের ledger (নির্বাচিত সময়) ও
+          // পণ্যের বর্তমান কেনা দাম। ব্যর্থ হলে পুরো লোডই এরর দেখায় —
+          // নীরব ০ লাভ নয়।
+          fetchDealerLedgerForProfit(activeBusiness.id, startDay, endDay),
+          fetchPurchasePriceMap(allBizIds.length ? allBizIds : [activeBusiness.id]),
+        ]);
+        // পার্টি-নামের সতর্কতা সফল লোডে মুছে যায়; ফিল্টার-তালিকার
+        // সতর্কতা (আলাদা effect) এখানে মোছা হয় না।
+        setLoadWarning(prev => partyMaps.warning || (prev.includes('পার্টির নাম') ? '' : prev));
+        const salesWithItems = attachItemsWithProducts(saleRes.data || [], saleItemsByParent, 'sale_items', relationMaps);
+        const purchasesWithItems = attachItemsWithProducts(purRes.data || [], purchaseItemsByParent, 'purchase_items', relationMaps);
         const rowMatchesFilters = (row: any, itemsKey: string) => {
           if (selectedCompany === 'All' && selectedCategory === 'All') return true;
           const items = row[itemsKey] || [];
-          return items.some((it: any) => {
-            const compId = it.products?.companies?.id;
-            const catId = it.products?.categories?.id;
-            const compOk = selectedCompany === 'All' || compId === selectedCompany;
-            const catOk = selectedCategory === 'All' || catId === selectedCategory;
-            return compOk && catOk;
-          });
+          const productCompanyNames = items.map((it: any) => it.products?.companies?.name).filter(Boolean);
+          const compOk = !selComp
+            || items.some((it: any) => String(it.products?.companies?.id || '') === String(selectedCompany))
+            || purchaseMatchesCompany(row, selComp, partyMaps, productCompanyNames);
+          const catOk = selectedCategory === 'All'
+            || items.some((it: any) => String(it.products?.categories?.id || '') === String(selectedCategory)
+              || (categories.find(c => String(c.id) === String(selectedCategory))?.name
+                && it.products?.categories?.name === categories.find(c => String(c.id) === String(selectedCategory))?.name));
+          return compOk && catOk;
         };
-        const filteredSales = (saleRes.data || []).filter((s: any) => rowMatchesFilters(s, 'sale_items'));
-        const filteredPurchases = (purRes.data || []).filter((p: any) => rowMatchesFilters(p, 'purchase_items'));
+        const filteredSales = salesWithItems.filter((s: any) => rowMatchesFilters(s, 'sale_items'));
+        const filteredPurchases = purchasesWithItems.filter((p: any) => rowMatchesFilters(p, 'purchase_items'));
         const calcSales = filteredSales.reduce((a, c) => a + Number(c.total_amount || 0), 0) || 0;
         const calcPurchases = filteredPurchases.reduce((a, c) => a + Number(c.total_amount || 0), 0) || 0;
         const calcExpenses = expRes.data?.reduce((a, c) => a + Number(c.amount || 0), 0) || 0;
@@ -318,15 +378,52 @@ export default function DepotReportsPage({ onBack }: Props) {
         const transportSurplus = transIn - transOut;
 
         const rpcData = (!rpcRes.error && rpcRes.data) ? rpcRes.data : {};
-        const totalSales = Number(rpcData.totalSales ?? calcSales);
-        const totalPurchases = Number(rpcData.totalPurchases ?? calcPurchases);
-        const totalExpenses = Number(rpcData.totalExpenses ?? calcExpenses);
-        // লাভের একটাই সংজ্ঞা (দোকান রিপোর্টের মতো): মোট বিক্রি − মোট ক্রয় − মোট খরচ।
-        // RPC-র totalProfit ব্যবহার করা হয় না — রিপোতে RPC-র SQL নেই, তাই এর সংজ্ঞা
-        // যাচাই করা যায় না; আগের কোড এতে পরিবহন উদ্বৃত্ত যোগ করত, ফলে RPC যদি
-        // তা আগেই ধরে থাকে তবে দুইবার যোগ হওয়ার ঝুঁকি ছিল।
-        // পরিবহন উদ্বৃত্ত লাভে যোগ হয় না — এটি আলাদা লাইন হিসেবে দেখানো হয়।
-        const totalProfit = totalSales - totalPurchases - totalExpenses;
+        // কোম্পানি/ক্যাটাগরি filter থাকলে RPC-র অঙ্ক নয় — RPC শুধু
+        // purchases.company_id ধরে, অথচ এন্ট্রিতে কোম্পানি supplier_id/
+        // মার্কার/পণ্যের কোম্পানি দিয়েও থাকতে পারে (filter-এ মোট ০ হতো)।
+        const filterActive = selectedCompany !== 'All' || selectedCategory !== 'All';
+        const totalSales = filterActive ? calcSales : Number(rpcData.totalSales ?? calcSales);
+        const totalPurchases = filterActive ? calcPurchases : Number(rpcData.totalPurchases ?? calcPurchases);
+        // খরচের রো-তে কোম্পানি/ক্যাটাগরির তথ্য নেই — ফিল্টার চালু
+        // থাকলেও খরচ অনির্বাচিত (সব) মোটই ধরা হয়, লেবেলে তা স্পষ্ট
+        // লেখা থাকে (কার্ড/নোট/প্রিন্ট)। RPC-র খরচ-অঙ্ক ফিল্টারে
+        // কী ধরে তা যাচাই করা যায় না বলে ফিল্টারে calcExpenses-ই নেওয়া হয়।
+        const totalExpenses = filterActive ? calcExpenses : Number(rpcData.totalExpenses ?? calcExpenses);
+        // লাভের একটাই সংজ্ঞা (দোকান রিপোর্টের মতো): বিক্রিমূল্য −
+        // কেনা দাম − খরচ। ডিপো বিক্রির margin + ডিলারে পাঠানোর
+        // margin − ডিলার রিটার্নের margin − খরচ। কোম্পানি থেকে
+        // সরাসরি ডেলিভারি ও ডিপো বিক্রির ledger row বাদ (utils)।
+        // RPC-র totalProfit ব্যবহার করা হয় না — রিপোতে RPC-র SQL নেই,
+        // তাই এর সংজ্ঞা যাচাই করা যায় না। পরিবহন উদ্বৃত্ত লাভে যোগ
+        // হয় না — এটি আলাদা লাইন হিসেবে দেখানো হয়। মোট বিক্রি/মোট
+        // ক্রয় কার্ডের অঙ্ক আগের মতোই থাকে।
+        // কোম্পানি/ক্যাটাগরি ফিল্টারে ledger লাইন পণ্যের কোম্পানি/
+        // ক্যাটাগরি দিয়ে মেলানো হয়; পণ্য চেনা না গেলে ওই লাইন
+        // ফিল্টার করা লাভে আসে না।
+        const ledgerRowsForProfit = !filterActive ? dealerLedgerRows : dealerLedgerRows.filter((r: any) => {
+          const prod = r.product_id ? relationMaps.products.get(String(r.product_id)) : undefined;
+          if (!prod) return false;
+          const compOk = !selComp
+            || String(prod.companies?.id || '') === String(selectedCompany)
+            || prod.companies?.name === selComp.name;
+          const catOk = selectedCategory === 'All'
+            || String(prod.categories?.id || '') === String(selectedCategory)
+            || prod.categories?.name === categories.find(c => String(c.id) === String(selectedCategory))?.name;
+          return compOk && catOk;
+        });
+        const salesMargin = salesMarginOf(filteredSales, purchasePriceMap);
+        const ledgerMargin = dealerLedgerMarginOf(ledgerRowsForProfit, purchasePriceMap);
+        const totalProfit = profitOf(salesMargin.margin + ledgerMargin.margin, totalExpenses);
+        const profitBreakdown = {
+          salesMargin: salesMargin.margin,
+          dispatchMargin: ledgerMargin.dispatchMargin,
+          returnMargin: ledgerMargin.returnMargin,
+          dispatchValue: ledgerMargin.dispatchValue,
+          returnValue: ledgerMargin.returnValue,
+          discount: salesMargin.discount,
+          missingCostLines: salesMargin.missingCostLines + ledgerMargin.missingCostLines,
+          noItemSales: salesMargin.noItemSales,
+        };
 
         setReportData({
           totalSales,
@@ -336,18 +433,20 @@ export default function DepotReportsPage({ onBack }: Props) {
           transportIn: transIn,
           transportOut: transOut,
           transportSurplus,
-          totalProfit
+          totalProfit,
+          profitBreakdown
         });
 
         const combined = [
           ...filteredSales.slice(0, 3).map((s: any) => ({ ...s, type: 'sale', date: s.sale_date, amount: s.total_amount, title: s.receipt_no || 'ডিপো বিক্রি' })),
-          ...filteredPurchases.slice(0, 2).map((p: any) => ({ ...p, type: 'purchase', date: p.purchase_date, amount: p.total_amount, title: p.challan_no || 'ডিপো ক্রয়' })),
+          ...filteredPurchases.slice(0, 2).map((p: any) => ({ ...p, type: 'purchase', date: p.purchase_date, amount: p.total_amount, title: p.challan_no ? `${p.challan_no} | ${purchasePartyName(p, partyMaps)}` : purchasePartyName(p, partyMaps, 'ডিপো ক্রয়') })),
           ...(expRes.data || []).slice(0, 3).map((e: any) => ({ ...e, type: 'expense', date: e.date, amount: e.amount, title: e.expense_type }))
         ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 6);
 
         setRecentTransactions(combined);
       } catch (error: any) {
-        showAppToast('রিপোর্ট লোড করতে সমস্যা: ' + error.message, 'error');
+        console.error('Depot report fetch error:', error);
+        showAppToast(friendlyErrorMessage(error, 'রিপোর্ট লোড করা যায়নি — আবার চেষ্টা করুন।'), 'error');
       } finally {
         setIsLoading(false);
       }
@@ -372,6 +471,9 @@ export default function DepotReportsPage({ onBack }: Props) {
       <PageHeader title="ডিপো রিপোর্ট" onBack={onBack} className="print:hidden" right={<button onClick={() => window.print()} className="flex items-center gap-1.5 bg-da-depotBlue px-3 py-1.5 rounded-lg text-xs font-bold active:scale-95 transition"><Printer size={16} /> প্রিন্ট</button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24 print:hidden">
+        {loadWarning && (
+          <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 shrink-0">{loadWarning}</p>
+        )}
         <div className="bg-white border border-da-cardBorder rounded-xl p-2.5 shadow-sm flex flex-col gap-2 shrink-0">
           <div className="flex gap-1.5 overflow-x-auto scrollbar-hide">
             {[{ k: 'TODAY', l: 'আজ' }, { k: 'WEEK', l: 'গত ৭ দিন' }, { k: 'MONTH', l: 'চলতি মাস' }].map(p => (
@@ -397,16 +499,29 @@ export default function DepotReportsPage({ onBack }: Props) {
               </select>
             </div>
           </div>
+          {(selectedCompany !== 'All' || selectedCategory !== 'All') && (
+            <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-center gap-1">খরচ অনির্বাচিত মোট ধরা হয়েছে <InfoTip text="খরচে কোম্পানি/ক্যাটাগরির তথ্য থাকে না — তাই মোট খরচ ও লাভে খরচ অনির্বাচিত (সব) মোট ধরা হয়েছে; বিক্রি/ক্রয়েই শুধু এই ফিল্টার প্রযোজ্য।" /></p>
+          )}
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 shrink-0">
           <SummaryCard title="মোট ইনভেস্ট (প্রারম্ভিক+পরের, সর্বমোট)" value={reportData.totalInvestment} icon={Wallet} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'investment', title: 'মোট ইনভেস্টের বিস্তারিত (সর্বমোট)' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট ক্রয়" value={reportData.totalPurchases} icon={ShoppingBag} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'purchases', title: 'মোট ক্রয়ের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট বিক্রি" value={reportData.totalSales} icon={TrendingUp} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'sales', title: 'মোট বিক্রির বিস্তারিত' }); setIsDetailModalOpen(true); }} />
-          <SummaryCard title="মোট খরচ" value={reportData.totalExpenses} icon={Banknote} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-red" isLoading={isLoading} onClick={() => { setDetailType({ key: 'expenses', title: 'মোট খরচের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title={(selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট খরচ (অনির্বাচিত মোট)' : 'মোট খরচ'} value={reportData.totalExpenses} icon={Banknote} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-red" isLoading={isLoading} onClick={() => { setDetailType({ key: 'expenses', title: (selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট খরচের বিস্তারিত (অনির্বাচিত মোট)' : 'মোট খরচের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="গাড়ি ভাড়া উদ্বৃত্ত" value={reportData.transportSurplus} icon={Truck} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' }); setIsDetailModalOpen(true); }} />
-          <SummaryCard title="মোট লাভ (ডিপো, নির্বাচিত সময়)" value={reportData.totalProfit} icon={Target} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'profit', title: 'লাভ-ক্ষতির হিসাব' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title="মোট লাভ (বিক্রিমূল্য−কেনা দাম−খরচ)" value={reportData.totalProfit} icon={Target} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'profit', title: 'লাভ-ক্ষতির হিসাব' }); setIsDetailModalOpen(true); }} />
         </div>
+
+        <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − খরচ। ডিপো থেকে ডিলারে পাঠানো মালের লাভ ধরা হয়; কোম্পানি থেকে সরাসরি ডিলারে পাঠানো মালে লাভ ধরা হয় না। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
+        {(reportData.profitBreakdown?.missingCostLines > 0 || reportData.profitBreakdown?.noItemSales > 0) && (
+          <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 shrink-0">
+            সতর্কতা: {reportData.profitBreakdown.missingCostLines > 0 ? `${formatMoney(reportData.profitBreakdown.missingCostLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}
+            {reportData.profitBreakdown.missingCostLines > 0 && reportData.profitBreakdown.noItemSales > 0 ? ' এবং ' : ''}
+            {reportData.profitBreakdown.noItemSales > 0 ? `${formatMoney(reportData.profitBreakdown.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
+            {' '}— সেগুলো লাভে ধরা হয়নি।
+          </p>
+        )}
 
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-3 shrink-0 mt-1">
           <h3 className="font-bold text-sm text-da-depotNavy mb-2 border-b border-da-cardBorder pb-2">সাম্প্রতিক ডিপো লেনদেন</h3>
@@ -468,7 +583,7 @@ export default function DepotReportsPage({ onBack }: Props) {
               <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(reportData.totalPurchases)}</td>
             </tr>
             <tr>
-              <td className="border border-black p-2 font-bold">মোট খরচ</td>
+              <td className="border border-black p-2 font-bold">{(selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট খরচ (অনির্বাচিত মোট)' : 'মোট খরচ'}</td>
               <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(reportData.totalExpenses)}</td>
               <td className="border border-black p-2 font-bold">গাড়ি ভাড়া উদ্বৃত্ত</td>
               <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(reportData.transportSurplus)}</td>
@@ -476,11 +591,12 @@ export default function DepotReportsPage({ onBack }: Props) {
             <tr>
               <td className="border border-black p-2 font-bold">মোট ইনভেস্ট (সর্বমোট)</td>
               <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(reportData.totalInvestment)}</td>
-              <td className="border border-black p-2 font-bold">নিট লাভ</td>
+              <td className="border border-black p-2 font-bold">নিট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ)</td>
               <td className="border border-black p-2 font-bold text-right">৳ {formatMoney(reportData.totalProfit)}</td>
             </tr>
           </tbody>
         </table>
+        <p className="text-[11px] mt-2">ডিপো থেকে ডিলারে পাঠানো মালের লাভ ধরা হয়েছে; কোম্পানি থেকে সরাসরি ডিলারে পাঠানো মালে লাভ ধরা হয়নি। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।</p>
         <div className="mt-8 text-center text-[11px] text-gray-600 border-t pt-2">
           <p>সফ্টওয়্যার তৈরিতে Akand Smart Solutions | WhatsApp: 01752005057</p>
           <p>প্রিন্টের সময়: {new Date().toLocaleString('bn-BD')}</p>
@@ -529,13 +645,12 @@ export default function DepotReportsPage({ onBack }: Props) {
                     key={row.id}
                     onClick={() => {
                       if (row.id === 'pr1') setDetailType({ key: 'sales', title: 'মোট বিক্রির বিস্তারিত' });
-                      else if (row.id === 'pr2') setDetailType({ key: 'purchases', title: 'মোট ক্রয়ের বিস্তারিত' });
                       else if (row.id === 'pr3') setDetailType({ key: 'expenses', title: 'মোট খরচের বিস্তারিত' });
                       else if (row.id === 'pr4') setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' });
                     }}
-                    className={`bg-white p-3 rounded-xl border border-da-cardBorder flex justify-between items-center font-bold text-sm ${row.id !== 'pr5' ? 'cursor-pointer hover:bg-da-depotBg/40 active:scale-[0.98]' : 'bg-da-depotBg/60 border-da-cardBorder'} transition-all`}
+                    className={`bg-white p-3 rounded-xl border border-da-cardBorder flex justify-between items-center font-bold text-sm ${['pr1', 'pr3', 'pr4'].includes(row.id) ? 'cursor-pointer hover:bg-da-depotBg/40 active:scale-[0.98]' : row.id === 'pr5' ? 'bg-da-depotBg/60 border-da-cardBorder' : ''} transition-all`}
                   >
-                    <span className="flex items-center gap-1.5">{row.label} {row.id !== 'pr5' && <ChevronRight size={14} className="text-gray-400" />}</span>
+                    <span className="flex items-center gap-1.5">{row.label} {['pr1', 'pr3', 'pr4'].includes(row.id) && <ChevronRight size={14} className="text-gray-400" />}</span>
                     <span className={row.id === 'pr5' ? 'text-emerald-700 font-black' : 'text-da-depotBlue'}>৳ {formatMoney(row.value)}</span>
                   </div>
                 ))
@@ -567,7 +682,7 @@ export default function DepotReportsPage({ onBack }: Props) {
                       <p className="text-[11px] text-da-textMuted mt-0.5 truncate">
                         {item.sale_date || item.purchase_date || item.date || item.created_at ? formatDate(item.sale_date || item.purchase_date || item.date || item.created_at) : ''}
                         {item.customers?.name ? ` | ${item.customers.name}` : ''}
-                        {item.companies?.name || String(item.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || item.suppliers?.name ? ` | ${item.companies?.name || String(item.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || item.suppliers?.name}` : ''}
+                        {item.party_name ? ` | ${item.party_name}` : ''}
                         {item.note && String(item.note).replace(/\[কোম্পানি-হিসাব:[^\]]*\]/, '').trim() ? ` | ${String(item.note).replace(/\[কোম্পানি-হিসাব:[^\]]*\]/, '').trim()}` : ''}
                       </p>
                     </div>

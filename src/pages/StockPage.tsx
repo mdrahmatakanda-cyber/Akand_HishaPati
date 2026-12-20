@@ -3,12 +3,11 @@ import {
   Search, Clock, MoreVertical, 
   Plus, Edit3, X, ScanBarcode, Tag, Building2, Package, Loader2
 } from 'lucide-react';
-import { Html5Qrcode } from 'html5-qrcode';
-import { toBangla, qtyInputError, formatMoney, stockValueOf, hasNegativeStock } from '../lib/utils';
+import { toBangla, qtyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
 import { demoProducts, demoCategories, demoCompanies } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
@@ -62,29 +61,32 @@ export default function StockPage({ onBack, onNavigate }: Props) {
         setAllCategories(demoCategories.map(c => c.name));
         setAllCompanies(demoCompanies.map(c => c.name));
       } else {
-        if (!activeBusiness?.id) return;
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
 
+        // embed join নয় — plain product + category/company আইডি-ম্যাপ।
         const [prodRes, catRes, compRes] = await Promise.all([
-          supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds),
-          supabase.from('categories').select('name').in('business_id', allBizIds),
-          supabase.from('companies').select('name').in('business_id', allBizIds)
+          supabase.from('products').select('*').in('business_id', allBizIds),
+          supabase.from('categories').select('id, name').in('business_id', allBizIds),
+          supabase.from('companies').select('id, name').in('business_id', allBizIds)
         ]);
-
-        if (prodRes.data) {
-          setProducts(dedupeProducts(prodRes.data, activeBusiness.id).map((p: any) => ({
-            id: p.id,
-            name: p.name,
-            category: p.categories?.name || 'আনক্যাটাগরি',
-            company: p.companies?.name || 'আননোন',
-            stock: Number(p.stock_quantity),
-            _mergedIds: p._mergedIds || [p.id],
-            purchasePrice: Number(p.purchase_price),
-            value: Number(p.stock_quantity) * Number(p.purchase_price),
-            image_url: p.image_url || ''
-          })));
+        for (const res of [prodRes, catRes, compRes]) {
+          if ((res as any).error) throw (res as any).error;
         }
-        if (catRes.data) setAllCategories(Array.from(new Set(catRes.data.map(c => c.name))));
-        if (compRes.data) setAllCompanies(Array.from(new Set(compRes.data.map(c => c.name))));
+
+        const relationMaps = buildProductRelationMaps(prodRes.data || [], catRes.data || [], compRes.data || []);
+        setProducts(dedupeProducts(attachProductRelations((prodRes.data || []) as any, relationMaps), activeBusiness.id).map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          category: p.categories?.name || 'আনক্যাটাগরি',
+          company: p.companies?.name || 'আননোন',
+          stock: Number(p.stock_quantity),
+          _mergedIds: p._mergedIds || [p.id],
+          purchasePrice: Number(p.purchase_price),
+          value: Number(p.stock_quantity) * Number(p.purchase_price),
+          image_url: p.image_url || ''
+        })));
+        setAllCategories(Array.from(new Set((catRes.data || []).map(c => c.name))));
+        setAllCompanies(Array.from(new Set((compRes.data || []).map(c => c.name))));
       }
     } catch (error) {
       console.error("Stock fetch error:", error);
@@ -99,28 +101,41 @@ export default function StockPage({ onBack, onNavigate }: Props) {
   }, [isDemoMode, activeBusiness?.id]);
 
   useEffect(() => {
-    let html5QrCode: Html5Qrcode | null = null;
-    if (isScannerOpen) {
-      html5QrCode = new Html5Qrcode("reader");
-      html5QrCode.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        (decodedText) => {
-          const scannedProduct = products.find(p => p.id.toString() === decodedText);
-          if (scannedProduct) {
-            handleOpenUpdate(scannedProduct);
-          } else {
-            showAppToast('এই বারকোডের কোনো পণ্য পাওয়া যায়নি।', 'error');
-          }
-          html5QrCode?.stop();
-          setIsScannerOpen(false);
-        },
-        () => { }
-      ).catch(() => {
-        setScannerError("ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।");
-      });
-    }
+    if (!isScannerOpen) return;
+    // fix round 8: html5-qrcode static import নয় — স্ক্যান খোলার
+    // সময়ই dynamic import, যাতে পেজের মূল বান্ডল ভারী না হয়।
+    let html5QrCode: any = null;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { Html5Qrcode } = await import('html5-qrcode');
+        if (cancelled) return;
+        html5QrCode = new Html5Qrcode("reader");
+        await html5QrCode.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 250, height: 250 } },
+          (decodedText: string) => {
+            const scannedProduct = products.find(p => p.id.toString() === decodedText);
+            if (scannedProduct) {
+              handleOpenUpdate(scannedProduct);
+            } else {
+              showAppToast('এই বারকোডের কোনো পণ্য পাওয়া যায়নি।', 'error');
+            }
+            html5QrCode?.stop().catch(() => { /* বন্ধের এরর দেখানোর নয় */ });
+            setIsScannerOpen(false);
+          },
+          () => { }
+        );
+        // start চলার মধ্যে মডাল বন্ধ হলে ক্যামেরা চালু রেখে দেওয়া নয়।
+        if (cancelled && html5QrCode?.isScanning) {
+          await html5QrCode.stop().catch(() => { /* বন্ধের এরর দেখানোর নয় */ });
+        }
+      } catch {
+        if (!cancelled) setScannerError("ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।");
+      }
+    })();
     return () => {
+      cancelled = true;
       if (html5QrCode && html5QrCode.isScanning) {
         html5QrCode.stop().then(() => html5QrCode?.clear()).catch(console.error);
       }
@@ -170,12 +185,18 @@ export default function StockPage({ onBack, onNavigate }: Props) {
         // ধাপ ২: ডুপ্লিকেট row থাকলে তার দোকান-স্টক শূন্য — মোট যেন
         // দুইবার না গোনা হয় (দেখানো মোটটাই canonical row-তে বসেছে)।
         const otherIds = (selectedProduct._mergedIds || []).filter((id: string) => id !== selectedProduct.id);
-        if (otherIds.length) await supabase.from('products').update({ stock_quantity: 0 }).in('id', otherIds);
+        if (otherIds.length) {
+          const { error: dupErr } = await supabase.from('products').update({ stock_quantity: 0 }).in('id', otherIds);
+          if (dupErr) {
+            console.error('Stock duplicate zeroing error:', dupErr);
+            showAppToast('স্টক আপডেট হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — মোট স্টক মিলিয়ে নিন।', 'error');
+          }
+        }
         fetchData();
       }
       setIsUpdateModalOpen(false);
     } catch (error: any) {
-      showAppToast("আপডেট করতে সমস্যা: " + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'স্টক আপডেট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsSaving(false);
     }

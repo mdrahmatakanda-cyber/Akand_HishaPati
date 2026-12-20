@@ -7,10 +7,9 @@ import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, 
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, usePagination } from '../components/ListHelpers';
-import { queryWithFallbacks } from '../lib/db';
-import { PageHeader } from '../components/ui';
+import { queryWithFallbacks, fetchPartyNameMaps, purchasePartyName, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts } from '../lib/db';
+import { PageHeader, InfoTip } from '../components/ui';
 import { demoPurchases } from '../lib/demoData';
 
 interface PurchaseKhataProps {
@@ -20,7 +19,10 @@ interface PurchaseKhataProps {
 
 export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataProps) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা
+  // (আইডি-ম্যাপে নাম মেলাতে)।
+  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [activeFilter, setActiveFilter] = useState('month');
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,37 +69,41 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
         } else {
           if (!activeBusiness?.id) return;
 
-          // join/কলাম (purchase_items সম্পর্ক, is_depot, deleted_at) না
-          // থাকলে সরল query-তে নেমে আসে — খাতা পুরোপুরি বন্ধ নয়।
+          // ধাপ E — embed প্রথম চেষ্টা বাদ: সরাসরি plain query + আইডি-ম্যাপ
+          // (db.ts helper)। embed join (purchase_items(products(...)))
+          // FK না থাকলে পুরো query ফেল করত। is_depot/deleted_at কলাম
+          // না থাকলে সরল রূপে নেমে আসে — খাতা পুরোপুরি বন্ধ নয়;
           // সব রূপ ব্যর্থ হলে আসল এরর বার্তা দেখায়।
           const bizId = activeBusiness.id;
-          const { data, usedFallback } = await queryWithFallbacks<any[]>([
+          const { data: plainData } = await queryWithFallbacks<any[]>([
             () => supabase.from('purchases')
-              .select('id, challan_no, total_amount, payment_method, purchase_date, suppliers(name), purchase_items(products(name, categories(name)))')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id, company_id, note')
               .eq('business_id', bizId)
               .or('is_depot.is.null,is_depot.eq.false')
               .is('deleted_at', null)
               .order('purchase_date', { ascending: false }),
             () => supabase.from('purchases')
-              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id, company_id, note')
               .eq('business_id', bizId)
               .or('is_depot.is.null,is_depot.eq.false')
               .order('purchase_date', { ascending: false }),
             () => supabase.from('purchases')
-              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id')
+              .select('id, challan_no, total_amount, payment_method, purchase_date, supplier_id, company_id, note')
               .eq('business_id', bizId)
               .order('purchase_date', { ascending: false }),
           ]);
-          if (usedFallback) {
-            // পণ্যের নাম ছাড়া বাকি সব তথ্য ঠিক আছে — অযথা সতর্কবার্তা নয়।
-            // সাপ্লায়ারের নাম আলাদা query-তে (join ছাড়া)।
-            const supplierIds = [...new Set((data || []).map((x: any) => x.supplier_id).filter(Boolean))];
-            if (supplierIds.length) {
-              const { data: supRows } = await supabase.from('suppliers').select('id, name').in('id', supplierIds);
-              const nameById = new Map((supRows || []).map((x: any) => [x.id, x.name]));
-              (data || []).forEach((x: any) => { x.suppliers = x.supplier_id ? { name: nameById.get(x.supplier_id) } : null; });
-            }
-          }
+          // পণ্যের নাম/ক্যাটাগরি আইটেম query থেকে আইডি-ম্যাপে
+          // (purchase_items plain + product/category/company ম্যাপ),
+          // পার্টির নামও আইডি-ম্যাপে — supplier/company যেখানেই
+          // আইডি থাকুক। নামের query ব্যর্থ হলে warning সতর্কবার্তা।
+          const [maps, relationMaps, itemsByParent] = await Promise.all([
+            fetchPartyNameMaps(allBizIds.length ? allBizIds : [bizId]),
+            fetchProductRelationMaps(allBizIds.length ? allBizIds : [bizId]),
+            fetchItemsByParentIds('purchase_items', 'purchase_id', (plainData || []).map((p: any) => p.id), 'purchase_id, product_id'),
+          ]);
+          if (maps.warning) setLoadWarning(maps.warning);
+          const data = attachItemsWithProducts(plainData || [], itemsByParent, 'purchase_items', relationMaps);
+          data.forEach((x: any) => { x.suppliers = { name: purchasePartyName(x, maps, '') || undefined }; });
 
           if (data) {
             const mapped = data.map((p: any) => {
@@ -106,8 +112,8 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
                 id: p.id, // 👈 আইডি পাস করা হলো
                 receiptNo: p.challan_no || p.id.substring(0, 8).toUpperCase(),
                 amount: Number(p.total_amount) || 0, // 👈 String থেকে Number এ কনভার্ট
-                itemNames: p.purchase_items?.map((i: any) => i.products?.name).join(', ') || 'পণ্য নেই',
-                category: p.purchase_items?.[0]?.products?.categories?.name || 'সাধারণ',
+                itemNames: (p.purchase_items || []).map((i: any) => i.products?.name).filter(Boolean).join(', ') || 'পণ্য নেই',
+                category: (p.purchase_items || []).find((i: any) => i.products?.categories?.name)?.products?.categories?.name || 'সাধারণ',
                 company: p.suppliers?.name || 'অজানা সাপ্লায়ার',
                 paymentType: paymentMethodLabel(p.payment_method),
                 date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }), rawDate: d.getTime(),
@@ -163,7 +169,7 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
-      <PageHeader title="কেনার খাতা" onBack={onBack} onHelp={() => showAppToast('সাহায্য', 'success')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
+      <PageHeader title="কেনার খাতা" onBack={onBack} right={<><InfoTip text="সব কেনার হিসাব এখানে — তারিখ/খোঁজা দিয়ে ছাঁকা যায়, কোনো সারিতে চাপ দিলে বিবরণ ও ডিলিট পাবেন।" /><button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button></>} />
 
       <main className="flex-1 overflow-y-auto flex flex-col pb-6 scrollbar-hide">
         <div className="bg-da-depotBlue text-white p-3 pb-4 rounded-2xl shadow-md mx-2 mt-2">

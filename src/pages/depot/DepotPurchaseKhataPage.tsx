@@ -8,19 +8,15 @@ import { supabase } from '../../lib/supabase';
 import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals, friendlyErrorMessage } from '../../lib/utils';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
 import { ModeBadge } from '../../components/ui';
-import { fetchPayableTotals, queryWithFallbacks, type PayableTotals } from '../../lib/db';
+import { fetchPayableTotals, queryWithFallbacks, fetchPartyNameMaps, purchasePartyName as resolvePartyName, parseCompanyMarker, type PayableTotals, type PartyNameMaps } from '../../lib/db';
 import { demoPurchases, demoSuppliers, demoCompaniesList } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
 
-// কোম্পানির মাল-গ্রহণে supplier_id থাকে না — নাম আসে companies join
-// থেকে; পুরনো এন্ট্রিতে company_id না থাকলে নোটের
-// [কোম্পানি-হিসাব: id=...;name=...] মার্কার থেকে। না হলে
-// "সাধারণ সাপ্লায়ার" দেখাত (fix round 6)।
-const companyNameFromNote = (note: any): string =>
-  String(note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || '';
-const purchasePartyName = (p: any): string =>
-  p.companies?.name || companyNameFromNote(p.note) || p.suppliers?.name || p.party_name || 'সাধারণ সাপ্লায়ার';
+// পার্টির নাম embed join দিয়ে নয় (supplier_id/company_id-তে FK নেই
+// বলে join ফেল করে) — আইডি-ম্যাপ দিয়ে মেলানো হয় (db.purchasePartyName)।
+let partyMaps: PartyNameMaps | null = null;
+const purchasePartyName = (p: any): string => resolvePartyName(p, partyMaps);
 
 export default function DepotPurchaseKhataPage({ onBack }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
@@ -69,20 +65,23 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
       // থাকলে সরল রূপ। কোম্পানির বাকি helper দিয়ে — due_balance কলাম
       // না থাকলে ledger-ভিত্তিক আনুমানিক হিসাব, খাতা ভাঙে না।
       const [purPart, payablePart] = await Promise.all([
-        queryWithFallbacks<any[]>([
-          () => supabase.from('purchases')
-            .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name), companies(name)')
-            .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
-            .order('purchase_date', { ascending: false }),
-          () => supabase.from('purchases')
-            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id, suppliers(name)')
-            .eq('business_id', bizId).eq('is_depot', true)
-            .order('purchase_date', { ascending: false }),
-          () => supabase.from('purchases')
-            .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, supplier_id')
-            .eq('business_id', bizId)
-            .order('purchase_date', { ascending: false }),
-        ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
+        Promise.all([
+          queryWithFallbacks<any[]>([
+            () => supabase.from('purchases')
+              .select('id, receipt_no, challan_no, invoice_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id')
+              .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
+              .order('purchase_date', { ascending: false }),
+            () => supabase.from('purchases')
+              .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, company_id, supplier_id')
+              .eq('business_id', bizId).eq('is_depot', true)
+              .order('purchase_date', { ascending: false }),
+            () => supabase.from('purchases')
+              .select('id, challan_no, total_amount, paid_amount, due_amount, purchase_date, note, supplier_id')
+              .eq('business_id', bizId).eq('is_depot', true)
+              .order('purchase_date', { ascending: false }),
+          ]),
+          fetchPartyNameMaps(allBizIds.length ? allBizIds : [bizId]),
+        ]).then(([r, maps]) => { partyMaps = maps; return { value: r.data, warning: maps.warning }; }).catch((error: any) => ({ error })),
         // দেনা ড্যাশবোর্ডের একই নিয়মে (db.fetchPayableTotals) —
         // মালের বাকিসহ, যাতে কার্ডের সংখ্যা ড্যাশবোর্ডের সঙ্গে মেলে।
         fetchPayableTotals(bizId, allBizIds)
@@ -94,6 +93,8 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
         console.error('Depot purchases fetch error:', (purPart as any).error);
         setLoadError(friendlyErrorMessage((purPart as any).error));
       }
+      // ধাপ E — পার্টির নামের query ব্যর্থ হলে সতর্কবার্তা (নীরব নয়)।
+      if ((purPart as any).warning) warnings.push((purPart as any).warning);
       if ((payablePart as any).error) warnings.push('দেনা লোড হয়নি — ' + friendlyErrorMessage((payablePart as any).error));
       if ((payablePart as any).warning) warnings.push((payablePart as any).warning);
       setLoadWarnings(warnings);
@@ -207,7 +208,7 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
                   // কোম্পানি-হিসাবের এন্ট্রি কোম্পানির ব্যালেন্সে,
                   // ব্যালেন্সওয়ালা সাপ্লায়ারেরটা তার ব্যালেন্সে,
                   // বাকি সব মালের বাকিতে।
-                  const dueHead = String(purchase.note || '').includes('[কোম্পানি-হিসাব:')
+                  const dueHead = (parseCompanyMarker(purchase.note) || purchase.company_id)
                     ? 'কোম্পানির হিসাবে ধরা'
                     : (purchase.supplier_id && (partyTotals.supplierIdsWithBalance || []).includes(String(purchase.supplier_id)))
                       ? 'সাপ্লায়ারের হিসাবে ধরা'

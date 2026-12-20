@@ -1,8 +1,8 @@
 // src/components/ui.tsx — ধাপ ২: shared PageHeader / Card / EmptyState /
 // Modal / ModeBadge। এক থিম (ডিপো থিম) সব পেজে একই রকম রাখার ভিত্তি;
 // ধাপ ৫-এ আরও পেজ এখানে আসবে।
-import type { ReactNode } from 'react';
-import { ArrowLeft, HelpCircle, Layers, Store, Warehouse, X } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ArrowLeft, HelpCircle, Info, Layers, Store, Warehouse, X } from 'lucide-react';
 
 export type AppMode = 'shop' | 'depot' | 'general';
 
@@ -114,5 +114,40 @@ export function Modal({ title, onClose, children, footer }: {
         {footer && <div className="p-3 bg-white border-t border-da-cardBorder flex gap-2 shrink-0">{footer}</div>}
       </div>
     </div>
+  );
+}
+
+
+// তথ্য-চিহ্ন (ⓘ): ব্যাখ্যামূলক লেখা প্যারাগ্রাফ আকারে পেজে না রেখে
+// এই ছোট বোতামে — চাপ দিলে সংক্ষেপে কাজের কথা পপআপে দেখায়।
+// সব পেজে একই ব্যবস্থা; text এক লাইন বা কয়েক লাইন হতে পারে।
+export function InfoTip({ title = 'তথ্য', text, className = '' }: {
+  title?: string; text: string; className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(true); }}
+        aria-label={title} title={title}
+        className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-da-depotNavy/60 hover:text-da-depotNavy hover:bg-da-depotNavy/10 transition shrink-0 align-middle ${className}`}>
+        <Info size={15} />
+      </button>
+      {open && (
+        <div className="fixed inset-0 bg-black/50 z-[140] flex items-center justify-center backdrop-blur-sm p-4"
+          role="dialog" aria-modal="true" onClick={() => setOpen(false)}>
+          <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="bg-da-depotNavy text-white px-4 py-3 flex items-center justify-between">
+              <h2 className="font-bold text-sm flex items-center gap-2"><Info size={16} />{title}</h2>
+              <button onClick={() => setOpen(false)} aria-label="বন্ধ করুন" className="p-1 bg-white/20 rounded-full hover:bg-white/30"><X size={16} /></button>
+            </div>
+            <div className="p-4 text-sm text-da-textDark whitespace-pre-line leading-relaxed">{text}</div>
+            <div className="p-3 bg-da-depotBg border-t border-da-cardBorder">
+              <button onClick={() => setOpen(false)} className="w-full bg-da-depotNavy text-white py-2.5 rounded-xl font-bold">বুঝেছি</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

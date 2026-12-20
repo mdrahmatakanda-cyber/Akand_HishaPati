@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { ModeBadge, storedAppMode } from '../components/ui';
+import { ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 import {
   ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus,
   Check, Calendar, Image as ImageIcon, Save,
@@ -553,7 +553,7 @@ export default function AppAccessPage({ onBack }: Props) {
           <Lock size={32} />
         </div>
         <h1 className="text-lg font-bold text-gray-800 mb-2">এই পাতা শুধু মালিকের জন্য</h1>
-        <p className="text-gray-600 mb-6 text-sm">ইউজার ও অ্যাক্সেস ব্যবস্থাপনা শুধু ব্যবসার মালিকই করতে পারেন।</p>
+        <InfoTip text="ইউজার ও অ্যাক্সেস ব্যবস্থাপনা শুধু ব্যবসার মালিকই করতে পারেন।" />
         <button onClick={onBack} className="bg-da-depotBlue text-white px-6 py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition">ফিরে যান</button>
       </div>
     );
@@ -605,7 +605,7 @@ export default function AppAccessPage({ onBack }: Props) {
                   <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 shadow-sm">
                     <h3 className="font-bold text-sm text-amber-800">অনুমোদনের অপেক্ষায় ({toBangla(pendingUsers.length)})</h3>
                     {pendingUsers.length === 0 ? (
-                      <p className="text-xs text-amber-700 mt-1">আপনার ব্যবসার জন্য কোনো ইউজার অনুমোদনের অপেক্ষায় নেই। স্টাফ আমন্ত্রণ করলে তিনি রেজিস্টার করার পর এখানে আসবেন।</p>
+                      <InfoTip text="আপনার ব্যবসার জন্য কোনো ইউজার অনুমোদনের অপেক্ষায় নেই। স্টাফ আমন্ত্রণ করলে তিনি রেজিস্টার করার পর এখানে আসবেন।" />
                     ) : (
                       <div className="flex flex-col gap-2 mt-2">
                         {pendingUsers.map(p => {
@@ -643,7 +643,7 @@ export default function AppAccessPage({ onBack }: Props) {
                         })}
                       </div>
                     )}
-                    <p className="text-[11px] text-amber-700 mt-2">অনুমোদন করলে ইউজারটি আপনার ব্যবসায় যুক্ত হয়ে অ্যাপে ঢুকতে পারবে। এখানে শুধু আপনার ব্যবসার জন্য অপেক্ষমাণ ইউজারই দেখায়।</p>
+                    <InfoTip text="অনুমোদন করলে ইউজারটি আপনার ব্যবসায় যুক্ত হয়ে অ্যাপে ঢুকতে পারবে। এখানে শুধু আপনার ব্যবসার জন্য অপেক্ষমাণ ইউজারই দেখায়।" />
                   </div>
                 )}
 
@@ -654,7 +654,7 @@ export default function AppAccessPage({ onBack }: Props) {
                     <button onClick={() => openResponsibility()} className="bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition shrink-0">দায়িত্ব সেট করুন</button>
                   </div>
                   {roles.length === 0 ? (
-                    <p className="text-xs text-gray-500 mt-1.5">এখনো কোনো পদবী তৈরি হয়নি। "দায়িত্ব সেট করুন" থেকে নতুন পদবী যোগ করুন।</p>
+                    <InfoTip text="এখনো কোনো পদবী তৈরি হয়নি। &quot;দায়িত্ব সেট করুন&quot; থেকে নতুন পদবী যোগ করুন।" />
                   ) : (
                     <div className="flex flex-wrap gap-1.5 mt-2">
                       {roles.map(r => (
@@ -801,7 +801,7 @@ export default function AppAccessPage({ onBack }: Props) {
                   <div>
                     <label className="text-xs font-bold text-gray-700 mb-1 flex items-center gap-1"><Lock size={12}/> পাসওয়ার্ড <span className="text-red-500">*</span></label>
                     <input type="password" value={newUser.password} onChange={e => setNewUser({...newUser, password: e.target.value})} placeholder={`কমপক্ষে ${MIN_PASSWORD_LENGTH} অক্ষর`} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
-                    <p className="text-[11px] text-gray-500 mt-1">এই পাসওয়ার্ড স্টাফকে জানিয়ে দিন; তিনি পরে "পাসওয়ার্ড ভুলে গেছেন" দিয়ে বদলাতে পারবেন।</p>
+                    <InfoTip text="এই পাসওয়ার্ড স্টাফকে জানিয়ে দিন; তিনি পরে &quot;পাসওয়ার্ড ভুলে গেছেন&quot; দিয়ে বদলাতে পারবেন।" />
                   </div>
                 )}
 
@@ -839,7 +839,7 @@ export default function AppAccessPage({ onBack }: Props) {
             {view === 'responsibility' && (
               <div className="flex flex-col gap-3 animate-in slide-in-from-right duration-300 max-w-3xl w-full mx-auto">
                 <div className="flex justify-between items-center gap-2">
-                  <p className="text-xs text-gray-600">পদবী বেছে কোন স্ক্রিনে অনুমতি থাকবে ঠিক করুন। বন্ধ বিভাগের স্ক্রিন ওই পদবীর স্টাফ দেখতে পাবেন না।</p>
+                  <InfoTip text="পদবী বেছে কোন স্ক্রিনে অনুমতি থাকবে ঠিক করুন। বন্ধ বিভাগের স্ক্রিন ওই পদবীর স্টাফ দেখতে পাবেন না।" />
                   <button onClick={openAddRole} className="flex items-center gap-1 text-sm font-bold text-da-depotBlue shrink-0">
                     <Plus size={16}/> নতুন পদবী যোগ করুন
                   </button>
@@ -914,7 +914,7 @@ export default function AppAccessPage({ onBack }: Props) {
                           </label>
                         ))}
                       </div>
-                      <p className="text-[11px] text-gray-500 mt-2">"রিসাইকেল বিন" সেটিং বন্ধ থাকলে ওই পদবীর স্টাফ রিসাইকেল বিন স্ক্রিনে ঢুকতে পারবেন না।</p>
+                      <InfoTip text="&quot;রিসাইকেল বিন&quot; সেটিং বন্ধ থাকলে ওই পদবীর স্টাফ রিসাইকেল বিন স্ক্রিনে ঢুকতে পারবেন না।" />
                     </div>
 
                     <div className="fixed bottom-0 left-0 w-full bg-white border-t border-gray-200 p-2.5 z-50">

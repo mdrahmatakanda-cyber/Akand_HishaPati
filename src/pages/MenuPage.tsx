@@ -3,15 +3,15 @@ import {
   Globe, Calculator, HelpCircle, Share2, Star, LogOut, 
   ChevronRight, ShieldCheck, Trash2, Printer, AlertTriangle, Bell, 
   Sun, Moon, Lock, Store, Building2, Layers, Settings, Check, X,
-  Database, Edit2, Loader2, Plus, User, Camera, Mail
-} from 'lucide-react';
+  Database, Edit2, Loader2, Plus, User, Camera, Mail, HandCoins } from 'lucide-react';
 import { toBangla, formatPhoneBn, cleanBusinessName } from '../lib/utils';
-import { Modal, PageHeader } from '../components/ui';
+import { Modal, PageHeader, InfoTip } from '../components/ui';
 import type { BusinessMode, ModeConfig } from '../App'; 
 import { showAppToast } from '../components/PremiumToast';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import { APP_VERSION } from '../lib/appUpdate';
 
 interface Props {
   onBack: () => void;
@@ -97,13 +97,16 @@ export default function MenuPage({
     if (mode === 'shop' && !currentShop) { showToast('কোনো দোকান নেই — আগে দোকান যোগ করুন।', 'error'); return; }
     if (mode === 'depot' && !currentDepot) { showToast('কোনো ডিপো নেই — আগে ডিপো যোগ করুন।', 'error'); return; }
     setCurrentMode(mode);
-    if (mode === 'shop' && currentShop) { await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
-    else if (mode === 'depot' && currentDepot) { await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
+    // Demo mode-এ switchBusiness ডাকা হয় না — ওটা profiles টেবিলে
+    // business_id লিখে আসল DB বদলে দিত; ডেমোতে শুধু local মোড বদলায়।
+    if (mode === 'shop' && currentShop) { if (!isDemoMode) await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
+    else if (mode === 'depot' && currentDepot) { if (!isDemoMode) await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
     else if (mode === 'general') showToast('সাধারণ মোড সচল!');
   };
 
   // 📸 ইমেজ আপলোড হেল্পার
   const uploadImage = async (file: File, folder: string) => {
+    if (isDemoMode) throw new Error('Demo mode-এ ছবি আপলোড করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।');
     if (file.size > 2 * 1024 * 1024) throw new Error('ছবির সাইজ ২MB এর কম হতে হবে।');
     const fileExt = file.name.split('.').pop();
     const fileName = `${folder}-${user.id}-${Math.random()}.${fileExt}`;
@@ -140,6 +143,7 @@ export default function MenuPage({
 
   // 💾 প্রোফাইল এডিট
   const handleEditProfile = async () => {
+    if (isDemoMode) return showToast('Demo mode-এ প্রোফাইল বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     if (!profileForm.name.trim()) return showToast('নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
@@ -156,7 +160,8 @@ export default function MenuPage({
 
   // 💾 দোকান এডিট
   const handleEditShop = async () => {
-    if (!isDemoMode && !ownedBusinessIds.includes(editShopForm.id)) return showToast('শুধু ব্যবসার মালিকই দোকানের তথ্য বদলাতে পারেন', 'error');
+    if (isDemoMode) return showToast('Demo mode-এ দোকানের তথ্য বদলানো যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (!ownedBusinessIds.includes(editShopForm.id)) return showToast('শুধু ব্যবসার মালিকই দোকানের তথ্য বদলাতে পারেন', 'error');
     if (!editShopForm.name.trim() || !editShopForm.id) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
@@ -173,7 +178,8 @@ export default function MenuPage({
 
   // 💾 নতুন দোকান
   const handleAddNewShop = async () => {
-    if (!isDemoMode && ownedBusinessIds.length === 0) return showToast('স্টাফ হিসেবে নতুন দোকান যোগ করা যাবে না — মালিকের সাথে যোগাযোগ করুন', 'error');
+    if (isDemoMode) return showToast('Demo mode-এ নতুন দোকান/ডিপো যোগ করা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
+    if (ownedBusinessIds.length === 0) return showToast('স্টাফ হিসেবে নতুন দোকান যোগ করা যাবে না — মালিকের সাথে যোগাযোগ করুন', 'error');
     if (!newShopForm.name.trim()) return showToast('দোকানের নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
@@ -193,6 +199,7 @@ export default function MenuPage({
 
   // 🗑️ দোকান ডিলিট (সম্পূর্ণ ঠিক করা লজিক)
   const confirmDeleteShop = (id: string, name: string) => {
+    if (isDemoMode) return showToast('Demo mode-এ দোকান/ডিপো মুছা যাবে না — আসল হিসাবে কিছু যাবে না। ডেমো বন্ধ করে চেষ্টা করুন।', 'error');
     setConfirmModal({
       show: true,
       title: 'দোকান ডিলিট করবেন?',
@@ -418,6 +425,11 @@ export default function MenuPage({
           </div>
         </div>
 
+        <SectionTitle title="হিসাব" />
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
+          <MenuItem icon={HandCoins} color="text-da-depotNavy" bg="bg-da-depotBg" label="ঋণ" onClick={() => onNavigate('loans')} />
+        </div>
+
         {/* সিস্টেম টুলস */}
         <SectionTitle title="সিস্টেম টুলস" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
@@ -435,7 +447,7 @@ export default function MenuPage({
           <MenuItem icon={Star} color="text-da-depotNavy" bg="bg-da-depotBg" label={t('rate_app')} value={rating ? `${toBangla(rating)}★` : undefined} onClick={() => setIsRateModalOpen(true)} />
         </div>
 
-        <div className="text-center text-[11px] font-bold text-gray-400 mt-1 shrink-0">আকন্দ হিসাবপাতি · ভার্সন {toBangla('4.1.6')}</div>
+        <div className="text-center text-[11px] font-bold text-gray-400 mt-1 shrink-0">আকন্দ হিসাবপাতি · ভার্সন {toBangla(APP_VERSION)}</div>
         <button onClick={() => setIsLogoutModalOpen(true)} className="w-full bg-red-500 text-white font-bold py-3 rounded-2xl shadow-md flex items-center justify-center gap-2 active:scale-95 transition mb-2 shrink-0"><LogOut size={18} /> লগ আউট করুন</button>
 
       </main>
@@ -512,7 +524,7 @@ export default function MenuPage({
                   
                   <div className="flex flex-col gap-1.5 shrink-0 items-end">
                     {!bizActive && (
-                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); switchBusiness(biz.id); setIsShopModalOpen(false); showToast('দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-da-depotBg text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
+                      <button onClick={() => { if (biz.type === 'shop' || biz.type === 'depot') setCurrentMode(biz.type); if (!isDemoMode) switchBusiness(biz.id); setIsShopModalOpen(false); showToast(isDemoMode ? 'Demo mode-এ শুধু মোড বদলেছে — আসল ব্যবসা বদলায়নি।' : 'দোকান পরিবর্তন হয়েছে!'); }} className="text-[11px] bg-da-depotBg text-da-depotBlue px-3 py-1 rounded-lg font-bold border border-da-depotBlue/30 active:scale-95 transition">সুইচ করুন</button>
                     )}
                     {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
@@ -638,7 +650,7 @@ export default function MenuPage({
                 {language === code && <Check size={18} />}
               </button>
             ))}
-            <p className="text-[11px] text-da-textMuted">নেভিগেশন ও মেনুর লেবেল বদলাবে; হিসাবের লেখা বাংলাতেই থাকবে।</p>
+            <InfoTip text="নেভিগেশন ও মেনুর লেবেল বদলাবে; হিসাবের লেখা বাংলাতেই থাকবে।" />
           </div>
         </Modal>
       )}
@@ -647,7 +659,7 @@ export default function MenuPage({
       {shareFallbackUrl && (
         <Modal title="অ্যাপটি শেয়ার করুন" onClose={() => setShareFallbackUrl('')}>
           <div className="flex flex-col gap-3">
-            <p className="text-sm text-da-textMuted">নিচের লিংকটি কপি করে পাঠান, অথবা শেয়ার বোতামে চাপ দিন:</p>
+            <InfoTip text="নিচের লিংকটি কপি করে পাঠান, অথবা শেয়ার বোতামে চাপ দিন:" />
             <input
               readOnly
               autoFocus

@@ -6,29 +6,50 @@
 export function friendlyErrorMessage(raw: unknown, fallback = 'কাজটি করা যায়নি — আবার চেষ্টা করুন।'): string {
   const msg = String((raw as any)?.message || raw || '').trim();
   if (!msg) return fallback;
-  if (/column .* does not exist|relation .* does not exist|schema cache|Could not find the .* column/i.test(msg)) {
+  // এরর কোড (PGRST200 ইত্যাদি) মিল খোঁজায় ব্যবহার হয়, দেখানো হয় না।
+  const probe = `${msg} ${String((raw as any)?.code || '')}`;
+  // embed/relationship এরর: কলাম নেই বলে SQL চালানোর পরামর্শ বিভ্রান্তিকর —
+  // এটা কোডের query-র সমস্যা, ব্যবহারকারীর করণীয় শুধু আবার চেষ্টা/জানানো।
+  if (/relationship between|more than one relationship|embedded resource|PGRST20[01]/i.test(probe)) {
+    return 'সম্পর্কিত তথ্য মেলানো যায়নি — পেজটি আবার খুলে চেষ্টা করুন; সমস্যা থাকলে দায়িত্বশীলকে জানান।';
+  }
+  if (/column .* does not exist|relation .* does not exist|schema cache|Could not find the .* column|PGRST204/i.test(probe)) {
     return 'ডাটাবেজে দরকারি তথ্যের ঘর এখনো তৈরি হয়নি — সর্বশেষ SQL চালানো হয়েছে কিনা দেখুন, তারপর আবার চেষ্টা করুন।';
   }
-  if (/row-level security|permission denied|not authorized|JWT|invalid.*token|session.*expired/i.test(msg)) {
+  if (/row-level security|permission denied|not authorized|JWT|invalid.*token|session.*expired/i.test(probe)) {
     return 'এই কাজের অনুমতি নেই বা লগইনের মেয়াদ শেষ — আবার লগইন করে চেষ্টা করুন।';
   }
-  if (/Failed to fetch|NetworkError|network|timeout|timed out/i.test(msg)) {
+  if (/Failed to fetch|NetworkError|network|timeout|timed out|connection.*(closed|terminated|refused)/i.test(probe)) {
     return 'ইন্টারনেট সংযোগে সমস্যা — সংযোগ ঠিক করে আবার চেষ্টা করুন।';
   }
-  if (/duplicate key|unique constraint|already exists/i.test(msg)) {
+  if (/duplicate key|unique constraint|already exists/i.test(probe)) {
     return 'এই তথ্য আগেই আছে — ডুপ্লিকেট করা যাবে না।';
   }
-  if (/violates.*constraint|foreign key|check constraint/i.test(msg)) {
+  if (/violates.*constraint|foreign key|check constraint|not-null|null value in column|invalid input syntax|value too long|out of range/i.test(probe)) {
     return 'তথ্যের মধ্যে অমিল আছে — মানগুলো যাচাই করে আবার চেষ্টা করুন।';
   }
-  if (/insufficient.*stock|stock.*insufficient/i.test(msg)) {
+  if (/insufficient.*stock|stock.*insufficient/i.test(probe)) {
     return 'স্টকে যথেষ্ট মাল নেই।';
   }
-  if (/invalid login credentials/i.test(msg)) return 'ইমেইল বা পাসওয়ার্ড ঠিক নয়।';
-  if (/user already registered/i.test(msg)) return 'এই ইমেইলে আগেই অ্যাকাউন্ট আছে — লগইন করুন।';
-  if (/password should be/i.test(msg)) return 'পাসওয়ার্ড আরও শক্তিশালী দিন (কমপক্ষে ৬ অক্ষর)।';
-  // বাংলা অক্ষর থাকলে বার্তাটি ইতিমধ্যে ব্যবহারকারীর জন্য — হুবহু রাখা।
-  if (/[\u0980-\u09FF]/.test(msg)) return msg;
+  if (/invalid login credentials/i.test(probe)) return 'ইমেইল বা পাসওয়ার্ড ঠিক নয়।';
+  if (/user already registered/i.test(probe)) return 'এই ইমেইলে আগেই অ্যাকাউন্ট আছে — লগইন করুন।';
+  if (/password should be/i.test(probe)) return 'পাসওয়ার্ড আরও শক্তিশালী দিন (কমপক্ষে ৬ অক্ষর)।';
+  if (/PGRST\d+/i.test(probe)) {
+    return 'তথ্য লোড/সেভে সমস্যা হয়েছে — আবার চেষ্টা করুন; সমস্যা থাকলে দায়িত্বশীলকে জানান।';
+  }
+  // বাংলা বার্তা: ভেতরে ইংরেজি কারিগরি অংশ থাকলে (যেমন "সমস্যা: Unexpected
+  // token ...") সেই অংশ ফেলে বাংলা মাথাটুকু + সাধারণ নির্দেশনা থাকে;
+  // শুধু SQL/ID জাতীয় ছোট শব্দ থাকলে বার্তাটি হুবহু থাকে।
+  if (/[\u0980-\u09FF]/.test(msg)) {
+    const latinWords = (msg.match(/[A-Za-z][A-Za-z_']*/g) || [])
+      .filter(w => !/^(sql|id|ok)$/i.test(w));
+    if (latinWords.length <= 1) return msg;
+    const head = msg.slice(0, msg.search(/[A-Za-z]/)).replace(/[:：\-—(\[\s]+$/, '').trim();
+    if (head && /[\u0980-\u09FF]/.test(head) && head.length >= 4 && !/^(সমস্যা|এরর|ত্রুটি)$/.test(head)) {
+      return `${head} — আবার চেষ্টা করুন।`;
+    }
+    return fallback;
+  }
   return fallback;
 }
 
@@ -244,11 +265,183 @@ export function dueAdvanceTotals(
   return { due, advance };
 }
 
-/** লাভের একটাই সূত্র: বিক্রয় − ক্রয় − খরচ।
+/** লাভের একটাই সূত্র (Hazrat, 2026-12-19): যেখানেই কেনা দামের চেয়ে
+ *  বেশি দামে বিক্রি/পাঠানো হয়েছে, সেটাই লাভ —
+ *    লাভ = Σ(বিক্রিমূল্য − কেনা দাম) − খরচ
+ *  বিক্রিমূল্য আসে (ক) sales আইটেম (দোকান+ডিপো) ও (খ) ডিপো থেকে
+ *  ডিলারে পাঠানো transfer ledger (ট্রান্সফার পেজ + ডিলার পেজ) থেকে।
+ *  কোম্পানি থেকে সরাসরি ডিলারে ডেলিভারি বিক্রি নয় (দাম কেনা দামেই) —
+ *  লাভে আসে না। ডিপো বিক্রির ledger row sales-এ আগেই আছে বলে বাদ
+ *  (দ্বিগুণ নয়)। ডিলার রিটার্নে (ড্যামেজ নয়) ওই মালের margin উল্টো
+ *  দিকে কমে। ডিপো-টু-ডিপো ট্রান্সফার ও ড্যামেজ রিটার্ন লাভে নয়।
+ *  কেনা দাম = পণ্যের বর্তমান purchase_price × পরিমাণ — পুরনো ডাটায়
+ *  purchase_price বদলে গেলে margin বর্তমান কেনা দামেই হিসাব হয়
+ *  (রিপোর্টে এই কথা স্পষ্ট লেখা থাকে)। ছাড় margin থেকে বাদ যায়।
  *  পরিধি (দোকান/ডিপো/সব ব্যবসা, সময়কাল) কলার ঠিক করে ও লেবেলে
  *  স্পষ্ট লিখতে হবে — সূত্র সব জায়গায় এক। */
-export function profitOf(totalSales: number, totalPurchases: number, totalExpenses: number): number {
-  return toSignedMoney(totalSales) - toSignedMoney(totalPurchases) - toSignedMoney(totalExpenses);
+export function profitOf(grossMargin: number, totalExpenses: number): number {
+  return toSignedMoney(grossMargin) - toSignedMoney(totalExpenses);
+}
+
+/** পণ্যের কেনা দামের ম্যাপ: product_id → purchase_price (null = জানা নেই)। */
+export type PurchasePriceMap = Map<string, number | null | undefined>;
+
+export interface SalesMarginResult {
+  /** Σ(আইটেম বিক্রিমূল্য − কেনা দাম) − ছাড়। */
+  margin: number;
+  /** আইটেমের মোট বিক্রিমূল্য (ছাড়ের আগে, কেনা-দাম-জানা লাইনগুলোর)। */
+  grossSaleValue: number;
+  /** বাদ যাওয়া মোট ছাড়। */
+  discount: number;
+  /** বিক্রীত মালের মোট কেনা দাম। */
+  costValue: number;
+  /** কেনা দাম পাওয়া যায়নি বলে লাভে ধরা হয়নি এমন আইটেম লাইনের সংখ্যা। */
+  missingCostLines: number;
+  /** আইটেমই নেই বলে লাভে ধরা হয়নি এমন বিক্রির সংখ্যা। */
+  noItemSales: number;
+}
+
+export interface DealerLedgerMarginResult {
+  /** ডিলারে পাঠানোর margin − রিটার্নে ফেরত যাওয়া margin। */
+  margin: number;
+  /** ডিলারে পাঠানোর margin (কোম্পানি সরাসরি ও ডিপো বিক্রির row বাদে)। */
+  dispatchMargin: number;
+  /** রিটার্নে কমে যাওয়া margin (ধনাত্মক সংখ্যা; মোটে বিয়োগ হয়)। */
+  returnMargin: number;
+  /** ডিলারে পাঠানো মালের মোট বিক্রিমূল্য (ড্যাশবোর্ডের বিক্রির অঙ্কে যোগ হয়)। */
+  dispatchValue: number;
+  /** ডিলার রিটার্নের মোট মূল্য (ড্যামেজ বাদে)। */
+  returnValue: number;
+  /** পাঠানো মালের কেনা দাম − রিটার্ন মালের কেনা দাম। */
+  costValue: number;
+  /** কেনা দাম পাওয়া যায়নি বলে লাভে ধরা হয়নি এমন লেজার লাইনের সংখ্যা। */
+  missingCostLines: number;
+}
+
+/** কোম্পানি থেকে সরাসরি ডিলারে ডেলিভারির ledger row কিনা (নোটের শুরু)। */
+export function isCompanyDirectDeliveryNote(notes: unknown): boolean {
+  return String(notes || '').trim().startsWith('কোম্পানি থেকে সরাসরি ডেলিভারি');
+}
+
+/** ডিপো বিক্রির ledger row কিনা — এই বিক্রি sales-এ আগেই আছে, তাই
+ *  লাভ/ক্যাশবক্সে ledger থেকে আবার গোনা হয় না (CashboxPage-এর একই নিয়ম)। */
+export function isDepotSaleLedgerNote(notes: unknown): boolean {
+  return /^বিক্রি[\s(]/.test(String(notes || '').trim());
+}
+
+function purchasePriceOfItem(item: any, priceMap?: PurchasePriceMap): number | null {
+  const candidates = [
+    item?.product_id != null && priceMap?.has(String(item.product_id))
+      ? priceMap.get(String(item.product_id))
+      : undefined,
+    item?.products?.purchase_price,
+    item?.purchase_price,
+    item?.purchasePrice,
+  ];
+  for (const c of candidates) {
+    if (c === null || c === undefined || c === '') continue;
+    const v = Number(c);
+    if (Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+/**
+ * sales আইটেম থেকে margin: Σ(আইটেম মোট − purchase_price × পরিমাণ) − ছাড়।
+ * ছাড় sales.discount থেকে; কলামে না থাকলেও আইটেম-মোটের চেয়ে
+ * total_amount কম হলে সেই পার্থক্যই ছাড় ধরা হয় (নীরবে বাদ নয়)।
+ * কেনা দাম জানা না থাকলে ওই লাইন লাভে ধরা হয় না, কিন্তু
+ * missingCostLines-এ গোনা থাকে যাতে রিপোর্টে সতর্কবার্তা দেখানো যায় —
+ * কেনা দাম ০ ধরে পুরো বিক্রিমূল্য লাভ দেখানো হয় না। পণ্যের
+ * purchase_price সত্যিই ০ হলে (ফ্রি/বোনাস মাল) পুরো দামই margin।
+ */
+export function salesMarginOf(sales: any[], priceMap?: PurchasePriceMap): SalesMarginResult {
+  const out: SalesMarginResult = {
+    margin: 0, grossSaleValue: 0, discount: 0, costValue: 0,
+    missingCostLines: 0, noItemSales: 0,
+  };
+  for (const sale of sales || []) {
+    if (!sale || sale.deleted_at) continue;
+    const items = sale.sale_items || sale.items || [];
+    if (!Array.isArray(items) || items.length === 0) {
+      if (Number(sale.total_amount || 0) !== 0) out.noItemSales += 1;
+      continue;
+    }
+    let itemsSum = 0;
+    for (const item of items) {
+      const qty = Number(item?.quantity) || 0;
+      const lineTotal = item?.total !== null && item?.total !== undefined && item?.total !== ''
+        ? Number(item.total) || 0
+        : qty * (Number(item?.rate) || 0);
+      itemsSum += lineTotal;
+      const pp = purchasePriceOfItem(item, priceMap);
+      if (pp === null || (qty <= 0 && lineTotal !== 0)) {
+        out.missingCostLines += 1;
+        continue;
+      }
+      out.grossSaleValue += lineTotal;
+      out.costValue += pp * qty;
+      out.margin += lineTotal - pp * qty;
+    }
+    const totalAmount = Number(sale.total_amount || 0);
+    const impliedDiscount = totalAmount > 0 ? itemsSum - totalAmount : 0;
+    const discount = Math.min(
+      Math.max(Number(sale.discount) || 0, impliedDiscount, 0),
+      Math.max(itemsSum, 0),
+    );
+    out.discount += discount;
+    out.margin -= discount;
+  }
+  return out;
+}
+
+/**
+ * ডিলার ledger থেকে margin: ডিপো থেকে ডিলারে পাঠানো transfer
+ * (ট্রান্সফার পেজ + ডিলার পেজ) margin যোগ, ডিলার রিটার্নে (ড্যামেজ
+ * নয়) margin বিয়োগ। কোম্পানি সরাসরি ডেলিভারি ও ডিপো বিক্রির row
+ * বাদ; payment/adjustment/ড্যামেজ রিটার্ন লাভে আসে না। লেজারের
+ * total_amount-এ ছাড় আগেই বণ্টন করা থাকে (ট্রান্সফার পেজ), তাই
+ * আলাদা ছাড় বাদ দেওয়ার নেই। কেনা দাম জানা না থাকলে লাইনটি লাভে
+ * ধরা হয় না, missingCostLines-এ গোনা থাকে (সৎ fallback)।
+ */
+export function dealerLedgerMarginOf(rows: any[], priceMap?: PurchasePriceMap): DealerLedgerMarginResult {
+  const out: DealerLedgerMarginResult = {
+    margin: 0, dispatchMargin: 0, returnMargin: 0,
+    dispatchValue: 0, returnValue: 0, costValue: 0, missingCostLines: 0,
+  };
+  for (const row of rows || []) {
+    if (!row || row.deleted_at) continue;
+    const total = Number(row.total_amount) || 0;
+    const qty = Number(row.quantity) || 0;
+    if (row.entry_type === 'transfer') {
+      if (isCompanyDirectDeliveryNote(row.notes) || isDepotSaleLedgerNote(row.notes)) continue;
+      out.dispatchValue += total;
+      const pp = purchasePriceOfItem(row, priceMap);
+      if (pp === null || (qty <= 0 && total !== 0)) {
+        out.missingCostLines += 1;
+        continue;
+      }
+      out.dispatchMargin += total - pp * qty;
+      out.costValue += pp * qty;
+    } else if (row.entry_type === 'return' && !row.is_damaged) {
+      out.returnValue += total;
+      const pp = purchasePriceOfItem(row, priceMap);
+      if (pp === null || (qty <= 0 && total !== 0)) {
+        out.missingCostLines += 1;
+        continue;
+      }
+      out.returnMargin += total - pp * qty;
+      out.costValue -= pp * qty;
+    }
+  }
+  out.margin = out.dispatchMargin - out.returnMargin;
+  return out;
+}
+
+/** ডিলারে পাঠানো মালের মোট বিক্রিমূল্য (কোম্পানি সরাসরি ও ডিপো
+ *  বিক্রির row বাদে) — ডিপো ড্যাশবোর্ডের বিক্রির অঙ্কে যোগ হয়। */
+export function dealerDispatchValueOf(rows: any[]): number {
+  return dealerLedgerMarginOf(rows).dispatchValue;
 }
 
 export type PeriodFilter = 'day' | 'week' | 'month' | 'year' | 'all' | 'custom'

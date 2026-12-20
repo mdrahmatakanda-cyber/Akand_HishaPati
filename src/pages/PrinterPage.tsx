@@ -7,11 +7,12 @@ import {
 } from 'lucide-react';
 import { toBangla } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import { useAppContext } from '../context/AppContext';
 import { supabase } from '../lib/supabase';
 import { uploadImageToSupabase } from '../lib/upload';
 import { showAppToast } from '../components/PremiumToast';
 import { ReceiptModal, DEFAULT_RECEIPT_SETTINGS, getMergedReceiptSettings, formatReceiptNumber, type ReceiptSettings, type ReceiptTypeKey, type ReceiptData } from './ReceiptModal';
-import { PageHeader, ModeBadge, storedAppMode } from '../components/ui';
+import { PageHeader, ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -27,6 +28,10 @@ interface PrinterDevice {
 
 export default function PrinterPage({ onBack, onNavigate }: Props) {
   const { activeBusiness } = useAuth();
+  const { isDemoMode } = useAppContext();
+  // ডেমো মোডে আসল DB-তে পড়া/লেখা সম্পূর্ণ বন্ধ — সেটিংস শুধু
+  // এই ডিভাইসের local/demo সংরক্ষণে থাকে, লোগো আপলোডও হয় না।
+  const demoSettingsKey = 'receipt_settings_demo';
   const [printers, setPrinters] = useState<PrinterDevice[]>([]);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
@@ -47,6 +52,18 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
   const normalizeFormat = (f: any): 'A4' | 'A5' | 'custom' => (f === 'A5' || f === 'custom' ? f : 'A4');
 
   useEffect(() => {
+    if (isDemoMode) {
+      try {
+        const demoSaved = localStorage.getItem(demoSettingsKey);
+        const merged = getMergedReceiptSettings(demoSaved ? JSON.parse(demoSaved) : null, activeBusiness);
+        const fmt = normalizeFormat(merged.format);
+        setReceiptSettings({ ...merged, format: fmt });
+        setInvoiceFormat(fmt);
+      } catch {
+        setReceiptSettings(getMergedReceiptSettings(null, activeBusiness));
+      }
+      return;
+    }
     if (!activeBusiness?.id) return;
     const loadFromSupabase = async () => {
       try {
@@ -78,9 +95,25 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
       }
     };
     loadFromSupabase();
-  }, [activeBusiness?.id]);
+  }, [activeBusiness?.id, isDemoMode]);
 
   const handleSaveSettings = async () => {
+    if (isDemoMode) {
+      // ডেমো: আপলোড/DB লেখা একদম নয় — শুধু local/demo state।
+      // লোগোর object URL সংরক্ষণে রাখা হয় না (রিলোডে মরে যেত);
+      // এই সেশনে প্রিভিউতে দেখা যাবে।
+      const dataToSave: ReceiptSettings = {
+        ...receiptSettings,
+        shopLogoUrl: logoFile ? '' : (receiptSettings.shopLogoUrl || ''),
+        format: invoiceFormat,
+      };
+      try { localStorage.setItem(demoSettingsKey, JSON.stringify(dataToSave)); } catch { /* ignore */ }
+      setReceiptSettings(logoFile ? { ...dataToSave, shopLogoUrl: logoPreviewUrl } : dataToSave);
+      setLogoFile(null);
+      showToast('ডেমো মোডে সেটিংস শুধু এই ডিভাইসে সেভ হয়েছে — আসল ডাটাবেজে লেখা হয়নি।', 'success');
+      setIsSettingsOpen(false);
+      return;
+    }
     if (!activeBusiness?.id) return showToast('বিজনেস পাওয়া যায়নি!', 'error');
     setIsSavingSettings(true);
     try {
@@ -90,11 +123,13 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
       }
 
       const dataToSave: ReceiptSettings = { ...receiptSettings, shopLogoUrl: finalLogoUrl, format: invoiceFormat };
-      const { error } = await supabase
+      const { data: updRows, error } = await supabase
         .from('businesses')
         .update({ receipt_settings: dataToSave })
-        .eq('id', activeBusiness.id);
+        .eq('id', activeBusiness.id)
+        .select('id');
       if (error) throw error;
+      if (!updRows || updRows.length === 0) throw new Error('সেটিংস সেভ হয়েছে কি না নিশ্চিত হওয়া যায়নি — আবার চেষ্টা করুন।');
 
       localStorage.setItem(`receipt_settings_${activeBusiness.id}`, JSON.stringify(dataToSave));
       setReceiptSettings(dataToSave);
@@ -179,7 +214,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       
 
-      <PageHeader title="প্রিন্টার ও রিসিপ্ট" onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast('রিসিপ্ট সেটিংস এখান থেকেই বদলান — সেভ ক্লাউডে থাকে।')} />
+      <PageHeader title="প্রিন্টার ও রিসিপ্ট" onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast(isDemoMode ? 'ডেমো মোডে সেটিংস শুধু এই ডিভাইসে থাকে — আসল ডাটাবেজে লেখা হয় না।' : 'রিসিপ্ট সেটিংস এখান থেকেই বদলান — সেভ ক্লাউডে থাকে।')} />
 
       <main className="flex-1 overflow-y-auto p-3 flex flex-col gap-4 pb-24">
         
@@ -254,9 +289,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
                 <Printer size={24} className="text-amber-600 shrink-0 mt-0.5" />
                 <div>
                   <h3 className="font-bold text-sm text-amber-800">প্রিন্টার খোঁজা যাবে না</h3>
-                  <p className="text-xs text-amber-700 mt-1 leading-relaxed">
-                    ব্রাউজার থেকে Bluetooth/USB প্রিন্টার খোঁজার সুবিধা এখনো নেই, তাই এখানে কোনো প্রিন্টার দেখানো হচ্ছে না। প্রিন্টার সংযোগের ব্যবস্থা যুক্ত হলে এখান থেকে প্রিন্টার যোগ করা যাবে।
-                  </p>
+<InfoTip text="ব্রাউজার থেকে Bluetooth/USB প্রিন্টার খোঁজার সুবিধা এখনো নেই, তাই এখানে কোনো প্রিন্টার দেখানো হচ্ছে না। প্রিন্টার সংযোগের ব্যবস্থা যুক্ত হলে এখান থেকে প্রিন্টার যোগ করা যাবে।" />
                 </div>
               </div>
             </div>

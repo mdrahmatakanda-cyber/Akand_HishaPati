@@ -33,15 +33,15 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
       <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[9999] w-[92%] max-w-md pointer-events-auto animate-in slide-in-from-top-5 fade-in duration-300">
         <div
           className={`relative overflow-hidden rounded-2xl bg-white/95 backdrop-blur-xl border shadow-[0_20px_45px_-12px_rgba(10,37,64,0.38)] ${
-            isSuccess ? 'border-emerald-200/90' : 'border-red-200/90'
+            isSuccess ? 'border-da-cardBorder' : 'border-red-200/90'
           }`}
         >
           {/* উপরের প্রিমিয়াম গ্রেডিয়েন্ট লাইন */}
           <div
             className={`h-1 w-full ${
               isSuccess
-                ? 'bg-gradient-to-r from-da-depotBlue via-[#10B981] to-[#26C6DA]'
-                : 'bg-gradient-to-r from-da-red via-[#EF4444] to-da-depotAmber'
+                ? 'bg-gradient-to-r from-da-depotNavy to-da-depotBlue'
+                : 'bg-gradient-to-r from-da-red to-[#EF4444]'
             }`}
           />
 
@@ -49,13 +49,13 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
             {/* গ্লোয়িং আইকন ব্যাজ */}
             <div
               className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 p-1 ${
-                isSuccess ? 'bg-emerald-50 ring-1 ring-emerald-200' : 'bg-red-50 ring-1 ring-red-200'
+                isSuccess ? 'bg-da-depotBg ring-1 ring-da-cardBorder' : 'bg-red-50 ring-1 ring-red-200'
               }`}
             >
               <div
                 className={`w-full h-full rounded-xl flex items-center justify-center text-white shadow-md ${
                   isSuccess
-                    ? 'bg-gradient-to-br from-[#10B981] to-da-depotBlue shadow-emerald-600/30'
+                    ? 'bg-gradient-to-br from-da-depotBlue to-da-depotNavy shadow-da-depotNavy/30'
                     : 'bg-gradient-to-br from-[#EF4444] to-da-red shadow-red-600/30'
                 }`}
               >
@@ -67,7 +67,7 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
             <div className="flex-1 min-w-0">
               <span
                 className={`inline-block text-[11px] font-black tracking-wide px-2 py-0.5 rounded-full mb-1 ${
-                  isSuccess ? 'bg-emerald-100/80 text-da-depotBlue' : 'bg-red-100/80 text-red-700'
+                  isSuccess ? 'bg-da-depotBg text-da-depotNavy' : 'bg-red-100/80 text-red-700'
                 }`}
               >
                 {isSuccess ? 'সফল হয়েছে' : 'সতর্কতা / সমস্যা'}
@@ -94,8 +94,8 @@ export default function PremiumToast({ show, message, type, onClose }: PremiumTo
               key={`${message}-${type}`}
               className={`h-full w-full origin-left ${
                 isSuccess
-                  ? 'bg-gradient-to-r from-da-depotBlue to-[#10B981]'
-                  : 'bg-gradient-to-r from-da-red to-da-depotAmber'
+                  ? 'bg-gradient-to-r from-da-depotNavy to-da-depotBlue'
+                  : 'bg-gradient-to-r from-da-red to-[#EF4444]'
               }`}
               style={{ animation: 'toastShrink 3.2s linear forwards' }}
             />

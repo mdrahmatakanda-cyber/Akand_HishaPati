@@ -5,8 +5,8 @@ import type { EngineProduct, EngineParty } from '../../components/TransactionEng
 import { useAuth } from '../../context/AuthContext';
 import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
-import { dedupeProducts, dedupeNamed } from '../../lib/db';
-import { toMoney, toSignedMoney, toBangla, formatMoney } from '../../lib/utils';
+import { dedupeProducts, dedupeNamed, buildProductRelationMaps, attachProductRelations } from '../../lib/db';
+import { toMoney, toSignedMoney, toBangla, formatMoney, friendlyErrorMessage } from '../../lib/utils';
 import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { ModeBadge } from '../../components/ui';
@@ -124,7 +124,8 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
           const bizId = activeBusiness.id; // ✅ লোকাল ভ্যারিয়েবল তৈরি করে নাল-চেক এড়ানো হলো
 
           const [prodRes, catRes, compRes, dealRes, bizRes] = await Promise.all([
-            supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds.length ? allBizIds : [bizId]).gt('depot_stock_quantity', 0),
+            // embed join নয় — plain product, নাম cat/comp ম্যাপে নিচে।
+            supabase.from('products').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).gt('depot_stock_quantity', 0),
             supabase.from('categories').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]),
             // কোম্পানি কার্ড: DepotCompanyPage-এর মতোই নিজের ব্যবসার, মুছে-ফেলা বাদে।
             supabase.from('companies').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null).order('created_at', { ascending: false }),
@@ -132,17 +133,23 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
             supabase.from('businesses').select('*').eq('type', 'depot')
           ]);
 
+          // section error বাংলায় — কাঁচা ইংরেজি DB বার্তা নয়।
           const errors: typeof sectionErrors = {};
-          if (prodRes.error) errors.products = prodRes.error.message;
-          if (compRes.error) errors.companies = compRes.error.message;
-          if (dealRes.error) errors.dealers = dealRes.error.message;
-          if (bizRes.error) errors.depots = bizRes.error.message;
+          if (prodRes.error) errors.products = friendlyErrorMessage(prodRes.error, 'পণ্যের তালিকা লোড করা যায়নি — আবার চেষ্টা করুন।');
+          else if (catRes.error) errors.products = friendlyErrorMessage(catRes.error, 'ক্যাটাগরির তালিকা লোড হয়নি — পণ্যের ক্যাটাগরি দেখানো যাবে না। আবার চেষ্টা করুন।');
+          if (compRes.error) errors.companies = friendlyErrorMessage(compRes.error, 'কোম্পানির তালিকা লোড করা যায়নি — আবার চেষ্টা করুন।');
+          if (dealRes.error) errors.dealers = friendlyErrorMessage(dealRes.error, 'ডিলারের তালিকা লোড করা যায়নি — আবার চেষ্টা করুন।');
+          if (bizRes.error) errors.depots = friendlyErrorMessage(bizRes.error, 'ডিপোর তালিকা লোড করা যায়নি — আবার চেষ্টা করুন।');
+          if (prodRes.error || catRes.error || compRes.error || dealRes.error || bizRes.error) {
+            console.error('Depot transfer fetch error:', prodRes.error || catRes.error || compRes.error || dealRes.error || bizRes.error);
+          }
           setSectionErrors(errors);
 
           if (prodRes.data) {
             const cats = catRes.data || [];
             const comps = compRes.data || [];
-            setProducts(dedupeProducts(prodRes.data, bizId).map((p: any) => ({
+            const relationMaps = buildProductRelationMaps(prodRes.data, cats, comps);
+            setProducts(dedupeProducts(attachProductRelations(prodRes.data as any, relationMaps), bizId).map((p: any) => ({
               id: p.id,
               name: p.name,
               category: cats.find((c: any) => c.id === p.category_id)?.name || 'সাধারণ',
@@ -178,7 +185,8 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
         }
       } catch (error: any) {
         console.error(error);
-        setSectionErrors({ companies: error?.message || 'ডেটা লোড করা যায়নি', dealers: error?.message || 'ডেটা লোড করা যায়নি', depots: error?.message || 'ডেটা লোড করা যায়নি' });
+        const msg = friendlyErrorMessage(error, 'তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।');
+        setSectionErrors({ companies: msg, dealers: msg, depots: msg, products: msg });
       } finally {
         setIsLoading(false);
       }

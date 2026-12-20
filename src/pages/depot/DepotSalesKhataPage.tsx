@@ -5,6 +5,7 @@ import TransactionDetailsPage from '../TransactionDetailsPage';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
+import { fetchCustomerNameMap } from '../../lib/db';
 import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals } from '../../lib/utils';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
 import { ModeBadge } from '../../components/ui';
@@ -59,21 +60,35 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
       // ব্যবসা না থাকলে অনন্ত লোডিং নয় — লোডিং থামিয়ে খালি অবস্থা দেখানো হয়।
       if (!activeBusiness?.id) { setIsLoading(false); return; }
 
-      const [salesRes, dealersRes, paymentsRes] = await Promise.all([
-        supabase.from('sales')
-          .select('*, customers(name)')
-          .eq('business_id', activeBusiness.id)
-          .eq('is_depot', true)
-          .is('deleted_at', null)
-          .order('sale_date', { ascending: false }),
-        supabase.from('dealers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
-        supabase.from('depot_dealer_ledger').select('dealer_id, total_amount')
-          .eq('business_id', activeBusiness.id).eq('entry_type', 'payment'),
-      ]);
-
-      if (salesRes.error) {
-        console.error('Depot sales fetch error:', salesRes.error.message);
+      // embed customers(name) নয় — plain sales + কাস্টমার নামের ম্যাপ।
+      let salesRes: any; let dealersRes: any; let paymentsRes: any; let customerNames: Map<string, string>;
+      try {
+        [salesRes, dealersRes, paymentsRes, customerNames] = await Promise.all([
+          supabase.from('sales')
+            .select('*')
+            .eq('business_id', activeBusiness.id)
+            .eq('is_depot', true)
+            .is('deleted_at', null)
+            .order('sale_date', { ascending: false }),
+          supabase.from('dealers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
+          supabase.from('depot_dealer_ledger').select('dealer_id, total_amount')
+            .eq('business_id', activeBusiness.id).eq('entry_type', 'payment'),
+          fetchCustomerNameMap(activeBusiness.id),
+        ]);
+      } catch (err) {
+        console.error('Depot sales fetch error:', err);
         setLoadError(true);
+        setIsLoading(false);
+        return;
+      }
+
+      // dealers/payments ব্যর্থ হলে বাকি/জমার হিসাব ভুল (নীরব ০) হবে —
+      // তাই যেকোনো query ব্যর্থ হলেই loadError, আংশিক হিসাব নয়।
+      if (salesRes.error || dealersRes.error || paymentsRes.error) {
+        console.error('Depot sales fetch error:', salesRes.error || dealersRes.error || paymentsRes.error);
+        setLoadError(true);
+        setIsLoading(false);
+        return;
       }
       // M-17: ডিলার পেমেন্ট sales row বদলায় না — তাই সারির জমা/বাকি
       // লেজারের পেমেন্ট সবচেয়ে পুরনো বাকি বিক্রিতে আগে বণ্টন করে
@@ -106,6 +121,9 @@ export default function DepotSalesKhataPage({ onBack, onNavigate }: Props) {
         const apply = allocated.get(sale.id) || 0;
         return {
           ...sale,
+          customers: sale.customer_id && customerNames.get(String(sale.customer_id))
+            ? { name: customerNames.get(String(sale.customer_id)) }
+            : null,
           paid_amount: Number(sale.paid_amount || 0) + apply,
           due_amount: Math.max(0, Number(sale.due_amount || 0) - apply),
         };

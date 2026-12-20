@@ -339,6 +339,200 @@ function idList(businessId: string | string[] | null | undefined): string[] {
   return businessId ? [businessId] : [];
 }
 
+// ------------------------------------- embed join ছাড়া নাম মেলানো ------
+// fix round 8: লাইভ DB-তে FK প্রমাণিত নয় বলে PostgREST embed join
+// (categories(name), companies(name), sale_items(...), products(...))
+// পুরো query ফেল করতে পারে (purchases.supplier_id embed নিশ্চিত ভাঙা)।
+// তাই সব জায়গায় plain কলাম + আলাদা query-র আইডি-ম্যাপে নাম মেলানো
+// হয়। নিচের helper-গুলো সেই একই নিয়ম সব পেজে দেয়; return আকৃতি
+// আগের embed-এর মতোই (categories:{name}, companies:{name},
+// items[].products:{name,categories,companies}) যাতে caller না ভাঙে।
+
+export interface ProductRelationInfo {
+  id: string;
+  name: string;
+  category_id?: string | null;
+  company_id?: string | null;
+  // লাভের হিসাবের জন্য বর্তমান কেনা দাম (utils.salesMarginOf)।
+  purchase_price?: number | null;
+  categories: { id: string; name: string } | null;
+  companies: { id: string; name: string } | null;
+}
+
+export interface ProductRelationMaps {
+  categories: Map<string, string>;
+  companies: Map<string, string>;
+  products: Map<string, ProductRelationInfo>;
+}
+
+/** plain product/category/company row থেকে আইডি-ম্যাপ (embed নয়)। */
+export function buildProductRelationMaps(
+  productRows: any[] = [],
+  categoryRows: any[] = [],
+  companyRows: any[] = [],
+): ProductRelationMaps {
+  const categories = new Map<string, string>();
+  (categoryRows || []).forEach((r: any) => { if (r?.id && r?.name) categories.set(String(r.id), String(r.name)); });
+  const companies = new Map<string, string>();
+  (companyRows || []).forEach((r: any) => { if (r?.id && r?.name) companies.set(String(r.id), String(r.name)); });
+  const products = new Map<string, ProductRelationInfo>();
+  (productRows || []).forEach((p: any) => {
+    if (!p?.id) return;
+    const catName = p.category_id ? categories.get(String(p.category_id)) : undefined;
+    const compName = p.company_id ? companies.get(String(p.company_id)) : undefined;
+    products.set(String(p.id), {
+      id: String(p.id),
+      name: String(p.name || ''),
+      category_id: p.category_id ?? null,
+      company_id: p.company_id ?? null,
+      purchase_price: p.purchase_price === null || p.purchase_price === undefined
+        ? null
+        : Number(p.purchase_price),
+      categories: catName ? { id: String(p.category_id), name: catName } : null,
+      companies: compName ? { id: String(p.company_id), name: compName } : null,
+    });
+  });
+  return { categories, companies, products };
+}
+
+/** product row-গুলোতে categories/companies নাম বসানো (আগের embed আকৃতি)। */
+export function attachProductRelations<T extends Record<string, any>>(rows: T[], maps: ProductRelationMaps): T[] {
+  return (rows || []).map((row: any) => {
+    const catName = row?.category_id ? maps.categories.get(String(row.category_id)) : undefined;
+    const compName = row?.company_id ? maps.companies.get(String(row.company_id)) : undefined;
+    return {
+      ...row,
+      categories: catName ? { id: String(row.category_id), name: catName } : (row?.categories ?? null),
+      companies: compName ? { id: String(row.company_id), name: compName } : (row?.companies ?? null),
+    };
+  });
+}
+
+/**
+ * সব ব্যবসার product/category/company নামের ম্যাপ — plain query,
+ * embed নয়। যেকোনো query ব্যর্থ হলে throw (নীরব খালি নাম নয়);
+ * caller নিজের loadError/সতর্কতা দেখাবে।
+ */
+export async function fetchProductRelationMaps(
+  businessIds: string[] | null | undefined,
+): Promise<ProductRelationMaps> {
+  const ids = idList(businessIds || []);
+  if (!ids.length) return buildProductRelationMaps();
+  const [prodRes, catRes, compRes] = await Promise.all([
+    supabase.from('products').select('id, name, category_id, company_id, purchase_price').in('business_id', ids),
+    supabase.from('categories').select('id, name').in('business_id', ids),
+    supabase.from('companies').select('id, name').in('business_id', ids),
+  ]);
+  if (prodRes.error) throw prodRes.error;
+  if (catRes.error) throw catRes.error;
+  if (compRes.error) throw compRes.error;
+  return buildProductRelationMaps(prodRes.data || [], catRes.data || [], compRes.data || []);
+}
+
+/**
+ * sale_items/purchase_items/bonus_items-এর plain row parent আইডি
+ * ধরে ভাগ করা (embed নয়)। বড় তালিকায় URL সীমা এড়াতে ২০০ করে
+ * chunk; যেকোনো chunk ব্যর্থ হলে throw।
+ */
+export async function fetchItemsByParentIds(
+  table: 'sale_items' | 'purchase_items' | 'bonus_items',
+  fkColumn: string,
+  parentIds: (string | number)[],
+  columns = '*',
+): Promise<Map<string, any[]>> {
+  const byParent = new Map<string, any[]>();
+  const ids = [...new Set((parentIds || []).filter(Boolean).map(String))];
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    const { data, error } = await supabase.from(table).select(columns).in(fkColumn, chunk);
+    if (error) throw error;
+    (data || []).forEach((item: any) => {
+      const key = String(item?.[fkColumn] ?? '');
+      if (!key) return;
+      const list = byParent.get(key) || [];
+      list.push(item);
+      byParent.set(key, list);
+    });
+  }
+  return byParent;
+}
+
+/**
+ * parent row-গুলোতে items বসানো আগের embed আকৃতিতে:
+ * row[itemsKey] = [{...item, products:{id,name,categories,companies}|null}]
+ */
+export function attachItemsWithProducts<T extends Record<string, any>>(
+  rows: T[],
+  itemsByParent: Map<string, any[]>,
+  itemsKey: string,
+  maps: ProductRelationMaps,
+): T[] {
+  return (rows || []).map((row: any) => ({
+    ...row,
+    [itemsKey]: (itemsByParent.get(String(row?.id)) || []).map((item: any) => ({
+      ...item,
+      products: item?.product_id ? (maps.products.get(String(item.product_id)) ?? null) : null,
+    })),
+  }));
+}
+
+/**
+ * লাভের হিসাবের জন্য সব ব্যবসার পণ্যের বর্তমান কেনা দামের ম্যাপ
+ * (product_id → purchase_price)। dedupe করা তালিকা নয় — আইটেম যে
+ * row-র product_id ধরে আছে, সেই row-র দামই লাগে। query ব্যর্থ হলে
+ * throw (নীরব খালি ম্যাপে লাভ ০ দেখানো নয়)।
+ */
+export async function fetchPurchasePriceMap(
+  businessIds: string | string[] | null | undefined,
+): Promise<Map<string, number | null>> {
+  const ids = idList(businessIds);
+  const map = new Map<string, number | null>();
+  if (!ids.length) return map;
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from('products')
+      .select('id, purchase_price').in('business_id', ids)
+      .order('id', { ascending: true }).range(from, from + 999);
+    if (error) throw error;
+    (data || []).forEach((p: any) => {
+      if (p?.id) map.set(String(p.id), p.purchase_price === null || p.purchase_price === undefined ? null : Number(p.purchase_price));
+    });
+    if (!data || data.length < 1000) break;
+  }
+  return map;
+}
+
+/**
+ * লাভ/ড্যাশবোর্ডের জন্য ডিলার ledger row (transfer/return-ই যথেষ্ট,
+ * payment/adjustment লাভে আসে না)। startDay/endDay দিলে entry_date
+ * ওই পরিধিতে (দিনের তারিখ, অন্তর্ভুক্তিমূলক)। ১০০০ row-র সীমা
+ * এড়াতে range দিয়ে পেজ ধরে আনা হয়। query ব্যর্থ হলে throw —
+ * caller সতর্কবার্তা/এরর দেখাবে, নীরব ০ নয়।
+ */
+export async function fetchDealerLedgerForProfit(
+  businessIds: string | string[] | null | undefined,
+  startDay?: string,
+  endDay?: string,
+): Promise<any[]> {
+  const ids = idList(businessIds);
+  if (!ids.length) return [];
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    let q = supabase.from('depot_dealer_ledger')
+      .select('id, business_id, product_id, entry_type, is_damaged, quantity, total_amount, notes, entry_date')
+      .in('business_id', ids)
+      .in('entry_type', ['transfer', 'return']);
+    if (startDay) q = q.gte('entry_date', startDay);
+    if (endDay) q = q.lte('entry_date', endDay);
+    const { data, error } = await q
+      .order('entry_date', { ascending: true }).order('id', { ascending: true })
+      .range(from, from + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return rows;
+}
+
 /** মালিকের সব ব্যবসার প্রোডাক্ট (কমন তালিকা), ডুপ্লিকেট একবার। */
 export async function fetchProducts(
   businessId: string | string[] | null | undefined,
@@ -349,12 +543,21 @@ export async function fetchProducts(
   const ids = idList(businessId);
   if (!ids.length) return [];
   return fetchWithCache('products', ids.slice().sort().join(','), async () => {
-    const { data, error } = await supabase
-      .from('products')
-      .select('*, categories(name), companies(name)')
-      .in('business_id', ids);
-    if (error) throw error;
-    return dedupeProducts((data || []) as Product[], activeBusinessId || ids[0]);
+    // embed join নয় (FK অপ্রমাণিত) — plain product + category/company
+    // নামের ম্যাপ; return আকৃতি আগের মতোই categories/companies:{name}।
+    const [prodRes, catRes, compRes] = await Promise.all([
+      supabase.from('products').select('*').in('business_id', ids),
+      supabase.from('categories').select('id, name').in('business_id', ids),
+      supabase.from('companies').select('id, name').in('business_id', ids),
+    ]);
+    if (prodRes.error) throw prodRes.error;
+    if (catRes.error) throw catRes.error;
+    if (compRes.error) throw compRes.error;
+    const liveProducts = (prodRes.data || []).filter((r: any) => !r.deleted_at);
+    const liveCats = (catRes.data || []).filter((r: any) => !r.deleted_at);
+    const liveComps = (compRes.data || []).filter((r: any) => !r.deleted_at);
+    const maps = buildProductRelationMaps(liveProducts, liveCats, liveComps);
+    return dedupeProducts(attachProductRelations(liveProducts as Product[], maps), activeBusinessId || ids[0]);
   });
 }
 
@@ -382,7 +585,7 @@ export async function fetchCategories(
       .select('*')
       .in('business_id', ids);
     if (error) throw error;
-    return dedupeNamed((data || []) as Category[], activeBusinessId || ids[0]);
+    return dedupeNamed(((data || []) as Category[]).filter((r: any) => !r.deleted_at), activeBusinessId || ids[0]);
   });
 }
 
@@ -463,7 +666,7 @@ export async function fetchCustomers(
       .eq('business_id', businessId)
       .order('created_at', { ascending: false });
     if (error) throw error;
-    return (data || []) as Customer[];
+    return ((data || []) as Customer[]).filter((r: any) => !r.deleted_at);
   });
 }
 
@@ -481,7 +684,7 @@ export async function fetchCustomersWithDue(
       .eq('business_id', businessId)
       .gt('due_balance', 0);
     if (error) throw error;
-    return (data || []) as Customer[];
+    return ((data || []) as Customer[]).filter((r: any) => !r.deleted_at);
   });
 }
 
@@ -499,7 +702,7 @@ export async function fetchSuppliers(
       .eq('business_id', businessId)
       .order('created_at', { ascending: false });
     if (error) throw error;
-    return (data || []) as Supplier[];
+    return ((data || []) as Supplier[]).filter((r: any) => !r.deleted_at);
   });
 }
 
@@ -517,7 +720,7 @@ export async function fetchSuppliersWithDue(
       .eq('business_id', businessId)
       .gt('due_balance', 0);
     if (error) throw error;
-    return (data || []) as Supplier[];
+    return ((data || []) as Supplier[]).filter((r: any) => !r.deleted_at);
   });
 }
 
@@ -668,6 +871,51 @@ export function isMissingColumnError(error: any, column?: string): boolean {
   if (column && !msg.includes(column)) return false;
   return error?.code === '42703' || error?.code === 'PGRST204'
     || /does not exist|column .* not found|schema cache/i.test(msg);
+}
+
+/**
+ * বাকি আদায়/পরিশোধের রেকর্ড (due_payments, SQL 10) — Hazrat-এর
+ * সিদ্ধান্ত (2026-12-19): আদায়ের টাকা ক্যাশবক্সে আদায়ের তারিখেই
+ * উঠবে, মূল দলিলের তারিখে নয়। দলিলের paid_amount বাড়ানোই যথেষ্ট
+ * নয় (ক্যাশবক্স ওই টাকা দলিলের তারিখে দেখাত), তাই প্রতিটি আদায়/
+ * পরিশোধ আলাদা রেকর্ডে তারিখসহ থাকে; কোন দলিলে কত প্রয়োগ হলো তা
+ * allocations-এ থাকে যাতে ক্যাশবক্স দলিলের নগদ থেকে ওই অংশ বাদ
+ * দিয়ে দ্বিগুণ গোনা আটকায়। ডিলার আদায় depot_dealer_ledger-এই
+ * তারিখসহ থাকে, কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না — দুটোই এখানে নয়।
+ * টেবিল না থাকলে (SQL 10 চলেনি) null ফেরত — আদায় আটকায় না, শুধু
+ * ক্যাশবক্সে আগের মতো দলিলের তারিখে ওঠে; ডাকার জায়গা সতর্ক করে।
+ */
+export interface DuePaymentInput {
+  businessId: string;
+  isDepot: boolean;
+  partyKind: 'customer' | 'supplier';
+  partyId?: string | null;
+  partyName?: string;
+  direction: 'in' | 'out';
+  amount: number;
+  allocations: { doc_id: string; amount: number }[];
+  paymentDate: string;
+  note?: string;
+}
+
+export async function insertDuePayment(input: DuePaymentInput): Promise<string | null> {
+  const { data, error } = await supabase.from('due_payments').insert([{
+    business_id: input.businessId,
+    is_depot: input.isDepot,
+    party_kind: input.partyKind,
+    party_id: input.partyId || null,
+    party_name: input.partyName || '',
+    direction: input.direction,
+    amount: input.amount,
+    allocations: input.allocations,
+    payment_date: input.paymentDate,
+    note: input.note || '',
+  }]).select('id').single();
+  if (error) {
+    if (isMissingColumnError(error)) return null;
+    throw error;
+  }
+  return (data as any)?.id ?? null;
 }
 
 export interface CompanyDueRow {
@@ -832,4 +1080,110 @@ export async function fetchPayableTotals(
     warning: comp.warning,
     supplierIdsWithBalance: Array.from(supplierIds),
   };
+}
+
+// ---------------------------------------------------------------------------
+// পার্টির নাম মেলানো (fix round 7)
+//
+// purchases.supplier_id / company_id লাইভ ডাটাবেজে plain uuid —
+// suppliers/companies টেবিলের সঙ্গে foreign key নেই। তাই PostgREST-এর
+// embed join (suppliers(name), companies(name)) "relationship not found"
+// এররে পুরো query ফেল করে, আর fallback query নাম ছাড়া আসে বলে খাতায়
+// "সাধারণ সাপ্লায়ার", বিস্তারিতে "কোনো তথ্য পাওয়া যায়নি" দেখাত।
+// সমাধান: embed নয় — আইডি দিয়ে আলাদা করে নামের ম্যাপ এনে মেলানো।
+// আইডি যে টেবিলেই থাকুক (supplier_id-তে কোম্পানির আইডি বা উল্টোটা)
+// দুই ম্যাপেই খোঁজা হয়, নোটের কোম্পানি-মার্কারও ধরা হয়।
+export interface PartyNameMaps {
+  suppliers: Map<string, string>;
+  companies: Map<string, string>;
+  /**
+   * নামের query ব্যর্থ হলে বাংলা সতর্কবার্তা (fix round 8) — error
+   * নীরবে গেলা হয় না। আকৃতি আগের মতোই (শুধু ঐচ্ছিক ক্ষেত্র যোগ),
+   * তাই পুরনো caller ভাঙে না; যারা পারে তারা warning দেখাবে।
+   * throw করা হয় না, কারণ নাম না পেলেও মূল তালিকা/হিসাব চলতে পারে
+   * (fallback নাম) — তবে সতর্কতা ছাড়া নয়।
+   */
+  warning?: string;
+}
+
+export function parseCompanyMarker(note: any): { id: string; name: string } | null {
+  const m = String(note || '').match(/\[কোম্পানি-হিসাব: id=([^;\]]+)(?:;name=([^;\]]*))?/);
+  return m ? { id: m[1].trim(), name: (m[2] || '').trim() } : null;
+}
+
+export async function fetchPartyNameMaps(businessIds: string[]): Promise<PartyNameMaps> {
+  const ids = idList(businessIds || []);
+  const maps: PartyNameMaps = { suppliers: new Map(), companies: new Map() };
+  if (!ids.length) return maps;
+  const [supRes, compRes] = await Promise.all([
+    supabase.from('suppliers').select('id, name').in('business_id', ids),
+    supabase.from('companies').select('id, name').in('business_id', ids),
+  ]);
+  // নামের ম্যাপ আংশিক/পুরো ব্যর্থ হলে পেজ ভাঙবে না (নাম fallback-এ
+  // যাবে), কিন্তু error নীরবে গেলা হবে না — warning ফেরত যাবে,
+  // caller সতর্কতা দেখাবে (fix round 8)।
+  if (supRes.error || compRes.error) {
+    console.warn('[db] fetchPartyNameMaps: পার্টির নাম লোড হয়নি', supRes.error || compRes.error);
+    maps.warning = 'পার্টির নাম লোড হয়নি — কিছু জায়গায় সাধারণ/অজানা নাম দেখাতে পারে। আবার চেষ্টা করুন।';
+  }
+  (supRes.data || []).forEach((r: any) => { if (r?.id && r?.name) maps.suppliers.set(String(r.id), String(r.name)); });
+  (compRes.data || []).forEach((r: any) => { if (r?.id && r?.name) maps.companies.set(String(r.id), String(r.name)); });
+  return maps;
+}
+
+/**
+ * কাস্টমারের নামের আইডি-ম্যাপ (embed customers(name) নয়)।
+ * query ব্যর্থ হলে throw — caller loadError দেখাবে, নীরব নামহীন নয়।
+ */
+export async function fetchCustomerNameMap(businessId: string): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!businessId) return map;
+  const { data, error } = await supabase.from('customers').select('id, name').eq('business_id', businessId);
+  if (error) throw error;
+  (data || []).forEach((r: any) => { if (r?.id && r?.name) map.set(String(r.id), String(r.name)); });
+  return map;
+}
+
+/** ক্রয়ের এন্ট্রির পার্টির নাম — embed ছাড়া, সব সম্ভাব্য উৎস থেকে। */
+export function purchasePartyName(row: any, maps?: PartyNameMaps | null, fallback = 'সাধারণ সাপ্লায়ার'): string {
+  if (!row) return fallback;
+  const marker = parseCompanyMarker(row.note);
+  const byId = (id: any): string => {
+    if (!id || !maps) return '';
+    const key = String(id);
+    return maps.companies.get(key) || maps.suppliers.get(key) || '';
+  };
+  return row.companies?.name
+    || byId(row.company_id)
+    || marker?.name
+    || byId(marker?.id)
+    || row.suppliers?.name
+    || byId(row.supplier_id)
+    || row.party_name
+    || fallback;
+}
+
+/** এন্ট্রিটি নির্বাচিত কোম্পানির কিনা — আইডি, মার্কার, একই নামের
+ *  সাপ্লায়ার-রো, বা পণ্যের কোম্পানি (নাম মিলিয়ে) — যেকোনো পথে। */
+export function purchaseMatchesCompany(
+  row: any,
+  company: { id: string; name?: string } | null | undefined,
+  maps?: PartyNameMaps | null,
+  productCompanyNames?: string[],
+): boolean {
+  if (!company) return true;
+  const marker = parseCompanyMarker(row?.note);
+  const ids = [row?.company_id, row?.supplier_id, marker?.id].filter(Boolean).map(String);
+  if (ids.includes(String(company.id))) return true;
+  const target = normalizeNameKey(company.name);
+  if (!target) return false;
+  const names = [
+    marker?.name,
+    row?.companies?.name,
+    row?.suppliers?.name,
+    row?.party_name,
+    ...(maps ? ids.map(id => maps.companies.get(id) || maps.suppliers.get(id)) : []),
+    ...(productCompanyNames || []),
+  ];
+  return names.some(n => n && normalizeNameKey(n) === target);
 }

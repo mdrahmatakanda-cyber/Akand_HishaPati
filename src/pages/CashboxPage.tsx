@@ -3,7 +3,7 @@ import {
   Filter, X, Plus, Minus, CalendarDays, Search,
   Loader2, WalletCards, ArrowDownLeft, ArrowUpRight, Trash2, ChevronRight, FileText
 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -11,7 +11,7 @@ import { demoCashboxRows, demoRecordCash, demoDeleteCash } from '../lib/demoData
 import { showAppToast } from '../components/PremiumToast';
 import TransactionDetailsPage from './TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from './ReceiptModal';
-import { PageHeader } from '../components/ui';
+import { PageHeader, ConfirmDialog } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -21,7 +21,7 @@ interface Props {
 interface CashTx {
   id: string;
   rawId?: string;
-  source: 'manual' | 'sale' | 'purchase' | 'expense' | 'dealer' | 'company' | 'partner' | 'due';
+  source: 'manual' | 'sale' | 'purchase' | 'expense' | 'dealer' | 'company' | 'partner' | 'due' | 'loan';
   type: string;
   title: string;
   amount: number;
@@ -33,7 +33,8 @@ interface CashTx {
 
 export default function CashboxPage({ onBack, isDepot = false }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  const allBizIds = businesses.length ? businesses.map((b) => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [transactions, setTransactions] = useState<CashTx[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -53,6 +54,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
   const [filterType, setFilterType] = useState('সব');
 
   const [cashModalMode, setCashModalMode] = useState<'in' | 'out' | null>(null);
+  const [deleteConfirmTx, setDeleteConfirmTx] = useState<CashTx | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [cashAmount, setCashAmount] = useState('');
   const [note, setNote] = useState('');
 
@@ -78,6 +81,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         scope(supabase.from('sales').select('id, receipt_no, paid_amount, sale_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0),
         scope(supabase.from('purchases').select('id, challan_no, paid_amount, purchase_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0),
         scope(supabase.from('expenses').select('id, expense_type, reason, for_whom, amount, date, note').eq('business_id', bizId)).is('deleted_at', null),
+        // বাকি আদায়/পরিশোধের রেকর্ড (SQL 10) — আদায়ের তারিখে ওঠে।
+        scope(supabase.from('due_payments').select('id, party_kind, party_name, direction, amount, allocations, payment_date, note').eq('business_id', bizId)).is('deleted_at', null),
       ];
 
       if (isDepot) {
@@ -87,7 +92,10 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         );
       }
 
-      const [manualRes, saleRes, purRes, expRes, dealLedRes] = await Promise.all(queries);
+      const [manualRes, saleRes, purRes, expRes, duePayRes, dealLedRes] = await Promise.all(queries);
+      // due_payments টেবিল না থাকলে (SQL 10 চলেনি) ক্যাশবক্স ভাঙে না —
+      // আদায় আগের মতো দলিলের তারিখেই ওঠে (নিরাপদ fallback)।
+      const duePayments: any[] = duePayRes?.error ? [] : (duePayRes?.data || []);
       const firstErr = [manualRes, saleRes, purRes, expRes, dealLedRes].find((r: any) => r?.error)?.error;
       if (firstErr) throw firstErr;
       const list: CashTx[] = [];
@@ -108,7 +116,20 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         });
       });
 
+      // কোন দলিলে আদায়/পরিশোধে কত প্রয়োগ হয়েছে — দলিলের নগদ
+      // থেকে ওই অংশ বাদ, নইলে একই টাকা দুইবার (দলিলের তারিখে ও
+      // আদায়ের তারিখে) গোনা হতো।
+      const allocatedByDoc = new Map<string, number>();
+      duePayments.forEach((dp: any) => {
+        (Array.isArray(dp.allocations) ? dp.allocations : []).forEach((a: any) => {
+          const key = String(a?.doc_id || '');
+          if (key) allocatedByDoc.set(key, (allocatedByDoc.get(key) || 0) + Number(a?.amount || 0));
+        });
+      });
+
       (saleRes?.data || []).forEach((s: any) => {
+        const cashAtSale = Math.max(0, Number(s.paid_amount || 0) - (allocatedByDoc.get(String(s.id)) || 0));
+        if (cashAtSale <= 0) return;
         const d = new Date(s.sale_date);
         list.push({
           id: `sale_${s.id}`,
@@ -116,7 +137,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           source: 'sale',
           type: 'নগদ বিক্রি',
           title: `বিক্রি #${s.receipt_no || s.id.slice(0, 6).toUpperCase()}`,
-          amount: Number(s.paid_amount || 0),
+          amount: cashAtSale,
           isIncome: true,
           rawDate: d.getTime(),
           date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
@@ -125,6 +146,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       });
 
       (purRes?.data || []).forEach((p: any) => {
+        const cashAtPurchase = Math.max(0, Number(p.paid_amount || 0) - (allocatedByDoc.get(String(p.id)) || 0));
+        if (cashAtPurchase <= 0) return;
         const d = new Date(p.purchase_date);
         list.push({
           id: `pur_${p.id}`,
@@ -132,7 +155,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           source: 'purchase',
           type: 'নগদ ক্রয়',
           title: `ক্রয় ${p.challan_no ? `#${p.challan_no}` : ''}`.trim(),
-          amount: Number(p.paid_amount || 0),
+          amount: cashAtPurchase,
           isIncome: false,
           rawDate: d.getTime(),
           date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
@@ -156,6 +179,28 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         });
       });
 
+      duePayments.forEach((dp: any) => {
+        const amt = Number(dp.amount || 0);
+        if (!amt) return;
+        const isIncome = dp.direction !== 'out';
+        const dateStr = String(dp.payment_date || '');
+        const d = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T00:00:00`) : new Date(dateStr);
+        if (isNaN(d.getTime())) return;
+        const label = isIncome ? 'বাকি আদায়' : 'বাকি পরিশোধ';
+        list.push({
+          id: `duepay_${dp.id}`,
+          rawId: dp.id,
+          source: 'due',
+          type: label,
+          title: dp.party_name ? `${label} (${dp.party_name})` : label,
+          amount: Math.abs(amt),
+          isIncome,
+          rawDate: d.getTime(),
+          date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          note: dp.note || ''
+        });
+      });
+
       if (isDepot) {
         (dealLedRes?.data || []).forEach((dl: any) => {
           // C-6: ডিপো বিক্রির নগদ sales.paid_amount-এ ইতিমধ্যে গোনা হয়;
@@ -163,16 +208,19 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         // শুধু ডিলার ট্রান্সফারের নগদ ও পেমেন্ট এখানে গোনা হয়।
         const isDepotSaleRow = dl.entry_type === 'transfer' && /^বিক্রি[\s(]/.test(String(dl.notes || ''));
         if (isDepotSaleRow) return;
-        const amt = dl.entry_type === 'payment' ? Number(dl.total_amount || 0) : dl.entry_type === 'transfer' ? Number(dl.paid_amount || 0) : 0;
-          if (amt <= 0) return;
+        // payment ধনাত্মক = ডিলার জমা (ক্যাশ ইন), ঋণাত্মক = ডিলারের
+        // অগ্রিম ফেরত (ক্যাশ আউট) — DueKhataPage অগ্রিম ফেরতে ঋণাত্মক
+        // payment লেখে। transfer-এর নগদ সবসময় ক্যাশ ইন।
+        const signedAmt = dl.entry_type === 'payment' ? Number(dl.total_amount || 0) : dl.entry_type === 'transfer' ? Number(dl.paid_amount || 0) : 0;
+          if (signedAmt === 0 || (dl.entry_type === 'transfer' && signedAmt < 0)) return;
           const d = new Date(dl.entry_date);
           list.push({
             id: `dl_${dl.id}`,
             source: 'dealer',
-            type: 'ডিলার জমা',
-            title: 'ডিলার থেকে নগদ প্রাপ্তি',
-            amount: amt,
-            isIncome: true,
+            type: signedAmt > 0 ? 'ডিলার জমা' : 'ডিলারকে অগ্রিম ফেরত',
+            title: signedAmt > 0 ? 'ডিলার থেকে নগদ প্রাপ্তি' : 'ডিলারকে অগ্রিম ফেরত',
+            amount: Math.abs(signedAmt),
+            isIncome: signedAmt > 0,
             rawDate: d.getTime(),
             date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
             note: dl.notes || ''
@@ -181,9 +229,84 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
       }
 
+      // পার্টনার জমা/উত্তোলন ক্যাশ প্রবাহে: partner_transactions-এর
+      // সাইনসহ amount (ধনাত্মক জমা = ক্যাশ ইন, ঋণাত্মক উত্তোলন =
+      // ক্যাশ আউট), transaction_date অনুযায়ী। পার্টনার এই ব্যবসার
+      // (partners.business_id) হলেই এই ক্যাশবক্সে — দোকান/ডিপোতে
+      // দ্বিগুণ গোনা নয়। কোম্পানি পেমেন্ট আগের মতোই ক্যাশবক্সে নয়।
+      const { data: partnerRows, error: partnerErr } = await supabase
+        .from('partners').select('id, name').eq('business_id', bizId).is('deleted_at', null);
+      if (partnerErr) throw partnerErr;
+      const partnerNameById = new Map((partnerRows || []).map((r: any) => [String(r.id), r.name || 'পার্টনার']));
+      if (partnerNameById.size > 0) {
+        const { data: partnerTxs, error: partnerTxErr } = await supabase
+          .from('partner_transactions')
+          .select('id, partner_id, amount, transaction_date, note, payment_method')
+          .in('partner_id', [...partnerNameById.keys()])
+          .is('deleted_at', null);
+        if (partnerTxErr) throw partnerTxErr;
+        (partnerTxs || []).forEach((pt: any) => {
+          const signed = Number(pt.amount || 0);
+          if (!signed) return;
+          const isIncome = signed > 0;
+          const dateStr = String(pt.transaction_date || '');
+          const d = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T00:00:00`) : new Date(dateStr);
+          if (isNaN(d.getTime())) return;
+          const label = isIncome ? 'পার্টনার জমা' : 'পার্টনার উত্তোলন';
+          list.push({
+            id: `ptx_${pt.id}`,
+            rawId: pt.id,
+            source: 'partner',
+            type: label,
+            title: `${label} (${partnerNameById.get(String(pt.partner_id)) || 'পার্টনার'})`,
+            amount: Math.abs(signed),
+            isIncome,
+            rawDate: d.getTime(),
+            date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+            note: [pt.note, pt.payment_method && pt.payment_method !== 'cash' ? paymentMethodLabel(pt.payment_method) : ''].filter(Boolean).join(' • ')
+          });
+        });
+      }
+
+      // ঋণ: ব্যবসার সামগ্রিক — দুই মোডের ক্যাশবক্সেই ওঠে। নিলে যোগ,
+      // পরিশোধে বাদ; দিলে বাদ, ফেরত পেলে যোগ। মাধ্যম যাই হোক ক্যাশে।
+      // টেবিল না থাকলে (SQL ১১ চলেনি) ক্যাশবক্স ভাঙে না।
+      try {
+        const [loanRes, loanPayRes] = await Promise.all([
+          supabase.from('loans').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null),
+          supabase.from('loan_payments').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null),
+        ]);
+        if (!loanRes.error && !loanPayRes.error) {
+          const loanById = new Map((loanRes.data || []).map((l: any) => [String(l.id), l]));
+          const pushLoan = (id: string, title: string, amount: number, isIncome: boolean, dateStr: string, note: string, method: string) => {
+            const d = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).slice(0, 10))
+              ? new Date(`${String(dateStr).slice(0, 10)}T00:00:00`) : new Date(dateStr);
+            if (isNaN(d.getTime()) || amount <= 0) return;
+            list.push({
+              id, source: 'loan', type: 'ঋণ', title, amount, isIncome,
+              rawDate: d.getTime(),
+              date: d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+              note: [note, method && method !== 'cash' ? paymentMethodLabel(method) : ''].filter(Boolean).join(' • '),
+            });
+          };
+          (loanRes.data || []).forEach((l: any) => {
+            const taken = l.direction === 'taken';
+            pushLoan(`loan_${l.id}`, taken ? `ঋণ নিয়েছি (${l.party_name})` : `ঋণ দিয়েছি (${l.party_name})`,
+              Number(l.amount || 0), taken, l.loan_date, l.note || '', l.payment_method || '');
+          });
+          (loanPayRes.data || []).forEach((pay: any) => {
+            const loan = loanById.get(String(pay.loan_id));
+            if (!loan) return;
+            const taken = loan.direction === 'taken';
+            pushLoan(`loanpay_${pay.id}`, taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`,
+              Number(pay.amount || 0), !taken, pay.payment_date, pay.note || '', pay.payment_method || '');
+          });
+        }
+      } catch { /* ঋণের টেবিল না থাকলে বাকি ক্যাশবক্স ঠিক থাকে */ }
+
       setTransactions(list.sort((a, b) => b.rawDate - a.rawDate));
     } catch (error: any) {
-      showAppToast('ক্যাশবক্স লোড করতে সমস্যা: ' + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'ক্যাশবক্স লোড করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsLoading(false);
     }
@@ -242,7 +365,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           amount: amt,
           is_income: isIncome,
           note,
-          tx_date: new Date().toISOString().split('T')[0]
+          tx_date: localDateStr()
         }]);
         if (error) throw error;
         await fetchCashboxData();
@@ -253,25 +376,34 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       setCashAmount('');
       setNote('');
     } catch (error: any) {
-      showAppToast('সেভ করতে সমস্যা: ' + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDeleteManual = async (id: string) => {
+    if (isDeleting) return; // দ্বিগুণ ক্লিকে দ্বিতীয়বার নয়
+    setIsDeleting(true);
     try {
       if (isDemoMode) {
+        if (!transactions.some(t => t.id === id)) throw new Error('এন্ট্রিটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
         demoDeleteCash(isDepot, id);
       } else {
-        const { error } = await supabase.from('cashbox_transactions').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+        const { data: delRows, error } = await supabase.from('cashbox_transactions')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', id).is('deleted_at', null).select('id');
         if (error) throw error;
+        if (!delRows || delRows.length === 0) throw new Error('এন্ট্রিটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
       }
       setTransactions(prev => prev.filter(t => t.id !== id));
       showAppToast('এন্ট্রি ডিলিট করা হয়েছে!', 'success');
       setSelectedManualTx(null);
+      setDeleteConfirmTx(null);
     } catch (err: any) {
-      showAppToast('ডিলিট করা যায়নি: ' + err.message, 'error');
+      showAppToast(friendlyErrorMessage(err, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -346,7 +478,14 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
   return (
     <div className={`h-[100dvh] ${isDepot ? 'bg-da-depotBg' : 'bg-da-depotBg'} text-da-textDark font-serif flex flex-col overflow-hidden w-full relative`}>
-      <PageHeader title={isDepot ? 'ডিপো ক্যাশবক্স' : 'দোকান ক্যাশবক্স'} subtitle={isDepot ? 'ডিপোর নগদ হিসাব ও গাড়ি ভাড়া' : 'দোকানের নগদ জমা ও খরচ'} onBack={onBack} tone={isDepot ? 'depot' : 'shop'} right={<WalletCards size={20} className="text-white/80" />} />
+      <PageHeader title={isDepot ? 'ডিপো ক্যাশবক্স' : 'দোকান ক্যাশবক্স'} onBack={onBack} tone={isDepot ? 'depot' : 'shop'} right={<WalletCards size={20} className="text-white/80" />} />
+      {deleteConfirmTx && (
+        <ConfirmDialog
+          message={`"${deleteConfirmTx.title}" (${formatMoney(deleteConfirmTx.amount)} ৳) এন্ট্রিটি ডিলিট করবেন? ক্যাশ ব্যালেন্স থেকে এটি বাদ যাবে।`}
+          onCancel={() => { if (!isDeleting) setDeleteConfirmTx(null); }}
+          onConfirm={() => { void handleDeleteManual(deleteConfirmTx.id); }}
+        />
+      )}
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2.5 pb-24">
         {/* ব্যালেন্স ও ইন/আউট কার্ড */}
@@ -435,7 +574,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
                   </span>
                   {tx.source === 'manual' ? (
                     <button
-                      onClick={(e) => { e.stopPropagation(); handleDeleteManual(tx.id); }}
+                      onClick={(e) => { e.stopPropagation(); setDeleteConfirmTx(tx); }}
                       className="p-1 text-gray-400 hover:text-red-600 transition"
                       title="ডিলিট"
                     >
@@ -581,7 +720,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               {selectedManualTx.source === 'manual' && (
                 <button
-                  onClick={() => handleDeleteManual(selectedManualTx.id)}
+                  onClick={() => setDeleteConfirmTx(selectedManualTx)}
                   className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition"
                 >
                   <Trash2 size={14} /> ডিলিট

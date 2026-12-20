@@ -58,7 +58,7 @@ export default function HelpPage({ onBack, onNavigate }: Props) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
-      <PageHeader title="সাহায্য ও সাপোর্ট" subtitle="আকন্দ হিসাবপাতি — ব্যবহারের নির্দেশনা" onBack={onBack} />
+      <PageHeader title="সাহায্য ও সাপোর্ট" onBack={onBack} />
 
       <main className="flex-1 overflow-y-auto p-3 lg:p-6 pb-10">
         <div className="grid gap-3 lg:grid-cols-2 lg:items-start max-w-7xl mx-auto w-full">

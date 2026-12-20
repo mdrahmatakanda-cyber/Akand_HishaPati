@@ -5,14 +5,14 @@ import {
   UserSquare2, ArrowDownUp, Wallet, Truck, Banknote, 
  ChevronDown, ChevronUp, PlusCircle, MinusCircle, Tag, X, Search, CheckCircle2, Building2, Loader2, Check
 } from 'lucide-react';
-import { toBangla, formatMoney, inPeriod, periodRangeLabel, stockValueOf, dueAdvanceTotals, profitOf } from '../lib/utils';
+import { toBangla, formatMoney, inPeriod, periodRangeLabel, stockValueOf, dueAdvanceTotals, profitOf, salesMarginOf, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations, attachItemsWithProducts, fetchItemsByParentIds, fetchPartyNameMaps, purchasePartyName } from '../lib/db';
 import { demoShopReportRaw } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader } from '../components/ui';
+import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -38,6 +38,9 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
   const [modalData, setModalData] = useState<any[]>([]);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [loadWarning, setLoadWarning] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [rawData, setRawData] = useState<any>({ sales: [], purchases: [], expenses: [], products: [], customers: [], suppliers: [], partnerCapital: 0 });
 
   const reportTitles: Record<string, string> = {
@@ -63,57 +66,103 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
   useEffect(() => {
     const fetchReportData = async () => {
       setIsLoading(true);
+      setLoadError('');
+      setLoadWarning('');
       try {
         if (isDemoMode) {
           // ডেমো store-এর ledger থেকে — রিয়েলের একই হিসাব-সূত্র চলে।
           setRawData(demoShopReportRaw());
         } else {
-          if (!activeBusiness?.id) return;
+          if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
 
           // ধাপ ৩ (M-15): দোকান পরিধি (is_depot নয়), মোছা ডাটা বাদ।
-          const [salesRes, purchasesRes, expensesRes, productsRes, custRes, supRes, partnerRes] = await Promise.all([
-            supabase.from('sales').select('id, total_amount, paid_amount, due_amount, sale_date, receipt_no, customers(name), sale_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('purchases').select('id, total_amount, paid_amount, due_amount, purchase_date, challan_no, suppliers(name), purchase_items(quantity, total, products(categories(name), companies(name)))').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
+          // fix round 8: embed join নয় (FK অপ্রমাণিত) — plain কলাম +
+          // আইডি-ম্যাপ। customer_id/supplier_id অবশ্যই আনা হয়, নাহলে
+          // সব বাকি "মালিকহীন" ধরে পার্টি ব্যালেন্সের সঙ্গে দ্বিগুণ গোনা হয়।
+          const [salesRes, purchasesRes, expensesRes, productsRes, custRes, supRes, partnerRes, catRes, compRes, partyMaps] = await Promise.all([
+            supabase.from('sales').select('id, customer_id, total_amount, paid_amount, due_amount, discount, sale_date, receipt_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
+            supabase.from('purchases').select('id, supplier_id, company_id, note, total_amount, paid_amount, due_amount, purchase_date, challan_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
             supabase.from('expenses').select('id, amount, date, expense_type, note').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price, categories(name), companies(name)').in('business_id', allBizIds),
+            supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price').in('business_id', allBizIds),
             supabase.from('customers').select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id),
             supabase.from('suppliers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
             supabase.from('partners').select('id, initial_capital').in('business_id', allBizIds).is('deleted_at', null),
+            supabase.from('categories').select('id, name').in('business_id', allBizIds),
+            supabase.from('companies').select('id, name').in('business_id', allBizIds),
+            fetchPartyNameMaps(allBizIds),
           ]);
+          // সব query-র error চেক — ব্যর্থ হলে নীরব ০ নয়, loadError।
+          for (const res of [salesRes, purchasesRes, expensesRes, productsRes, custRes, supRes, partnerRes, catRes, compRes]) {
+            if ((res as any).error) throw (res as any).error;
+          }
+          if (partyMaps.warning) setLoadWarning(partyMaps.warning);
+
           const partnerIds = (partnerRes.data || []).map((x: any) => x.id);
-          const partnerTxRes = partnerIds.length
+          const partnerTxRes: any = partnerIds.length
             ? await supabase.from('partner_transactions').select('amount').in('partner_id', partnerIds).is('deleted_at', null)
-            : { data: [] as any[] };
+            : { data: [] as any[], error: null };
+          if (partnerTxRes.error) throw partnerTxRes.error;
           // মোট ইনভেস্ট = পার্টনার মূলধন (প্রারম্ভিক + পরের বিনিয়োগ) —
           // ডিপো রিপোর্ট/পার্টনার পেজের একই সংজ্ঞা; ক্রয়+স্টক নয়
           // (অবিক্রীত স্টক দুইবার গোনা হতো)।
           const partnerCapital = (partnerRes.data || []).reduce((a: number, x: any) => a + Number(x.initial_capital || 0), 0)
             + (partnerTxRes.data || []).filter((t: any) => Number(t.amount) > 0).reduce((a: number, t: any) => a + Number(t.amount || 0), 0);
 
+          // আইটেম আলাদা plain query-তে, পণ্যের ক্যাটাগরি/কোম্পানি
+          // আইডি-ম্যাপে — আগের embed আকৃতিতেই বসানো হয়।
+          const relationMaps = buildProductRelationMaps(productsRes.data || [], catRes.data || [], compRes.data || []);
+          const [saleItemsByParent, purchaseItemsByParent] = await Promise.all([
+            fetchItemsByParentIds('sale_items', 'sale_id', (salesRes.data || []).map((s: any) => s.id), 'sale_id, product_id, quantity, total'),
+            fetchItemsByParentIds('purchase_items', 'purchase_id', (purchasesRes.data || []).map((p: any) => p.id), 'purchase_id, product_id, quantity, total'),
+          ]);
+          const customerNameById = new Map((custRes.data || []).map((c: any) => [String(c.id), c.name]));
+          const sales = attachItemsWithProducts(salesRes.data || [], saleItemsByParent, 'sale_items', relationMaps)
+            .map((s: any) => ({
+              ...s,
+              customers: s.customer_id && customerNameById.get(String(s.customer_id))
+                ? { name: customerNameById.get(String(s.customer_id)) }
+                : null,
+            }));
+          const purchases = attachItemsWithProducts(purchasesRes.data || [], purchaseItemsByParent, 'purchase_items', relationMaps)
+            .map((p: any) => ({ ...p, suppliers: { name: purchasePartyName(p, partyMaps, 'অজানা') } }));
+
           setRawData({
-            sales: salesRes.data || [],
-            purchases: purchasesRes.data || [],
+            sales,
+            purchases,
             expenses: expensesRes.data || [],
-            products: dedupeProducts((productsRes.data || []) as any, activeBusiness.id),
+            products: dedupeProducts(attachProductRelations((productsRes.data || []) as any, relationMaps), activeBusiness.id),
             customers: (custRes.data || []).filter((c: any) => !c.deleted_at),
             suppliers: (supRes.data || []).filter((c: any) => !c.deleted_at),
-            partnerCapital
+            partnerCapital,
+            // লাভের জন্য সব product row-র বর্তমান কেনা দাম (dedupe-এর
+            // আগের তালিকা — আইটেমের product_id যে row-ই হোক মিলবে)।
+            purchasePriceById: Object.fromEntries((productsRes.data || []).map((p: any) => [
+              String(p.id),
+              p.purchase_price === null || p.purchase_price === undefined ? null : Number(p.purchase_price),
+            ])),
           });
         }
       } catch (error) {
         console.error("Report data fetch error:", error);
+        setLoadError(friendlyErrorMessage(error, 'রিপোর্টের তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।'));
       } finally {
         setIsLoading(false);
       }
     };
     fetchReportData();
-  }, [isDemoMode, demoVersion, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length, retryTick]);
 
   // ধাপ ৩ (M-15/M-16): তারিখ ফিল্টার সত্যিই কাজ করে — বিক্রি/ক্রয়/খরচ/
   // লাভ/ক্যাশ নির্বাচিত পরিধির; স্টক ও বাকি বর্তমান অবস্থা (পরিধি নয়)।
   const periodSales = useMemo(() => (rawData.sales || []).filter((x: any) => !x.deleted_at && inPeriod(x.sale_date, activeFilter, startDate, endDate)), [rawData.sales, activeFilter, startDate, endDate]);
   const periodPurchases = useMemo(() => (rawData.purchases || []).filter((x: any) => !x.deleted_at && inPeriod(x.purchase_date, activeFilter, startDate, endDate)), [rawData.purchases, activeFilter, startDate, endDate]);
   const periodExpenses = useMemo(() => (rawData.expenses || []).filter((x: any) => !x.deleted_at && inPeriod(x.date, activeFilter, startDate, endDate)), [rawData.expenses, activeFilter, startDate, endDate]);
+
+  // লাভের জন্য কেনা দামের ম্যাপ (বর্তমান purchase_price)।
+  const purchasePriceMap = useMemo(
+    () => new Map<string, number | null>(Object.entries(rawData.purchasePriceById || {})),
+    [rawData.purchasePriceById],
+  );
 
   const summaryData = useMemo(() => {
     const totalSales = periodSales.reduce((acc: number, curr: any) => acc + Number(curr.total_amount || 0), 0);
@@ -124,17 +173,21 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
     // মোছা বাদ) + মালিকহীন দলিলের বাকি।
     const custTotals = dueAdvanceTotals(rawData.customers || []);
     const supTotals = dueAdvanceTotals(rawData.suppliers || []);
-    const customerIds = new Set((rawData.customers || []).filter((c: any) => Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
-    const supplierIds = new Set((rawData.suppliers || []).filter((c: any) => Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
+    // মালিকহীন দলিল শুধু পার্টির আইডি না থাকলেই — আইডি থাকলে বাকি
+    // পার্টি ব্যালেন্সেই ধরা, এখানে আবার যোগ করলে দ্বিগুণ গোনা হয়
+    // (fix round 8; আগে select-এ আইডিই আসত না বলে সবই দ্বিগুণ হতো)।
     const unlinkedReceivable = (rawData.sales || [])
-      .filter((x: any) => !x.deleted_at && Number(x.due_amount || 0) > 0 && (!x.customer_id || !customerIds.has(x.customer_id)))
+      .filter((x: any) => !x.deleted_at && Number(x.due_amount || 0) > 0 && !x.customer_id)
       .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
     const unlinkedPayable = (rawData.purchases || [])
-      .filter((x: any) => !x.deleted_at && Number(x.due_amount || 0) > 0 && (!x.supplier_id || !supplierIds.has(x.supplier_id)))
+      .filter((x: any) => !x.deleted_at && Number(x.due_amount || 0) > 0 && !x.supplier_id)
       .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
     const customerDue = custTotals.due + unlinkedReceivable;
     const supplierDue = supTotals.due + unlinkedPayable;
-    const totalProfit = profitOf(totalSales, totalPurchase, totalExpense);
+    // লাভের একটাই সূত্র: Σ(বিক্রিমূল্য − কেনা দাম) − ছাড় − খরচ।
+    // মোট বিক্রি/মোট ক্রয় কার্ডের অঙ্ক আগের মতোই (sales/purchases মোট)।
+    const salesMargin = salesMarginOf(periodSales, purchasePriceMap);
+    const totalProfit = profitOf(salesMargin.margin, totalExpense);
     const totalSalesPaid = periodSales.reduce((acc: number, curr: any) => acc + Number(curr.paid_amount || 0), 0);
     const totalPurchasePaid = periodPurchases.reduce((acc: number, curr: any) => acc + Number(curr.paid_amount || 0), 0);
     const actualCashBalance = totalSalesPaid - totalPurchasePaid - totalExpense;
@@ -144,54 +197,45 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       totalPurchase, totalSales, totalExpense, totalProfit, stockValue,
       customerDue, supplierDue,
       customerAdvance: custTotals.advance, supplierAdvance: supTotals.advance,
+      profitMissingCostLines: salesMargin.missingCostLines,
+      profitNoItemSales: salesMargin.noItemSales,
     };
-  }, [rawData, periodSales, periodPurchases, periodExpenses]);
+  }, [rawData, periodSales, periodPurchases, periodExpenses, purchasePriceMap]);
 
-  const categoryReports = useMemo(() => {
-    const map = new Map();
-    
-    // আসল সেলস থেকে ক্যাটাগরি ভিত্তিক হিসাব
+  // ক্যাটাগরি/কোম্পানি ভিত্তিক লাভও একই সূত্রে: বিক্রীত আইটেমের
+  // বিক্রিমূল্য − ওই মালের কেনা দাম (purchase_price × পরিমাণ)।
+  // "ক্রয়" কলামে এখন বিক্রীত মালের কেনা দাম — সময়ের মোট ক্রয় নয়।
+  const groupMarginReports = (groupOf: (item: any) => string) => {
+    const map = new Map<string, any>();
     periodSales.forEach((s: any) => {
       s.sale_items?.forEach((item: any) => {
-        const catName = item.products?.categories?.name || 'অন্যান্য';
-        if (!map.has(catName)) map.set(catName, { name: catName, sales: 0, purchase: 0, profit: 0 });
-        map.get(catName).sales += Number(item.total || 0);
+        const name = groupOf(item) || 'অন্যান্য';
+        if (!map.has(name)) map.set(name, { name, sales: 0, purchase: 0, profit: 0 });
+        const row = map.get(name);
+        const qty = Number(item.quantity) || 0;
+        const lineTotal = Number(item.total || 0);
+        row.sales += lineTotal;
+        const ppRaw = item.product_id != null && purchasePriceMap.has(String(item.product_id))
+          ? purchasePriceMap.get(String(item.product_id))
+          : item.products?.purchase_price;
+        if (ppRaw !== null && ppRaw !== undefined && Number.isFinite(Number(ppRaw)) && qty > 0) {
+          row.purchase += Number(ppRaw) * qty;
+          row.profit += lineTotal - Number(ppRaw) * qty;
+        }
       });
     });
+    return Array.from(map.values());
+  };
 
-    // আসল পারচেজ থেকে ক্যাটাগরি ভিত্তিক হিসাব
-    periodPurchases.forEach((p: any) => {
-      p.purchase_items?.forEach((item: any) => {
-        const catName = item.products?.categories?.name || 'অন্যান্য';
-        if (!map.has(catName)) map.set(catName, { name: catName, sales: 0, purchase: 0, profit: 0 });
-        map.get(catName).purchase += Number(item.total || 0);
-      });
-    });
+  const categoryReports = useMemo(
+    () => groupMarginReports((item: any) => item.products?.categories?.name),
+    [periodSales, purchasePriceMap],
+  );
 
-    return Array.from(map.values()).map(c => ({ ...c, profit: c.sales - c.purchase }));
-  }, [periodSales, periodPurchases]);
-
-  const companyReports = useMemo(() => {
-    const map = new Map();
-    
-    periodSales.forEach((s: any) => {
-      s.sale_items?.forEach((item: any) => {
-        const compName = item.products?.companies?.name || 'অন্যান্য';
-        if (!map.has(compName)) map.set(compName, { name: compName, sales: 0, purchase: 0, profit: 0 });
-        map.get(compName).sales += Number(item.total || 0);
-      });
-    });
-
-    periodPurchases.forEach((p: any) => {
-      p.purchase_items?.forEach((item: any) => {
-        const compName = item.products?.companies?.name || 'অন্যান্য';
-        if (!map.has(compName)) map.set(compName, { name: compName, sales: 0, purchase: 0, profit: 0 });
-        map.get(compName).purchase += Number(item.total || 0);
-      });
-    });
-
-    return Array.from(map.values()).map(c => ({ ...c, profit: c.sales - c.purchase }));
-  }, [periodSales, periodPurchases]);
+  const companyReports = useMemo(
+    () => groupMarginReports((item: any) => item.products?.companies?.name),
+    [periodSales, purchasePriceMap],
+  );
 
   // ক্যাটাগরি/কোম্পানি লাভ মূল লাভের সাথে মেলে: আইটেম-মোটে ছাড়/খরচ
   // থাকে না, তাই পার্থক্যটা "ছাড় ও খরচ সমন্বয়" সারিতে দেখানো হয়।
@@ -274,15 +318,24 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             
             {isLoading ? (
                <div className="flex justify-center items-center py-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
+            ) : loadError ? (
+              <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-center">
+                <p className="text-sm font-bold text-red-700">{loadError}</p>
+                <p className="text-[11px] text-red-600 mt-1">তথ্য লোড না হওয়ায় কোনো অঙ্ক দেখানো হচ্ছে না — ০ ধরে নেওয়া হয়নি।</p>
+                <button onClick={() => setRetryTick(t => t + 1)} className="mt-3 bg-da-depotBlue text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+              </div>
             ) : (
               <>
+                {loadWarning && (
+                  <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">{loadWarning}</p>
+                )}
                 <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 shrink-0">
                   <SummaryCard title="ক্যাশ ব্যালেন্স" value={summaryData.cashBalance} icon={Wallet} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট ইনভেস্ট (পার্টনার মূলধন)" value={summaryData.totalInvestment} icon={Box} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট ক্রয়" value={summaryData.totalPurchase} icon={ShoppingBag} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট বিক্রি" value={summaryData.totalSales} icon={TrendingUp} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট খরচ" value={summaryData.totalExpense} icon={Wallet} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
-                  <SummaryCard title="মোট লাভ (বিক্রি−ক্রয়−খরচ)" value={summaryData.totalProfit} icon={CheckCircle2} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="মোট লাভ (বিক্রিমূল্য−কেনা দাম−খরচ)" value={summaryData.totalProfit} icon={CheckCircle2} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="স্টক ভ্যালু (বর্তমান)" value={summaryData.stockValue} icon={Box} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="কাস্টমার বাকি (বর্তমান)" value={summaryData.customerDue} icon={Users} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="সাপ্লায়ার বাকি (বর্তমান)" value={summaryData.supplierDue} icon={Truck} color="text-da-red" bg="bg-white" border="border-da-cardBorder" />
@@ -292,11 +345,21 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                   <p className="text-[11px] font-bold text-gray-500">অগ্রিম (বাকিতে মেশানো নয়): কাস্টমার ৳{formatMoney(summaryData.customerAdvance)} • সাপ্লায়ার ৳{formatMoney(summaryData.supplierAdvance)}</p>
                 )}
 
+                <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − ছাড় − খরচ। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো বিক্রির ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
+                {(summaryData.profitMissingCostLines > 0 || summaryData.profitNoItemSales > 0) && (
+                  <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    সতর্কতা: {summaryData.profitMissingCostLines > 0 ? `${formatMoney(summaryData.profitMissingCostLines)}টি আইটেমের কেনা দাম পাওয়া যায়নি` : ''}
+                    {summaryData.profitMissingCostLines > 0 && summaryData.profitNoItemSales > 0 ? ' এবং ' : ''}
+                    {summaryData.profitNoItemSales > 0 ? `${formatMoney(summaryData.profitNoItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
+                    {' '}— সেগুলো লাভে ধরা হয়নি।
+                  </p>
+                )}
+
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 shrink-0 mt-1">
-                  <button onClick={() => onNavigate('new_expense')} className="border border-green-500 text-green-600 bg-green-50 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-1 active:scale-95 transition">
+                  <button onClick={() => onNavigate('cashbox')} className="border border-green-500 text-green-600 bg-green-50 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-1 active:scale-95 transition">
                     <PlusCircle size={16}/> আয় যোগ করুন
                   </button>
-                  <button onClick={() => onNavigate('new_expense')} className="border border-red-500 text-red-600 bg-red-50 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-1 active:scale-95 transition">
+                  <button onClick={() => onNavigate('expense_khata')} className="border border-red-500 text-red-600 bg-red-50 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-1 active:scale-95 transition">
                     <MinusCircle size={16}/> ব্যয় যোগ করুন
                   </button>
                 </div>
@@ -339,7 +402,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                                 <span>বিক্রি:</span> <span className="text-green-600">৳{formatMoney(cat.sales)}</span>
                               </div>
                               <div className="flex justify-between bg-white p-1.5 rounded border border-gray-100">
-                                <span>ক্রয়:</span> <span className="text-red-600">৳{formatMoney(cat.purchase)}</span>
+                                <span>কেনা দাম:</span> <span className="text-red-600">৳{formatMoney(cat.purchase)}</span>
                               </div>
                             </div>
                           </div>
@@ -366,7 +429,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                                 <span>বিক্রি:</span> <span className="text-green-600">৳{formatMoney(comp.sales)}</span>
                               </div>
                               <div className="flex justify-between bg-white p-1.5 rounded border border-gray-100">
-                                <span>ক্রয়:</span> <span className="text-red-600">৳{formatMoney(comp.purchase)}</span>
+                                <span>কেনা দাম:</span> <span className="text-red-600">৳{formatMoney(comp.purchase)}</span>
                               </div>
                             </div>
                           </div>
@@ -446,7 +509,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                 <tr className="bg-gray-100">
                   <th className="border border-black p-1">ক্যাটাগরি</th>
                   <th className="border border-black p-1 text-right">বিক্রি</th>
-                  <th className="border border-black p-1 text-right">ক্রয়</th>
+                  <th className="border border-black p-1 text-right">কেনা দাম</th>
                   <th className="border border-black p-1 text-right">লাভ/লস</th>
                 </tr>
               </thead>
@@ -468,6 +531,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           </div>
         </div>
 
+        <p className="text-[11px] mt-2">লাভ = বিক্রিমূল্য − কেনা দাম − ছাড় − খরচ। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো বিক্রির ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।</p>
         <div className="mt-8 text-center text-[11px] text-gray-600">
           <p>এই রিপোর্টটি আকন্দ হিসাবপাতি থেকে তৈরি</p>
           <p>Printed on: {new Date().toLocaleString('bn-BD')}</p>

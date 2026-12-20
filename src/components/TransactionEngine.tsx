@@ -8,7 +8,7 @@ import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_ME
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
 import { showAppToast } from './PremiumToast';
-import { ModeBadge, storedAppMode } from './ui';
+import { ModeBadge, storedAppMode, InfoTip } from './ui';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, dedupeNamed } from '../lib/db';
 import { ReceiptModal, getMergedReceiptSettings, formatReceiptNumber, type ReceiptData, type ReceiptTypeKey } from '../pages/ReceiptModal';
@@ -31,8 +31,14 @@ export async function fetchEngineData(
     // তাই ফিল্টার গুলায় না।
     supabase.from('categories').select('*').in('business_id', prodBizIds),
     supabase.from('companies').select('*').in('business_id', prodBizIds),
-    partyTable === 'companies' ? Promise.resolve({ data: null }) : supabase.from(partyTable).select('*').eq('business_id', businessId),
+    partyTable === 'companies' ? Promise.resolve({ data: null, error: null }) : supabase.from(partyTable).select('*').eq('business_id', businessId),
   ]);
+
+  // fix round 8: কোনো query ব্যর্থ হলে নীরব খালি তালিকা নয় —
+  // throw, caller নিজের loadError/বাংলা বার্তা দেখাবে।
+  for (const res of [prodRes, catRes, compRes, partyRes]) {
+    if ((res as any)?.error) throw (res as any).error;
+  }
 
   const cats = catRes.data || [];
   const comps = compRes.data || [];
@@ -67,6 +73,25 @@ export async function fetchEngineData(
   };
 }
 
+// fix round 8 (ধাপ E) — ডিপো মাল গ্রহণের নিট হিসাব প্রিভিউ (ধাপ ৩)।
+// হিসাবের সূত্র caller-এর (DepotStockInPage-এর সেভ-হিসাবের একই
+// ফাংশন) — ইঞ্জিন শুধু finalTotal/ওজন দিয়ে compute ডেকে ফল দেখায়,
+// নিজে দ্বিতীয় হিসাব করে না। pawnaNet null হলে (লোড হয়নি/এরর)
+// প্রিভিউর বদলে সতর্কবার্তা দেখায়।
+export interface DepotSettlementPreview {
+  companyName: string;
+  pawnaNet: number | null;
+  compute?: (finalTotal: number, totalWeightKg: number) => {
+    advanceUsed: number;
+    receivableUsed: number;
+    excess: number;
+    dueNew: number;
+    tonCommission: number;
+    pawnaNetAfter: number;
+    netAfter: number;
+  };
+}
+
 // Transaction Engine
 interface TransactionEngineProps {
   mode: 'sale' | 'purchase' | 'dealer_transfer' | 'depot_transfer';
@@ -85,6 +110,9 @@ interface TransactionEngineProps {
   // টাকা দেওয়ার প্রশ্ন থাকে না (পুরো টাকাই বাকি হিসাবে যায়); shop
   // purchase ও অন্য mode অপরিবর্তিত।
   depotGoodsReceipt?: boolean;
+  // ধাপ E: মাল গ্রহণ ধাপ ৩-এ নিট হিসাব প্রিভিউ (শুধু depotGoodsReceipt
+  // প্রবাহে caller দেয়; অন্য প্রবাহে undefined — কিছুই বদলায় না)।
+  depotSettlementPreview?: DepotSettlementPreview | null;
   // ডেমোতে টাইপ করা নামে নতুন পার্টি তৈরি হয় কিনা (দোকান বিক্রি/ক্রয়);
   // ডিপো বিক্রি/ট্রান্সফারে ডিলার সিলেক্টই আবশ্যক, সেখানে ইঙ্গিত নয়।
   allowTypedPartyCreate?: boolean;
@@ -92,7 +120,7 @@ interface TransactionEngineProps {
 
 export default function TransactionEngine({ 
   mode, title, partyLabel, products, parties, onBack, onNavigate, onFinalize,
-  initialPartyId, initialCompanyFilter, depotGoodsReceipt, allowTypedPartyCreate
+  initialPartyId, initialCompanyFilter, depotGoodsReceipt, depotSettlementPreview, allowTypedPartyCreate
 }: TransactionEngineProps) {
   const { user, activeBusiness } = useAuth();
   const { isDemoMode } = useAppContext();
@@ -468,7 +496,7 @@ export default function TransactionEngine({
                       </p>
                     </div>
                   ) : (
-                    <p className="text-[11px] text-gray-400 mt-1">বন্ধ থাকলে: যে মাল নিচ্ছে সে নিজেই গাড়ি ভাড়া দিবে (রিসিপ্টে দেখাবে না)।</p>
+                    <InfoTip text="বন্ধ থাকলে: যে মাল নিচ্ছে সে নিজেই গাড়ি ভাড়া দিবে (রিসিপ্টে দেখাবে না)।" />
                   )}
                 </div>
               </div>
@@ -494,6 +522,34 @@ export default function TransactionEngine({
               <div className="bg-white rounded-xl border border-gray-300 shadow-sm p-2.5 flex justify-between font-bold text-sm text-gray-700">
                 <span>মোট ওজন</span>
                 <span>{toBangla(Math.round(totalWeightKg * 100) / 100)} কেজি ({toBangla(Math.round(totalTon * 1000) / 1000)} টন)</span>
+              </div>
+            )}
+            {depotGoodsReceipt && depotSettlementPreview && (
+              <div className="bg-white rounded-xl border border-gray-300 shadow-sm p-2.5 flex flex-col gap-1">
+                <p className="text-xs font-bold text-da-textDark border-b border-gray-200 pb-1">নিট হিসাব প্রিভিউ — {depotSettlementPreview.companyName} (বর্তমান হিসাব অনুযায়ী, সেভে এই নিয়মেই কাটবে)</p>
+                {depotSettlementPreview.pawnaNet === null || !depotSettlementPreview.compute ? (
+                  <InfoTip text="কোম্পানির পাওনা হিসাব লোড হয়নি — নিট প্রিভিউ দেখানো যাচ্ছে না। সেভের সময় তাজা হিসাব থেকে অগ্রিম/পাওনা কাটবে।" />
+                ) : (() => {
+                  const s = depotSettlementPreview.compute(finalTotal, totalWeightKg);
+                  const row = (label: string, value: string, cls = 'text-gray-700') => (
+                    <div className={`flex justify-between font-bold text-[11px] ${cls}`}><span>{label}</span><span>{value}</span></div>
+                  );
+                  return (<>
+                    {row('সর্বমোট (মালের দাম)', `৳${formatMoney(finalTotal)}`)}
+                    {row('অগ্রিম থেকে কাটবে', `৳${formatMoney(s.advanceUsed)}`)}
+                    {row('পাওনা থেকে কাটবে', `৳${formatMoney(s.receivableUsed)}`)}
+                    {row('বাকিতে যোগ হবে (অতিরিক্ত)', `৳${formatMoney(s.excess)}`, s.excess > 0 ? 'text-red-600' : 'text-gray-700')}
+                    {row('সেভের পর মালের অবস্থা', s.dueNew > 0 ? `বাকি ৳${formatMoney(s.dueNew)}` : s.dueNew < 0 ? `অগ্রিম ৳${formatMoney(-s.dueNew)}` : 'বাকি/অগ্রিম নেই')}
+                    {row('টন কমিশন পাওনায় যোগ হবে', `৳${formatMoney(s.tonCommission)}`)}
+                    {row('সেভের পর পাওনা খাতের নিট', `৳${formatMoney(s.pawnaNetAfter)}`, s.pawnaNetAfter < 0 ? 'text-red-600' : 'text-emerald-700')}
+                    <div className="flex justify-between font-black text-xs border-t border-gray-200 pt-1">
+                      <span>নিট অবস্থা</span>
+                      <span className={s.netAfter > 0 ? 'text-emerald-700' : s.netAfter < 0 ? 'text-red-600' : 'text-gray-700'}>
+                        {s.netAfter > 0 ? `নিট পাওনা (আমি পাব) ৳${formatMoney(s.netAfter)}` : s.netAfter < 0 ? `নিট দেনা (আমাকে দিতে হবে) ৳${formatMoney(-s.netAfter)}` : 'নিট ব্যালান্স শূন্য'}
+                      </span>
+                    </div>
+                  </>);
+                })()}
               </div>
             )}
             {!depotGoodsReceipt && (<>
@@ -535,7 +591,10 @@ export default function TransactionEngine({
                 </select>
               )}
 
-              <input type="text" value={partyName} onChange={e => { setPartyName(e.target.value); if (isDemoMode && partyId && e.target.value !== parties.find(x => x.id === partyId)?.name) setPartyId(''); }} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
+              {/* ধাপ E: সিলেক্ট করা পার্টির নাম বদলালে partyId clear — ডেমো ও
+                  লাইভ দুটোতেই, নইলে বদলানো নামের বাকি পুরনো পার্টির
+                  হিসাবে যেত। নাম হুবহু মিললে সিলেকশন থাকে। */}
+              <input type="text" value={partyName} onChange={e => { setPartyName(e.target.value); if (partyId && e.target.value !== parties.find(x => x.id === partyId)?.name) setPartyId(''); }} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
               {isDemoMode && allowTypedPartyCreate && !depotGoodsReceipt && dueAmount > 0 && !partyId && (mode === 'sale' || mode === 'purchase') && (
                 partyName.trim()
                   ? <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1.5">বাকি আছে — “{partyName.trim()}” নামে নতুন {partyLabel} তৈরি হয়ে তার হিসাবে বাকি যাবে।</p>

@@ -1,13 +1,13 @@
 import { useState, useEffect, useMemo } from 'react';
-import { FileText, Search, Clock, Plus, Loader2, X, Check, CalendarDays } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, moneyInputError, inPeriod, formatMoney, formatDate } from '../lib/utils';
+import { FileText, Search, Clock, Plus, Loader2, X, Check, CalendarDays, Trash2 } from 'lucide-react';
+import { toBangla, toMoney, toSignedMoney, moneyInputError, inPeriod, formatMoney, formatDate, friendlyErrorMessage, localDateStr } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue } from '../lib/demoData';
-import { fetchCompaniesWithDue, isMissingColumnError } from '../lib/db';
-import { PageHeader } from '../components/ui';
+import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue, demoRecordCash } from '../lib/demoData';
+import { fetchCompaniesWithDue, isMissingColumnError, insertDuePayment } from '../lib/db';
+import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -40,6 +40,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
 
   // Pay / Collect Modal States
   const [payItem, setPayItem] = useState<any | null>(null);
+  const [recentPayments, setRecentPayments] = useState<any[]>([]);
   const [payAmount, setPayAmount] = useState('');
   const [isPaying, setIsPaying] = useState(false);
 
@@ -103,8 +104,9 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         ];
         const warnings = partErrors
           .filter(([, r]) => (r as any)?.error)
-          .map(([label, r]) => `${label} লোড হয়নি: ${(r as any).error.message || (r as any).error}`);
-        if ((companiesRes as any)?.warning) warnings.push((companiesRes as any).warning);
+          .map(([label, r]) => `${label} লোড হয়নি — ${friendlyErrorMessage((r as any).error, 'আবার চেষ্টা করুন।')}`);
+        // db.ts-এর সতর্কবার্তায় কাঁচা কলামের নাম থাকে — বাংলায় নিজের ভাষায়।
+        if ((companiesRes as any)?.warning) warnings.push('কোম্পানির বাকি লেজার থেকে আনুমানিক হিসাব করা হয়েছে — আসল ব্যালেন্সের ঘর ডাটাবেজে এখনো তৈরি হয়নি।');
         if (warnings.length === partErrors.length) throw new Error(warnings.join(' | '));
         setLoadWarnings(warnings);
 
@@ -255,10 +257,14 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         }
 
         setDueList(combined.sort((a, b) => b.rawDate - a.rawDate));
+        const { data: payData } = await supabase.from('due_payments').select('*')
+          .eq('business_id', activeBusiness.id).is('deleted_at', null)
+          .order('payment_date', { ascending: false }).limit(20);
+        setRecentPayments(payData || []);
       }
     } catch (error: any) {
       console.error("Due fetch error:", error);
-      showAppToast('বাকির খাতা লোড করতে সমস্যা: ' + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'বাকির খাতা লোড করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsLoading(false);
     }
@@ -334,7 +340,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
       setIsAddModalOpen(false);
       setNewDueForm({ type: 'receivable', name: '', phone: '', amount: '' });
     } catch (error: any) {
-      showAppToast("সমস্যা: " + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -381,48 +387,79 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
     }
 
     setIsPaying(true);
+    // আংশিক সতর্কবার্তা থাকলে (যেমন কোম্পানির ব্যালেন্স কলাম নেই)
+    // success toast দেখানো হবে না — শুধু সতর্কবার্তাটাই।
+    let warningMsg: string | null = null;
     try {
       if (isDemoMode) {
-        // store-এ আদায়/পরিশোধ — পার্টির বাকি কমে (বেশি দিলে অগ্রিম),
-        // ক্যাশবক্সে ওঠে; কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না (নিয়ম)।
-        demoCollectOrPayDue({
-          kind: payItem.partyKind, partyId: String(payItem.recordId),
-          amount: payNum, isDepot: isDepotBiz,
-        });
+        if (payItem.isAdvance) {
+          // অগ্রিম সারি: দিক উল্টো — ফেরত/সমন্বয়ে ব্যালেন্স শূন্যের
+          // দিকে যায় (+), আরও ঋণাত্মক নয়। ক্যাশও উল্টো দিকে
+          // (কাস্টমার/ডিলারের অগ্রিম ফেরত = ক্যাশ আউট, সাপ্লায়ারের
+          // অগ্রিম ফেরত পাওয়া = ক্যাশ ইন); কোম্পানি ক্যাশবক্সে নয়।
+          demoAddManualDue({ kind: payItem.partyKind, partyId: String(payItem.recordId), amount: payNum });
+          if (payItem.partyKind !== 'company') {
+            demoRecordCash({
+              isDepot: isDepotBiz || payItem.partyKind === 'dealer',
+              isIncome: payItem.type === 'payable',
+              amount: payNum,
+              title: `অগ্রিম ফেরত (${payItem.name})`,
+              note: payItem.type === 'payable' ? 'অগ্রিম ফেরত পাওয়া' : 'অগ্রিম ফেরত দেওয়া',
+            });
+          }
+        } else {
+          // store-এ আদায়/পরিশোধ — পার্টির বাকি কমে (বেশি দিলে অগ্রিম),
+          // ক্যাশবক্সে ওঠে; কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না (নিয়ম)।
+          demoCollectOrPayDue({
+            kind: payItem.partyKind, partyId: String(payItem.recordId),
+            amount: payNum, isDepot: isDepotBiz,
+          });
+        }
         await fetchDues();
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — পরিশোধ করা যাবে না।');
+        const today = localDateStr();
+        // দিক সবসময় তাজা ব্যালেন্সের চিহ্ন থেকে: ধনাত্মক বাকি হলে
+        // আদায়/পরিশোধে কমে (−), ঋণাত্মক অগ্রিম হলে ফেরতে বাড়ে
+        // শূন্যের দিকে (+)। তালিকার পুরনো isAdvance-এর ওপর ভরসা নয়।
         if (payItem.source === 'party' && payItem.partyKind === 'company') {
           // C-5: বাকির খাতা থেকে কোম্পানিকে পরিশোধে কোম্পানির বাকি কমে
-          // (বেশি দিলে অগ্রিম); ক্যাশবক্সে লেখা হয় না।
+          // (বেশি দিলে অগ্রিম); অগ্রিম থাকলে ফেরত পাওয়ায় বাকি শূন্যের
+          // দিকে বাড়ে। ক্যাশবক্সে লেখা হয় না।
           let ledgerId: string | null = null;
           let dueColumnMissing = false;
           try {
             const { data: coRow, error: coErr } = await supabase.from('companies')
               .select('due_balance').eq('id', payItem.recordId).single();
             // কলাম না থাকলে (SQL 06-এর আগে) পেমেন্ট ledger-এই লেখা হয় —
-            // আনুমানিক হিসাব ledger থেকেই কমবে; ব্যালেন্স কলাম আপডেট বাদ।
+            // আনুমানিক হিসাব ledger থেকেই বদলাবে; ব্যালেন্স কলাম আপডেট বাদ।
             if (coErr && isMissingColumnError(coErr, 'due_balance')) dueColumnMissing = true;
             else if (coErr) throw coErr;
             const freshDue = toSignedMoney((coRow as any)?.due_balance);
+            const isAdvance = dueColumnMissing ? !!payItem.isAdvance : freshDue < 0;
+            const delta = isAdvance ? payNum : -payNum;
             const { data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([{
               business_id: activeBusiness.id, company_id: payItem.recordId,
               dealer_id: null, product_id: null,
               entry_type: 'payment', category: 'payment', payment_method: 'cash',
-              quantity: 0, amount: payNum,
-              notes: `বাকির খাতা থেকে পরিশোধ: ৳${payNum}`,
-              entry_date: new Date().toISOString().split('T')[0],
+              // লেজারের payment ধনাত্মক = বাকি কমে; অগ্রিম ফেরতে ঋণাত্মক
+              // যাতে আনুমানিক হিসাবেও ব্যালেন্স শূন্যের দিকে যায়।
+              quantity: 0, amount: -delta,
+              notes: isAdvance ? `বাকির খাতা থেকে অগ্রিম ফেরত: ৳${payNum}` : `বাকির খাতা থেকে পরিশোধ: ৳${payNum}`,
+              entry_date: today,
             }]).select('id').single();
             if (ledErr) throw ledErr;
             ledgerId = (ledData as any)?.id ?? null;
             if (!dueColumnMissing) {
-              const { error: updErr } = await supabase.from('companies')
-                .update({ due_balance: freshDue - payNum }).eq('id', payItem.recordId);
+              const { data: updRows, error: updErr } = await supabase.from('companies')
+                .update({ due_balance: freshDue + delta })
+                .eq('id', payItem.recordId).eq('due_balance', freshDue).select('id');
               if (updErr && isMissingColumnError(updErr, 'due_balance')) dueColumnMissing = true;
               else if (updErr) throw updErr;
+              else if (!updRows || updRows.length === 0) throw new Error('কোম্পানির ব্যালেন্স এর মধ্যে বদলে গেছে — তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।');
             }
             if (dueColumnMissing) {
-              showAppToast('পেমেন্ট লেজারে লেখা হয়েছে। companies.due_balance কলাম নেই — SQL 06 চালান।', 'error');
+              warningMsg = 'পেমেন্ট লেজারে লেখা হয়েছে, কিন্তু কোম্পানির ব্যালেন্সের ঘর ডাটাবেজে নেই বলে ব্যালেন্স হালনাগাদ হয়নি — সর্বশেষ SQL চালানো হয়েছে কিনা দেখুন।';
             }
           } catch (stepErr: any) {
             if (ledgerId) await supabase.from('depot_company_ledger').delete().eq('id', ledgerId);
@@ -433,26 +470,33 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           // dealer_id কলাম নেই, তাই কোন বিক্রিতে টাকা প্রয়োগ হলো তা
           // sales রো থেকে মেলানো যায় না — আদায় depot_dealer_ledger-এ
           // 'payment' এন্ট্রি + dealers.due_balance আপডেটেই লেখা হয়
-          // (DepotDealerPage-র পেমেন্ট-ফ্লোর মতো)। বাকি আপডেট ফেল
+          // (DepotDealerPage-র পেমেন্ট-ফ্লোর মতো)। অগ্রিম থাকলে
+          // ফেরত: ব্যালেন্স শূন্যের দিকে, লেজারে ঋণাত্মক payment
+          // (ক্যাশবক্সে ক্যাশ আউট হিসাবে ওঠে)। বাকি আপডেট ফেল
           // করলে লেজার এন্ট্রিটা মুছে ফেলা হয়।
           let ledgerId: string | null = null;
           try {
+            const { data: dlrRow, error: dlrErr } = await supabase.from('dealers')
+              .select('due_balance').eq('id', payItem.recordId).single();
+            if (dlrErr) throw dlrErr;
+            const freshDue = toSignedMoney((dlrRow as any)?.due_balance);
+            const isAdvance = freshDue < 0;
+            const delta = isAdvance ? payNum : -payNum;
             const { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([{
               business_id: activeBusiness.id,
               dealer_id: payItem.recordId,
               entry_type: 'payment',
-              total_amount: payNum,
-              notes: `বাকি আদায় (বাকির খাতা): ৳${payNum}`,
-              entry_date: new Date().toISOString().split('T')[0]
+              total_amount: -delta,
+              notes: isAdvance ? `অগ্রিম ফেরত (বাকির খাতা): ৳${payNum}` : `বাকি আদায় (বাকির খাতা): ৳${payNum}`,
+              entry_date: today
             }]).select('id').single();
             if (ledErr) throw ledErr;
             ledgerId = (ledData as any)?.id ?? null;
-            const { data: dlrRow, error: dlrErr } = await supabase.from('dealers')
-              .select('due_balance').eq('id', payItem.recordId).single();
-            if (dlrErr) throw dlrErr;
-            const newDue = toSignedMoney((dlrRow as any)?.due_balance) - payNum;
-            const { error: partyErr } = await supabase.from('dealers').update({ due_balance: newDue }).eq('id', payItem.recordId);
+            const { data: updRows, error: partyErr } = await supabase.from('dealers')
+              .update({ due_balance: freshDue + delta })
+              .eq('id', payItem.recordId).eq('due_balance', freshDue).select('id');
             if (partyErr) throw partyErr;
+            if (!updRows || updRows.length === 0) throw new Error('ডিলারের ব্যালেন্স এর মধ্যে বদলে গেছে — তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।');
           } catch (stepErr: any) {
             if (ledgerId) await supabase.from('depot_dealer_ledger').delete().eq('id', ledgerId);
             throw stepErr;
@@ -460,68 +504,202 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         } else if (payItem.source === 'party') {
           // Oldest-first apply to the party's unpaid sales/purchases,
           // then reduce the party's due_balance (the single source of
-          // truth). Same compensating-rollback pattern as
-          // DepotCompanyPage.handleSaveSupplierPayment: if the balance
-          // update fails, already-applied docs are restored.
+          // truth). অগ্রিম সারিতে দলিলে প্রয়োগ নয় — ব্যালেন্স শূন্যের
+          // দিকে বাড়ে আর ক্যাশ উল্টো দিকে যায় (ম্যানুয়াল ক্যাশ এন্ট্রি)।
+          // Same compensating-rollback pattern as
+          // DepotCompanyPage.handleSaveSupplierPayment.
           const table = payItem.partyKind === 'supplier' ? 'purchases' : 'sales';
-          const docs = await fetchPartyDocs(payItem.partyKind, payItem.recordId);
+          const partyTable = payItem.partyKind === 'supplier' ? 'suppliers' : 'customers';
+          const { data: partyRow, error: partyRowErr } = await supabase.from(partyTable)
+            .select('due_balance').eq('id', payItem.recordId).single();
+          if (partyRowErr) throw partyRowErr;
+          const freshDue = toSignedMoney((partyRow as any)?.due_balance);
+          const isAdvance = freshDue < 0;
+          const delta = isAdvance ? payNum : -payNum;
           const applied: { id: string; paid: number; due: number }[] = [];
+          const allocations: { doc_id: string; amount: number }[] = [];
           try {
-            let remaining = payNum;
-            for (const doc of docs) {
-              if (remaining <= 0) break;
-              const due = toMoney(doc.due_amount);
-              if (due <= 0) continue;
-              const pay = Math.min(remaining, due);
-              const prevPaid = toMoney(doc.paid_amount);
-              const { error: docErr } = await supabase.from(table).update({
-                paid_amount: prevPaid + pay,
-                due_amount: due - pay,
-              }).eq('id', doc.id);
-              if (docErr) throw docErr;
-              applied.push({ id: doc.id, paid: prevPaid, due });
-              remaining -= pay;
+            if (!isAdvance) {
+              const docs = await fetchPartyDocs(payItem.partyKind, payItem.recordId);
+              let remaining = payNum;
+              for (const doc of docs) {
+                if (remaining <= 0) break;
+                const due = toMoney(doc.due_amount);
+                if (due <= 0) continue;
+                const pay = Math.min(remaining, due);
+                const prevPaid = toMoney(doc.paid_amount);
+                const { data: docRows, error: docErr } = await supabase.from(table).update({
+                  paid_amount: prevPaid + pay,
+                  due_amount: due - pay,
+                }).eq('id', doc.id).eq('due_amount', doc.due_amount).select('id');
+                if (docErr) throw docErr;
+                if (!docRows || docRows.length === 0) throw new Error('একটি দলিলের বাকি এর মধ্যে বদলে গেছে — তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।');
+                applied.push({ id: doc.id, paid: prevPaid, due });
+                allocations.push({ doc_id: String(doc.id), amount: pay });
+                remaining -= pay;
+              }
             }
-            const partyTable = payItem.partyKind === 'supplier' ? 'suppliers' : 'customers';
-            const { data: partyRow, error: partyRowErr } = await supabase.from(partyTable)
-              .select('due_balance').eq('id', payItem.recordId).single();
-            if (partyRowErr) throw partyRowErr;
-            const newDue = toSignedMoney((partyRow as any)?.due_balance) - payNum;
-            const { error: partyErr } = await supabase.from(partyTable).update({ due_balance: newDue }).eq('id', payItem.recordId);
+            const { data: updRows, error: partyErr } = await supabase.from(partyTable)
+              .update({ due_balance: freshDue + delta })
+              .eq('id', payItem.recordId).eq('due_balance', freshDue).select('id');
             if (partyErr) throw partyErr;
+            if (!updRows || updRows.length === 0) throw new Error('পার্টির ব্যালেন্স এর মধ্যে বদলে গেছে — তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।');
+            if (!isAdvance) {
+              // আদায়ের রেকর্ড (SQL 10): ক্যাশবক্সে টাকা আদায়ের
+              // তারিখে উঠবে। রেকর্ড ফেল করলে পুরো আদায় ফেরত যায়
+              // (নিচের catch); টেবিল না থাকলে আদায় থাকে, শুধু
+              // ক্যাশবক্সে দলিলের তারিখে ওঠে — সতর্কবার্তা দেওয়া হয়।
+              const recId = await insertDuePayment({
+                businessId: activeBusiness.id,
+                isDepot: isDepotBiz,
+                partyKind: payItem.partyKind === 'supplier' ? 'supplier' : 'customer',
+                partyId: payItem.recordId,
+                partyName: payItem.name,
+                direction: payItem.type === 'receivable' ? 'in' : 'out',
+                amount: payNum,
+                allocations,
+                paymentDate: today,
+                note: payItem.type === 'receivable' ? 'বাকি আদায় (বাকির খাতা)' : 'বাকি পরিশোধ (বাকির খাতা)',
+              });
+              if (!recId) {
+                warningMsg = 'আদায় হয়েছে, কিন্তু আদায়ের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল দলিলের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।';
+              }
+            }
           } catch (stepErr: any) {
             for (const a of applied) {
               await supabase.from(table).update({ paid_amount: a.paid, due_amount: a.due }).eq('id', a.id);
             }
+            // ব্যালেন্স বদলে থাকলে তাও ফেরত (শর্তসহ — এর মধ্যে আবার
+            // বদলে গেলে ছোঁয়া হয় না)।
+            await supabase.from(partyTable).update({ due_balance: freshDue })
+              .eq('id', payItem.recordId).eq('due_balance', freshDue + delta);
             throw stepErr;
           }
-        } else if (payItem.source === 'sale') {
-          // Unlinked (walk-in) sale due — no party balance covers it.
-          const newDue = Math.max(0, toMoney(payItem.amount) - payNum);
-          const { error } = await supabase.from('sales').update({
-            due_amount: newDue,
-            paid_amount: Number(payItem.paidAmount || 0) + payNum
-          }).eq('id', payItem.recordId);
+          if (isAdvance) {
+            // অগ্রিম ফেরতের ক্যাশ প্রবাহ: কাস্টমারকে ফেরত = ক্যাশ আউট,
+            // সাপ্লায়ারের কাছ থেকে ফেরত = ক্যাশ ইন। এন্ট্রি ফেল করলে
+            // ব্যালেন্স আগের অবস্থায় ফিরিয়ে দেওয়া হয়।
+            const isIncome = payItem.type === 'payable';
+            const { error: cashErr } = await supabase.from('cashbox_transactions').insert([{
+              business_id: activeBusiness.id,
+              is_depot: isDepotBiz,
+              tx_type: isIncome ? 'manual_in' : 'manual_out',
+              title: `অগ্রিম ফেরত (${payItem.name})`,
+              amount: payNum,
+              is_income: isIncome,
+              note: isIncome ? 'অগ্রিম ফেরত পাওয়া (বাকির খাতা)' : 'অগ্রিম ফেরত দেওয়া (বাকির খাতা)',
+              tx_date: today,
+            }]);
+            if (cashErr) {
+              await supabase.from(partyTable).update({ due_balance: freshDue })
+                .eq('id', payItem.recordId).eq('due_balance', freshDue + delta);
+              throw new Error('অগ্রিম ফেরতের ক্যাশ এন্ট্রি লেখা যায়নি — ব্যালেন্স আগের অবস্থায় ফেরানো হয়েছে, আবার চেষ্টা করুন।');
+            }
+          }
+        } else if (payItem.source === 'sale' || payItem.source === 'purchase') {
+          // Unlinked (walk-in) দলিল — পেমেন্টের আগে তাজা row পড়ে
+          // যাচাই: দলিল আছে কি না, বাকি কত আছে; পুরনো তালিকার
+          // অঙ্কে টাকা বসানো হয় না। শর্তসহ আপডেটে দ্বিগুণ আদায় আটকায়।
+          const table = payItem.source === 'sale' ? 'sales' : 'purchases';
+          const { data: freshRow, error: freshErr } = await supabase.from(table)
+            .select('id, paid_amount, due_amount, deleted_at').eq('id', payItem.recordId).maybeSingle();
+          if (freshErr) throw freshErr;
+          if (!freshRow || (freshRow as any).deleted_at) throw new Error('এই দলিলটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+          const freshDue = toMoney((freshRow as any).due_amount);
+          if (freshDue <= 0) throw new Error('এই দলিলের বাকি আগেই মিটে গেছে — তালিকা রিফ্রেশ করে দেখুন।');
+          if (payNum > freshDue) throw new Error(`এই দলিলের বাকি এখন ${formatMoney(freshDue)} ৳ — তার বেশি দেওয়া যাবে না। তালিকা রিফ্রেশ করে দেখুন।`);
+          const { data: updRows, error } = await supabase.from(table).update({
+            due_amount: freshDue - payNum,
+            paid_amount: toMoney((freshRow as any).paid_amount) + payNum
+          }).eq('id', payItem.recordId).eq('due_amount', (freshRow as any).due_amount).is('deleted_at', null).select('id');
           if (error) throw error;
-        } else if (payItem.source === 'purchase') {
-          // Unlinked purchase due — no party balance covers it.
-          const newDue = Math.max(0, toMoney(payItem.amount) - payNum);
-          const { error } = await supabase.from('purchases').update({
-            due_amount: newDue,
-            paid_amount: Number(payItem.paidAmount || 0) + payNum
-          }).eq('id', payItem.recordId);
-          if (error) throw error;
+          if (!updRows || updRows.length === 0) throw new Error('দলিলের বাকি এর মধ্যে বদলে গেছে — তালিকা রিফ্রেশ করে আবার চেষ্টা করুন।');
+          // আদায়ের রেকর্ড (SQL 10) — ক্যাশবক্সে আদায়ের তারিখে উঠবে।
+          try {
+            const recId = await insertDuePayment({
+              businessId: activeBusiness.id,
+              isDepot: isDepotBiz,
+              partyKind: payItem.source === 'purchase' ? 'supplier' : 'customer',
+              partyId: null,
+              partyName: payItem.name,
+              direction: payItem.source === 'sale' ? 'in' : 'out',
+              amount: payNum,
+              allocations: [{ doc_id: String(payItem.recordId), amount: payNum }],
+              paymentDate: today,
+              note: payItem.source === 'sale' ? 'বাকি আদায় (বাকির খাতা)' : 'বাকি পরিশোধ (বাকির খাতা)',
+            });
+            if (!recId) {
+              warningMsg = 'আদায় হয়েছে, কিন্তু আদায়ের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল দলিলের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।';
+            }
+          } catch (recErr: any) {
+            await supabase.from(table).update({
+              due_amount: freshDue,
+              paid_amount: toMoney((freshRow as any).paid_amount),
+            }).eq('id', payItem.recordId);
+            throw recErr;
+          }
         }
         await fetchDues();
       }
-      showAppToast(payItem.type === 'receivable' ? 'টাকা আদায় হয়েছে!' : 'টাকা পরিশোধ হয়েছে!', 'success');
+      if (warningMsg) {
+        showAppToast(warningMsg, 'error');
+      } else if (payItem.isAdvance) {
+        showAppToast(payItem.type === 'receivable' ? 'অগ্রিম ফেরত দেওয়া হয়েছে!' : 'অগ্রিম ফেরত পাওয়া গেছে!', 'success');
+      } else {
+        showAppToast(payItem.type === 'receivable' ? 'টাকা আদায় হয়েছে!' : 'টাকা পরিশোধ হয়েছে!', 'success');
+      }
       setPayItem(null);
       setPayAmount('');
     } catch (error: any) {
-      showAppToast('সমস্যা: ' + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
       setIsPaying(false);
     }
+  };
+
+  const handleDeletePayment = async (pay: any) => {
+    if (!window.confirm('এই আদায়/পরিশোধ রিসাইকেল বিনে যাবে — দলিলের বাকি ও পার্টির ব্যালান্স আগের অবস্থায় ফিরবে, ক্যাশ থেকে বাদ যাবে। ডিলিট করবেন?')) return;
+    try {
+      const amount = toMoney(pay.amount);
+      const allocations: { doc_id: string; amount: number }[] = Array.isArray(pay.allocations) ? pay.allocations : [];
+      const docTable = pay.direction === 'in' ? 'sales' : 'purchases';
+      const applied: { id: string; paid: number; due: number }[] = [];
+      try {
+        for (const a of allocations) {
+          const { data: doc, error: docErr } = await supabase.from(docTable)
+            .select('id, paid_amount, due_amount, deleted_at').eq('id', a.doc_id).maybeSingle();
+          if (docErr) throw docErr;
+          if (!doc || (doc as any).deleted_at) throw new Error('মূল দলিল পাওয়া যাচ্ছে না — ডিলিট বন্ধ রাখা হলো।');
+          const paid = toMoney((doc as any).paid_amount); const due = toMoney((doc as any).due_amount);
+          if (paid < toMoney(a.amount)) throw new Error('দলিলের জমা এর মধ্যে বদলে গেছে — ডিলিট বন্ধ রাখা হলো, তালিকা রিফ্রেশ করুন।');
+          const { data: rows, error } = await supabase.from(docTable)
+            .update({ paid_amount: paid - toMoney(a.amount), due_amount: due + toMoney(a.amount) })
+            .eq('id', a.doc_id).eq('paid_amount', (doc as any).paid_amount).select('id');
+          if (error) throw error;
+          if (!rows || rows.length === 0) throw new Error('দলিল এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+          applied.push({ id: a.doc_id, paid, due });
+        }
+        if (pay.party_id) {
+          const partyTable = pay.party_kind === 'supplier' ? 'suppliers' : 'customers';
+          const { data: party, error: pErr } = await supabase.from(partyTable)
+            .select('due_balance').eq('id', pay.party_id).single();
+          if (pErr) throw pErr;
+          const fresh = toSignedMoney((party as any).due_balance);
+          const { data: rows, error } = await supabase.from(partyTable)
+            .update({ due_balance: fresh + amount }).eq('id', pay.party_id).eq('due_balance', (party as any).due_balance).select('id');
+          if (error) throw error;
+          if (!rows || rows.length === 0) throw new Error('পার্টির ব্যালান্স এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+        }
+        const { error: delErr } = await supabase.from('due_payments')
+          .update({ deleted_at: new Date().toISOString() }).eq('id', pay.id).is('deleted_at', null);
+        if (delErr) throw delErr;
+      } catch (stepErr) {
+        for (const a of applied) await supabase.from(docTable).update({ paid_amount: a.paid, due_amount: a.due }).eq('id', a.id);
+        throw stepErr;
+      }
+      showAppToast('আদায়/পরিশোধ রিসাইকেল বিনে সরানো হয়েছে', 'success');
+      await fetchDues();
+    } catch (e: any) { showAppToast(friendlyErrorMessage(e, 'ডিলিট হয়নি — আবার চেষ্টা করুন।'), 'error'); }
   };
 
   const applyCustomDate = () => {
@@ -615,7 +793,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                     {formatMoney(item.amount)} ৳
                   </p>
                   <span className={`text-[11px] font-bold px-2 py-0.5 rounded mt-1 inline-block ${item.type === 'receivable' ? 'bg-red-50 text-red-600' : 'bg-green-50 text-green-600'}`}>
-                    {item.isAdvance ? 'অগ্রিম' : item.type === 'receivable' ? 'পাবো' : 'দিবো'}
+                    {item.isAdvance ? (item.type === 'receivable' ? 'অগ্রিম — ফেরত দিবো' : 'অগ্রিম — ফেরত পাবো') : item.type === 'receivable' ? 'পাবো' : 'দিবো'}
                   </span>
                 </div>
               </div>
@@ -625,6 +803,23 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           <div className="flex-1 flex flex-col items-center justify-center text-gray-400 mt-10">
             <Clock size={48} className="mb-2 opacity-50" />
             <p className="text-sm font-bold">কোনো বাকি লেনদেন পাওয়া যায়নি</p>
+          </div>
+        )}
+        {!isDemoMode && recentPayments.length > 0 && (
+          <div className="flex flex-col gap-2 mt-2">
+            <h2 className="font-bold text-sm text-gray-700 px-1">সাম্প্রতিক আদায়/পরিশোধ</h2>
+            {recentPayments.map((pay) => (
+              <div key={pay.id} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center gap-2">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm text-gray-800 truncate">{pay.party_name || 'অজানা'}</h3>
+                  <p className="text-[11px] text-gray-500 mt-0.5">{pay.direction === 'in' ? 'আদায়' : 'পরিশোধ'} | {pay.payment_date}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <p className={`font-black ${pay.direction === 'in' ? 'text-green-600' : 'text-red-500'}`}>{formatMoney(pay.amount)} ৳</p>
+                  <button aria-label="আদায় ডিলিট" onClick={() => handleDeletePayment(pay)} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </main>
@@ -699,7 +894,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
           <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
             <div className="bg-da-depotBlue p-3 flex justify-between items-center text-white">
-              <h2 className="font-bold text-sm">{payItem.type === 'receivable' ? 'টাকা আদায় করুন' : 'টাকা পরিশোধ করুন'}</h2>
+              <h2 className="font-bold text-sm">{payItem.isAdvance ? (payItem.type === 'receivable' ? 'অগ্রিম ফেরত দিন' : 'অগ্রিম ফেরত নিন') : payItem.type === 'receivable' ? 'টাকা আদায় করুন' : 'টাকা পরিশোধ করুন'}</h2>
               <button onClick={() => setPayItem(null)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
@@ -707,7 +902,9 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 <p className="font-bold text-sm text-gray-800">{payItem.name}</p>
                 <p className="text-xs text-gray-500 mt-0.5">{payItem.phone || 'মোবাইল নেই'}</p>
                 <p className="text-sm font-bold mt-2">{payItem.isAdvance ? 'অগ্রিম' : 'বাকি'}: <span className={payItem.type === 'receivable' ? 'text-red-500' : 'text-green-600'}>{formatMoney(payItem.amount)} ৳</span></p>
-                {payItem.source === 'party' && <p className="text-[11px] text-gray-500 mt-1">বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে জমা হবে।</p>}
+                {payItem.source === 'party' && (payItem.isAdvance
+                  ? <InfoTip text="ফেরত দিলে/নিলে অগ্রিম কমে ব্যালেন্স শূন্যের দিকে যাবে; অগ্রিমের বেশি হলে বাড়তি অংশ বাকি হিসাবে থাকবে।" />
+                  : <p className="text-[11px] text-gray-500 mt-1">বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে জমা হবে।</p>)}
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">পরিমাণ (টাকা) <span className="text-red-500">*</span></label>
@@ -716,7 +913,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setPayItem(null)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold">বাতিল</button>
-              <button onClick={handlePayDue} disabled={isPaying} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center">{isPaying ? <Loader2 size={16} className="animate-spin"/> : (payItem.type === 'receivable' ? 'আদায় করুন' : 'পরিশোধ করুন')}</button>
+              <button onClick={handlePayDue} disabled={isPaying} className="flex-1 bg-da-depotBlue text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center">{isPaying ? <Loader2 size={16} className="animate-spin"/> : (payItem.isAdvance ? (payItem.type === 'receivable' ? 'ফেরত দিন' : 'ফেরত নিন') : payItem.type === 'receivable' ? 'আদায় করুন' : 'পরিশোধ করুন')}</button>
             </div>
           </div>
         </div>

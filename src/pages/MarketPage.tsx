@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { ModeBadge, storedAppMode } from '../components/ui';
+import { ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Store, 
   MapPin, Layers, X, ChevronDown, FileText, CheckCircle, Edit3, Trash2, AlertTriangle, Loader2
@@ -225,9 +225,7 @@ export default function MarketPage({ onBack }: Props) {
       return true;
     }
     if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
-      const { error: delErr } = await supabase.from(table).delete().eq('id', id);
-      if (delErr) throw delErr;
-      return false;
+      throw new Error('রিসাইকেল বিনের ব্যবস্থা এখনো চালু হয়নি — SQL ১১ চালান, তারপর ডিলিট হবে। স্থায়ীভাবে মোছা হয়নি।');
     }
     throw error;
   };
@@ -255,7 +253,7 @@ export default function MarketPage({ onBack }: Props) {
         }
       }
       setDeleteTarget(null);
-      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`, 'success');
     } catch (err: any) {
       showAppToast('মুছতে সমস্যা: ' + (isTableMissing(err) ? SQL_HINT : err.message), 'error');
     } finally { setIsDeleting(false); }
@@ -280,7 +278,6 @@ export default function MarketPage({ onBack }: Props) {
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
             <div>
               <div className="flex items-center gap-2"><h1 className="font-bold text-lg leading-tight">মার্কেট ও ডিস্ট্রিবিউশন</h1><ModeBadge mode={storedAppMode()} /></div>
-              <p className="text-[11px] text-cyan-200">Manage markets, roads and shops</p>
             </div>
           </div>
           <button onClick={() => showAppToast('মার্কেট/রোড ও তার দোকান এখানে পরিচালনা করুন।', 'success')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
@@ -306,7 +303,7 @@ export default function MarketPage({ onBack }: Props) {
           <div className="flex flex-col gap-3 animate-in fade-in duration-200">
             <div>
               <h2 className="font-black text-xl text-da-textDark">মার্কেট ও রোড</h2>
-              <p className="text-xs text-gray-500 mt-0.5">দোকান এবং কভারেজ রিপোর্টিংয়ের জন্য মার্কেট ও রোড পরিচালনা করুন।</p>
+              <InfoTip text="দোকান এবং কভারেজ রিপোর্টিংয়ের জন্য মার্কেট ও রোড পরিচালনা করুন।" />
             </div>
 
             <button onClick={openAddMarket} className="w-fit bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md flex items-center gap-1.5 active:scale-95 transition">
@@ -351,7 +348,7 @@ export default function MarketPage({ onBack }: Props) {
           <div className="flex flex-col gap-3 animate-in fade-in duration-200">
             <div>
               <h2 className="font-black text-xl text-da-textDark">দোকান / কাস্টমার</h2>
-              <p className="text-xs text-gray-500 mt-0.5">দোকান, বাকির লিমিট, মার্কেট ফিল্টার এবং ব্যালেন্স পরিচালনা করুন।</p>
+              <InfoTip text="দোকান, বাকির লিমিট, মার্কেট ফিল্টার এবং ব্যালেন্স পরিচালনা করুন।" />
             </div>
 
             <div className="flex gap-2">
@@ -534,7 +531,7 @@ export default function MarketPage({ onBack }: Props) {
                   </select>
                   <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500" />
                 </div>
-                <p className="text-[11px] text-gray-500 mt-1">আপনি চাইলে উপরে ডিফল্ট মার্কেট সেট করতে পারেন অথবা প্রতিটি দোকানের জন্য আলাদা মার্কেট সিলেক্ট করতে পারেন।</p>
+                <InfoTip text="আপনি চাইলে উপরে ডিফল্ট মার্কেট সেট করতে পারেন অথবা প্রতিটি দোকানের জন্য আলাদা মার্কেট সিলেক্ট করতে পারেন।" />
               </div>
 
               {/* রো টেবিল */}

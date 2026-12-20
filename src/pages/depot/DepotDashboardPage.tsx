@@ -3,21 +3,36 @@ import {
   Headset, Mail, Store,
   Warehouse, HandCoins, Building2, 
   Boxes, Handshake, Truck, ArrowRightLeft, ReceiptText, Banknote, Gift, BarChart3,
-  Loader2, History, KeyRound, Recycle,
-  LayoutDashboard, BookOpenText, PackageSearch, LayoutGrid, ShoppingBag, WalletCards,
-  Plus, X, Contact, Calculator, Megaphone, Hourglass, ShieldCheck, Printer, PackagePlus
+  Loader2, History, LayoutDashboard, BookOpenText, PackageSearch, LayoutGrid, ShoppingBag, WalletCards,
+  Plus, X, Contact, Megaphone, Hourglass, ShieldCheck, Pencil, Eye, EyeOff
 } from 'lucide-react';
-import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr, inPeriod } from '../../lib/utils';
-import { dedupeProducts, fetchPayableTotals } from '../../lib/db';
+import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr, inPeriod, friendlyErrorMessage, dealerDispatchValueOf } from '../../lib/utils';
+import { dedupeProducts, fetchPayableTotals, buildProductRelationMaps, attachProductRelations, fetchDealerLedgerForProfit } from '../../lib/db';
 import { ModeBadge } from '../../components/ui';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { demoDepotStats, demoSales, demoPurchases, demoDepotExpenses } from '../../lib/demoData';
+import { demoDepotStats, demoSales, demoPurchases, demoDepotExpenses, demoDealerLedger } from '../../lib/demoData';
 
 interface Props {
   onNavigate: (screen: string, id?: string) => void;
   onToggleMode: () => void;
+}
+
+// fix round 8 (F): ড্যাশবোর্ড এডিট — কোন কার্ড/অংশ দেখাবে, পছন্দ
+// localStorage-এ থাকে (ডিফল্ট সব দেখায়, দোকান থেকে আলাদা পছন্দ)।
+// শুধু দেখানো/লুকানো বদলায়, কোনো হিসাব বদলায় না।
+const DEPOT_DASHBOARD_HIDDEN_KEY = 'dashboard_hidden_depot_v1';
+
+interface DashboardEditItem { key: string; label: string; }
+interface DashboardEditGroup { title: string; items: DashboardEditItem[]; }
+
+function loadHiddenCards(): string[] {
+  try {
+    const raw = localStorage.getItem(DEPOT_DASHBOARD_HIDDEN_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch { return []; }
 }
 
 function shade(hex: string, amount: number): string {
@@ -51,6 +66,71 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
   });
   const [recentActivities, setRecentActivities] = useState<any[]>([]);
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
+  // ড্যাশবোর্ড এডিট: লুকানো কার্ড/অংশের key তালিকা (খালি = সব দেখায়)।
+  const [hiddenCards, setHiddenCards] = useState<string[]>(loadHiddenCards);
+  const [isEditOpen, setIsEditOpen] = useState(false);
+  const isShown = (key: string) => !hiddenCards.includes(key);
+  const persistHidden = (next: string[]) => {
+    setHiddenCards(next);
+    try { localStorage.setItem(DEPOT_DASHBOARD_HIDDEN_KEY, JSON.stringify(next)); } catch { /* সংরক্ষণ না হলেও এই সেশনে কাজ করবে */ }
+  };
+  const toggleCard = (key: string) =>
+    persistHidden(hiddenCards.includes(key) ? hiddenCards.filter(k => k !== key) : [...hiddenCards, key]);
+  const showAllCards = () => persistHidden([]);
+
+  const editGroups: DashboardEditGroup[] = [
+    {
+      title: 'সামারি কার্ড',
+      items: [
+        { key: 'summary', label: 'পুরো সামারি অংশ' },
+        { key: 'summary.stock_value', label: 'স্টক মূল্য' },
+        { key: 'summary.receivable', label: 'পাওনা' },
+        { key: 'summary.payable', label: 'দেনা' },
+        { key: 'summary.period_sale', label: 'বিক্রি (দৈনিক/সাপ্তাহিক/মাসিক)' },
+        { key: 'summary.period_expense', label: 'খরচ (দৈনিক/সাপ্তাহিক/মাসিক)' },
+      ],
+    },
+    {
+      title: 'খাতা বোতাম',
+      items: [
+        { key: 'khata_buttons', label: 'পুরো অংশ' },
+        { key: 'khata_buttons.depot_sales_khata', label: 'বিক্রির খাতা' },
+        { key: 'khata_buttons.due_khata', label: 'বাকির খাতা' },
+        { key: 'khata_buttons.depot_purchase_khata', label: 'ক্রয়ের খাতা' },
+      ],
+    },
+    {
+      title: 'ডিপো অপারেশনস',
+      items: [
+        { key: 'operations', label: 'পুরো বিভাগ' },
+        { key: 'operations.stock', label: 'স্টক' },
+        { key: 'operations.market', label: 'ডিলার' },
+        { key: 'operations.sr', label: 'অফিসার' },
+        { key: 'operations.depot', label: 'ট্রান্সফার' },
+        { key: 'operations.sale', label: 'বিক্রি' },
+        { key: 'operations.expense_khata', label: 'খরচ' },
+        { key: 'operations.cashbox', label: 'ক্যাশবক্স' },
+        { key: 'operations.loans', label: 'ঋণ' },
+        { key: 'operations.bonus', label: 'বোনাস' },
+        { key: 'operations.reports', label: 'রিপোর্টস' },
+        { key: 'operations.partners', label: 'পার্টনার' },
+        { key: 'operations.company', label: 'কোম্পানি' },
+        ...(showAppAccess ? [{ key: 'operations.app_access', label: 'অ্যাপ এক্সেস' }] : []),
+        { key: 'operations.product_list', label: 'প্রোডাক্ট লিস্ট' },
+        { key: 'operations.contacts', label: 'যোগাযোগ' },
+        { key: 'operations.marketing', label: 'মার্কেটিং' },
+        { key: 'operations.expired', label: 'মেয়াদোত্তীর্ণ' },
+        { key: 'operations.warranty', label: 'ওয়ারেন্টি' },
+      ],
+    },
+    {
+      title: 'অন্যান্য অংশ',
+      items: [
+        { key: 'period_toggle', label: 'দৈনিক/সাপ্তাহিক/মাসিক বাছাই' },
+        { key: 'recent_activities', label: 'সাম্প্রতিক অ্যাক্টিভিটি' },
+      ],
+    },
+  ];
 
   useEffect(() => {
     const fetchDepotStats = async () => {
@@ -61,6 +141,9 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           // ডেমো store-এর ledger থেকে আসল period হিসাব (আগে আজকের
           // অঙ্ক ×৫/×২০ গুণ করে সপ্তাহ/মাস বানানো হতো — ভুয়া সংখ্যা)।
           const periodKey = selectedPeriod.toLowerCase();
+          // ঊর্ধ্বসীমা আজ পর্যন্ত — ভবিষ্যৎ তারিখের এন্ট্রি "এই মাস/আজ"-এ নয়।
+          const endOfToday = new Date();
+          endOfToday.setHours(23, 59, 59, 999);
           const depotSaleRows = demoSales.filter((s: any) => s.is_depot);
           const depotPurchaseRows = demoPurchases.filter((p: any) => p.is_depot);
           setStats({
@@ -68,11 +151,16 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             marketDue: demoDepotStats.marketDue,
             companyPayable: demoDepotStats.companyPayable,
             receivableAdvance: 0, payableAdvance: 0, negativeStock: false,
+            // বিক্রির অঙ্কে ডিলারে পাঠানোও যোগ হয় (কোম্পানি সরাসরি
+            // ডেলিভারি ও ডিপো বিক্রির ledger row বাদে) — রিপোর্টের
+            // লাভের ভিত্তির সঙ্গে মেলে।
             periodSale: depotSaleRows
-              .filter((s: any) => inPeriod(s.rawDate, periodKey))
-              .reduce((a: number, s: any) => a + Number(s.total_amount || 0), 0),
+              .filter((s: any) => inPeriod(s.rawDate, periodKey) && Number(s.rawDate) <= endOfToday.getTime())
+              .reduce((a: number, s: any) => a + Number(s.total_amount || 0), 0)
+              + dealerDispatchValueOf(demoDealerLedger.filter((r: any) =>
+                inPeriod(r.rawDate, periodKey) && Number(r.rawDate) <= endOfToday.getTime())),
             periodExpense: demoDepotExpenses
-              .filter((e: any) => inPeriod(e.rawDate, periodKey))
+              .filter((e: any) => inPeriod(e.rawDate, periodKey) && Number(e.rawDate) <= endOfToday.getTime())
               .reduce((a: number, e: any) => a + Number(e.amount || 0), 0),
           });
           setRecentActivities([
@@ -94,25 +182,45 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           const bizId = activeBusiness.id;
           
           // ধাপ ৩: পরিধির একটাই সংজ্ঞা (utils.periodRange, স্থানীয় তারিখ)।
-          const { start: periodStart } = periodRange(selectedPeriod);
+          // fix round 8: ঊর্ধ্বসীমাও periodRange অনুযায়ী, তবে আজকের
+          // পরে নয় — "এই মাস" মানে মাসের শেষ পর্যন্ত ভবিষ্যৎ তারিখের
+          // এন্ট্রি নয়, আজ পর্যন্ত। আগে শুধু gte ছিল বলে ভবিষ্যৎ
+          // তারিখের বিক্রি/খরচও আজ/এই মাসে ঢুকে যেত।
+          const { start: periodStart, end: periodEnd } = periodRange(selectedPeriod);
           const startDate = periodStart ? localDateStr(periodStart) : localDateStr();
+          const now = new Date();
+          const cappedEnd = periodEnd && periodEnd.getTime() > now.getTime() ? now : (periodEnd || now);
+          const endDate = localDateStr(cappedEnd);
 
           // প্রতিটি অংশ আলাদা — একটা query ব্যর্থ হলে (যেমন
           // companies.due_balance কলাম না থাকা) পুরো ড্যাশবোর্ড ০ নয়;
           // বাকি অংশ আসল সংখ্যা দেখায়, ব্যর্থ অংশে "—" + সতর্কতা।
           const settle = async <T,>(label: string, run: () => Promise<T>): Promise<{ label: string; value?: T; error?: string }> => {
             try { return { label, value: await run() }; }
-            catch (e: any) { return { label, error: `${label} লোড হয়নি: ${e?.message || e}` }; }
+            catch (e: any) {
+              console.error(`Depot dashboard ${label} fetch error:`, e);
+              // section error বাংলায় — কাঁচা ইংরেজি DB বার্তা নয়।
+              return { label, error: `${label} লোড হয়নি — ${friendlyErrorMessage(e, 'আবার চেষ্টা করুন।')}` };
+            }
           };
           const must = (r: any) => { if (r?.error) throw r.error; return r?.data || []; };
 
           const [stockPart, receivablePart, payablePart, periodPart, recentPart] = await Promise.all([
             settle('স্টক মূল্য', async () => {
               // select('*') নয় — ছবি/বিবরণসহ পুরো row টানলে লোড ধীর হয়।
-              const rows = must(await supabase.from('products')
-                .select('id, business_id, name, category_id, company_id, unit, stock_quantity, depot_stock_quantity, purchase_price, categories(name), companies(name)')
-                .in('business_id', allBizIds.length ? allBizIds : [bizId]));
-              const canonical = dedupeProducts(rows as any, bizId);
+              // embed categories/companies নয় — plain কলাম + নামের ম্যাপ
+              // (dedupe-এর চাবিতে ক্যাটাগরি/কোম্পানির নাম লাগে)।
+              const prodBizIds = allBizIds.length ? allBizIds : [bizId];
+              const [prodRes, catRes, compRes] = await Promise.all([
+                supabase.from('products')
+                  .select('id, business_id, name, category_id, company_id, unit, stock_quantity, depot_stock_quantity, purchase_price')
+                  .in('business_id', prodBizIds),
+                supabase.from('categories').select('id, name').in('business_id', prodBizIds),
+                supabase.from('companies').select('id, name').in('business_id', prodBizIds),
+              ]);
+              const rows = must(prodRes);
+              const relationMaps = buildProductRelationMaps(rows, must(catRes), must(compRes));
+              const canonical = dedupeProducts(attachProductRelations(rows as any, relationMaps), bizId);
               return { stockValue: stockValueOf(canonical, 'depot'), negativeStock: hasNegativeStock(canonical, 'depot') };
             }),
             settle('পাওনা', async () => {
@@ -134,12 +242,17 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             // দেনা: ক্রয়ের খাতার সঙ্গে একই নিয়ম (db.fetchPayableTotals)।
             settle('দেনা', () => fetchPayableTotals(bizId, allBizIds)),
             settle('বিক্রি/খরচ', async () => {
-              const [saleRes, expRes] = await Promise.all([
-                supabase.from('sales').select('total_amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startDate),
-                supabase.from('expenses').select('amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('date', startDate),
+              const [saleRes, expRes, dealerLedgerRows] = await Promise.all([
+                supabase.from('sales').select('total_amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startDate).lte('sale_date', `${endDate}T23:59:59`),
+                supabase.from('expenses').select('amount').eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null).gte('date', startDate).lte('date', endDate),
+                // বিক্রির অঙ্কে ডিলারে পাঠানোও যোগ হয় (কোম্পানি সরাসরি
+                // ডেলিভারি ও ডিপো বিক্রির ledger row বাদে) — রিপোর্টের
+                // লাভের ভিত্তির সঙ্গে মেলে।
+                fetchDealerLedgerForProfit(bizId, startDate, endDate),
               ]);
               return {
-                periodSale: must(saleRes).reduce((acc: number, curr: any) => acc + Number(curr.total_amount || 0), 0),
+                periodSale: must(saleRes).reduce((acc: number, curr: any) => acc + Number(curr.total_amount || 0), 0)
+                  + dealerDispatchValueOf(dealerLedgerRows),
                 periodExpense: must(expRes).reduce((acc: number, curr: any) => acc + Number(curr.amount || 0), 0),
               };
             }),
@@ -175,7 +288,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         }
       } catch (error: any) {
         console.error("Depot stats fetch error:", error);
-        setSectionErrors(['তথ্য লোড করতে সমস্যা: ' + (error?.message || error)]);
+        setSectionErrors([friendlyErrorMessage(error, 'তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।')]);
       } finally {
         setIsLoading(false);
       }
@@ -195,11 +308,15 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
               <img src="/logo.png" alt="Logo" className="w-full h-full object-contain" />
             </div>
             <div className="flex flex-col justify-center">
-              <span className="font-bold text-[16px] text-white truncate max-w-[170px] lg:max-w-xs leading-tight">{cleanBusinessName(activeBusiness?.name) || 'সেন্ট্রাল ডিপো'}</span>
+              <span className="font-bold text-[16px] text-white truncate max-w-[122px] sm:max-w-[170px] lg:max-w-xs leading-tight">{cleanBusinessName(activeBusiness?.name) || 'সেন্ট্রাল ডিপো'}</span>
               <span className="mt-1"><ModeBadge mode="depot" /></span>
             </div>
           </div>
           <div className="flex items-center gap-2.5">
+            <button onClick={() => setIsEditOpen(true)} className="flex flex-col items-center text-white/90 hover:text-white transition group">
+              <span className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center group-active:scale-90 transition"><Pencil size={16} /></span>
+              <span className="text-[11px] mt-0.5 font-medium">এডিট</span>
+            </button>
             <button onClick={onToggleMode} className="flex flex-col items-center text-white/90 hover:text-white transition group">
               <span className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center group-active:scale-90 transition"><Store size={18} /></span>
               <span className="text-[11px] mt-0.5 font-medium">দোকান</span>
@@ -226,6 +343,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         )}
         
         {/* দৈনিক / সাপ্তাহিক / মাসিক টগল */}
+        {isShown('period_toggle') && (
         <div className="flex justify-between items-center bg-white border border-da-cardBorder rounded-xl p-1.5 shadow-sm shrink-0">
           <span className="text-[11px] font-bold text-da-depotNavy pl-1">
             {selectedPeriod === 'TODAY' ? 'আজকের' : selectedPeriod === 'WEEK' ? 'সাপ্তাহিক' : 'এই মাসের'} হিসাব
@@ -252,13 +370,17 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           </div>
         </div>
 
+        )}
+
         {/* সামারি কার্ড (৫টি) */}
+        {isShown('summary') && ['summary.stock_value', 'summary.receivable', 'summary.payable', 'summary.period_sale', 'summary.period_expense'].some(isShown) && (
         <div className="grid grid-cols-6 gap-1.5 shrink-0">
-          <div className="col-span-2"><SummaryCard title="স্টক মূল্য" subtitle={stats.negativeStock ? 'ঋণাত্মক স্টক আছে!' : undefined} icon={Warehouse} color="#0A2540" valueClass={stats.negativeStock ? 'text-da-red' : 'text-da-depotNavy'} cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.stockValue} /></div>
-          <div className="col-span-2"><SummaryCard title="পাওনা" subtitle={stats.receivableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.receivableAdvance)}` : undefined} icon={HandCoins} color="#0A2540" valueClass="text-da-green" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.marketDue} /></div>
-          <div className="col-span-2"><SummaryCard title="দেনা" subtitle={stats.payableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.payableAdvance)}` : undefined} icon={Building2} color="#0A2540" valueClass="text-da-red" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.companyPayable} /></div>
+          {isShown('summary.stock_value') && <div className="col-span-2"><SummaryCard title="স্টক মূল্য" subtitle={stats.negativeStock ? 'ঋণাত্মক স্টক আছে!' : undefined} icon={Warehouse} color="#0A2540" valueClass={stats.negativeStock ? 'text-da-red' : 'text-da-depotNavy'} cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.stockValue} /></div>}
+          {isShown('summary.receivable') && <div className="col-span-2"><SummaryCard title="পাওনা" subtitle={stats.receivableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.receivableAdvance)}` : undefined} icon={HandCoins} color="#0A2540" valueClass="text-da-green" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.marketDue} /></div>}
+          {isShown('summary.payable') && <div className="col-span-2"><SummaryCard title="দেনা" subtitle={stats.payableAdvance > 0 ? `অগ্রিম ৳${formatMoney(stats.payableAdvance)}` : undefined} icon={Building2} color="#0A2540" valueClass="text-da-red" cardClass="from-white to-white border-da-cardBorder" isLoading={isLoading} value={stats.companyPayable} /></div>}
           
           {/* আজকের বিক্রি (হরাইজন্টাল কার্ড) */}
+          {isShown('summary.period_sale') && (
           <div className="col-span-3 bg-white border border-da-cardBorder rounded-xl p-2.5 shadow-sm flex items-center gap-3">
             <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-da-depotBg text-da-depotNavy shadow-inner">
               <ReceiptText size={24} className="drop-shadow-sm" />
@@ -269,7 +391,10 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
           </div>
 
+          )}
+
           {/* আজকের খরচ (হরাইজন্টাল কার্ড) */}
+          {isShown('summary.period_expense') && (
           <div className="col-span-3 bg-white border border-da-cardBorder rounded-xl p-2.5 shadow-sm flex items-center gap-3">
             <div className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 bg-da-depotBg text-da-depotNavy shadow-inner">
               <Banknote size={24} className="drop-shadow-sm" />
@@ -279,10 +404,14 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
               {isLoading ? <Loader2 size={18} className="animate-spin text-da-red mt-0.5" /> : <span className="font-black text-lg text-da-red leading-none mt-0.5">{stats.periodExpense === null ? '—' : `৳${formatMoney(stats.periodExpense)}`}</span>}
             </div>
           </div>
+          )}
         </div>
+        )}
 
         {/* বিক্রির খাতা ও ক্রয়ের খাতা বাটন */}
+        {isShown('khata_buttons') && ['khata_buttons.depot_sales_khata', 'khata_buttons.due_khata', 'khata_buttons.depot_purchase_khata'].some(isShown) && (
         <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 shrink-0 mt-1">
+          {isShown('khata_buttons.depot_sales_khata') && (
           <button
             onClick={() => onNavigate('depot_sales_khata')}
             className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
@@ -290,6 +419,8 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             <BookOpenText size={18} />
             <span className="text-[13px] font-bold">বিক্রির খাতা</span>
           </button>
+          )}
+          {isShown('khata_buttons.due_khata') && (
           <button
             onClick={() => onNavigate('due_khata')}
             className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
@@ -297,6 +428,8 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             <HandCoins size={18} />
             <span className="text-[13px] font-bold">বাকির খাতা</span>
           </button>
+          )}
+          {isShown('khata_buttons.depot_purchase_khata') && (
           <button
             onClick={() => onNavigate('depot_purchase_khata')}
             className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
@@ -304,44 +437,45 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             <ShoppingBag size={18} />
             <span className="text-[13px] font-bold">ক্রয়ের খাতা</span>
           </button>
+          )}
         </div>
+        )}
 
-        {/* মূল মডিউল গ্রিড (১৩টি) */}
+        {/* মূল মডিউল গ্রিড */}
+        {isShown('operations') && (['operations.stock', 'operations.market', 'operations.sr', 'operations.depot', 'operations.sale', 'operations.expense_khata', 'operations.cashbox', 'operations.bonus', 'operations.reports', 'operations.partners', 'operations.company', 'operations.loans', 'operations.product_list', 'operations.contacts', 'operations.marketing', 'operations.expired', 'operations.warranty'].some(isShown)) && (
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm overflow-hidden shrink-0 mt-1">
           <div className="bg-gradient-to-r from-da-depotBg to-white px-3 py-2 border-b border-da-cardBorder flex items-center gap-2">
             <div className="w-1.5 h-4 bg-gradient-to-b from-da-depotAmber to-da-depotBlue rounded-full"></div>
             <h3 className="font-bold text-[12px] text-da-depotNavy">ডিপো অপারেশনস</h3>
           </div>
           <div className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
-            <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />
-            <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />
-            <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('sr')} />
-            <DepotModuleButton title="ট্রান্সফার" icon={ArrowRightLeft} color="#0891B2" onClick={() => onNavigate('depot')} />
+            {isShown('operations.stock') && <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />}
+            {isShown('operations.market') && <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />}
+            {isShown('operations.sr') && <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('sr')} />}
+            {isShown('operations.depot') && <DepotModuleButton title="ট্রান্সফার" icon={ArrowRightLeft} color="#0891B2" onClick={() => onNavigate('depot')} />}
             
-            <DepotModuleButton title="বিক্রি" icon={ReceiptText} color="#2E7D32" onClick={() => onNavigate('sale')} />
-            <DepotModuleButton title="খরচ" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />
-            <DepotModuleButton title="ক্যাশবক্স" icon={WalletCards} color="#059669" onClick={() => onNavigate('cashbox')} />
-            <DepotModuleButton title="বোনাস" icon={Gift} color="#E65100" onClick={() => onNavigate('bonus')} />
-            <DepotModuleButton title="রিপোর্টস" icon={BarChart3} color="#00796B" onClick={() => onNavigate('reports')} />
+            {isShown('operations.sale') && <DepotModuleButton title="বিক্রি" icon={ReceiptText} color="#2E7D32" onClick={() => onNavigate('sale')} />}
+            {isShown('operations.expense_khata') && <DepotModuleButton title="খরচ" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />}
+            {isShown('operations.cashbox') && <DepotModuleButton title="ক্যাশবক্স" icon={WalletCards} color="#059669" onClick={() => onNavigate('cashbox')} />}
+            {isShown('operations.loans') && <DepotModuleButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />}
+            {isShown('operations.bonus') && <DepotModuleButton title="বোনাস" icon={Gift} color="#E65100" onClick={() => onNavigate('bonus')} />}
+            {isShown('operations.reports') && <DepotModuleButton title="রিপোর্টস" icon={BarChart3} color="#00796B" onClick={() => onNavigate('reports')} />}
             
-            <DepotModuleButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />
-            <DepotModuleButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />
-            {showAppAccess && <DepotModuleButton title="অ্যাপ এক্সেস" icon={KeyRound} color="#1E88E5" onClick={() => onNavigate('app_access')} />}
-            
-            <DepotModuleButton title="রিসাইকেল বিন" icon={Recycle} color="#C62828" onClick={() => onNavigate('recycle_bin')} />
+            {isShown('operations.partners') && <DepotModuleButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />}
+            {isShown('operations.company') && <DepotModuleButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />}
             {/* ধাপ ২: দোকানের দরকারি অপশন ডিপোতেও */}
-            <DepotModuleButton title="মাল গ্রহণ" icon={PackagePlus} color="#1565C0" onClick={() => onNavigate('purchase')} />
-            <DepotModuleButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />
-            <DepotModuleButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />
-            <DepotModuleButton title="ক্যালকুলেটর" icon={Calculator} color="#455A64" onClick={() => onNavigate('calculator')} />
-            <DepotModuleButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />
-            <DepotModuleButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />
-            <DepotModuleButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#00796B" onClick={() => onNavigate('warranty')} />
-            <DepotModuleButton title="প্রিন্টার" icon={Printer} color="#455A64" onClick={() => onNavigate('printer')} />
+            {isShown('operations.product_list') && <DepotModuleButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />}
+            {isShown('operations.contacts') && <DepotModuleButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />}
+            {isShown('operations.marketing') && <DepotModuleButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />}
+            {isShown('operations.expired') && <DepotModuleButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />}
+            {isShown('operations.warranty') && <DepotModuleButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#00796B" onClick={() => onNavigate('warranty')} />}
           </div>
         </div>
 
+        )}
+
         {/* সাম্প্রতিক অ্যাক্টিভিটি */}
+        {isShown('recent_activities') && (
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-3 shrink-0 mt-1">
           <div className="flex items-center justify-between mb-2 border-b border-da-cardBorder pb-2">
             <div className="flex items-center gap-2">
@@ -399,7 +533,19 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
           )}
         </div>
+        )}
       </main>
+
+      {/* ড্যাশবোর্ড এডিট প্যানেল: কার্ড/অংশ দেখানো-লুকানো */}
+      {isEditOpen && (
+        <DashboardEditPanel
+          groups={editGroups}
+          isShown={isShown}
+          onToggle={toggleCard}
+          onShowAll={showAllCards}
+          onClose={() => setIsEditOpen(false)}
+        />
+      )}
 
       {/* কুইক অ্যাকশন (মাঝের + বোতাম) */}
       {isQuickActionOpen && (
@@ -412,7 +558,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             </div>
             <div className="grid grid-cols-4 gap-2">
               {[
-                { title: 'মাল গ্রহণ', icon: PackagePlus, screen: 'purchase' },
+                { title: 'কোম্পানি', icon: Building2, screen: 'company' },
                 { title: 'বিক্রি', icon: ReceiptText, screen: 'sale' },
                 { title: 'খরচ', icon: Banknote, screen: 'expense_khata' },
                 { title: 'ট্রান্সফার', icon: ArrowRightLeft, screen: 'depot' },
@@ -490,5 +636,65 @@ function DepotNavItem({ icon: Icon, label, isSelected, onClick }: { icon: any, l
       </div>
       <span className={`text-[11px] ${isSelected ? 'font-bold text-da-depotNavy' : 'font-medium text-da-textMuted'}`}>{label}</span>
     </button>
+  );
+}
+// ড্যাশবোর্ড এডিট প্যানেল (সাদা-নেভি): প্রতিটি কার্ড/অংশের পাশে
+// দেখানো/লুকানো টগল; বদল সঙ্গে সঙ্গে কার্যকর ও localStorage-এ সেভ।
+function DashboardEditPanel({ groups, isShown, onToggle, onShowAll, onClose }: {
+  groups: DashboardEditGroup[];
+  isShown: (key: string) => boolean;
+  onToggle: (key: string) => void;
+  onShowAll: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 bg-da-depotNavy/50 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm" onClick={onClose}>
+      <div
+        className="bg-white w-full max-h-[88dvh] sm:max-w-md sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300"
+        onClick={e => e.stopPropagation()}
+        role="dialog"
+        aria-label="ড্যাশবোর্ড এডিট"
+      >
+        <div className="bg-da-depotNavy text-white px-4 py-3 flex items-center justify-between shrink-0">
+          <h3 className="font-bold text-sm flex items-center gap-2"><Pencil size={15} /> ড্যাশবোর্ড এডিট</h3>
+          <button onClick={onClose} className="p-1 bg-white/20 rounded-full active:scale-90 transition" aria-label="বন্ধ করুন"><X size={16} /></button>
+        </div>
+        <p className="px-4 pt-3 text-[11px] font-bold text-da-textMuted leading-relaxed shrink-0">
+          কোন কার্ড/অংশ ড্যাশবোর্ডে দেখাবে বেছে নিন। শুধু দেখানো-লুকানো বদলায় — কোনো হিসাব বদলায় না। পছন্দ এই ডিভাইসেই সেভ থাকে।
+        </p>
+        <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3">
+          {groups.map(group => (
+            <div key={group.title} className="border border-da-cardBorder rounded-xl overflow-hidden shrink-0">
+              <div className="bg-da-depotBg px-3 py-1.5 border-b border-da-cardBorder">
+                <h4 className="font-bold text-[12px] text-da-depotNavy">{group.title}</h4>
+              </div>
+              <div className="divide-y divide-da-cardBorder/60">
+                {group.items.map(item => {
+                  const shown = isShown(item.key);
+                  return (
+                    <div key={item.key} className="flex items-center justify-between gap-3 px-3 py-2">
+                      <span className={`text-[12px] font-bold ${shown ? 'text-da-textDark' : 'text-da-textMuted'}`}>{item.label}</span>
+                      <button
+                        onClick={() => onToggle(item.key)}
+                        aria-pressed={shown}
+                        aria-label={`${item.label} ${shown ? 'লুকান' : 'দেখান'}`}
+                        className={`shrink-0 flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1.5 rounded-full border active:scale-95 transition ${shown ? 'bg-da-depotNavy text-white border-da-depotNavy' : 'bg-white text-da-textMuted border-da-cardBorder'}`}
+                      >
+                        {shown ? <Eye size={13} /> : <EyeOff size={13} />}
+                        {shown ? 'দেখাচ্ছে' : 'লুকানো'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+          <button onClick={onShowAll} className="flex-1 bg-white border border-da-cardBorder text-da-depotNavy py-2.5 rounded-xl font-bold text-sm active:scale-95 transition">সব দেখান</button>
+          <button onClick={onClose} className="flex-1 bg-da-depotNavy text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition">সম্পন্ন</button>
+        </div>
+      </div>
+    </div>
   );
 }

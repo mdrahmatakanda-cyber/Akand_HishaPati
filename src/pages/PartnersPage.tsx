@@ -6,14 +6,15 @@ import {
   Mail, MapPin, Phone, Share2, Download, MessageCircle, Eye,
   Building, CalendarDays, Wallet, CircleCheck, User, Users, BadgeCheck
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS } from '../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS, salesMarginOf, dealerLedgerMarginOf, profitOf } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoPartners, demoPartnerTransactions, demoBusinessProfitNow, demoRecordPartnerTx, demoUpsertPartner, demoDeletePartner } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
+import { fetchDealerLedgerForProfit, fetchPurchasePriceMap, fetchItemsByParentIds } from '../lib/db';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
-import { PageHeader } from '../components/ui';
+import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props { onBack: () => void; }
 
@@ -62,6 +63,17 @@ interface PartnerMetrics {
 interface PartnerSnapshot {
   partner: Partner;
   partners: Partner[];
+}
+
+// fix round 8 (F): বিনিয়োগ/উত্তোলন সেভের পর WhatsApp আপডেটের প্রম্পটের
+// জন্য ওই লেনদেনের বিবরণ + সেভ-পরবর্তী পার্টনার/তালিকা (ব্যালান্স লাইভ
+// হিসাব হবে এই স্ন্যাপশট থেকে)।
+interface TxConfirmation extends PartnerSnapshot {
+  type: TxType;
+  amount: number;
+  date: string;
+  paymentMethod: string;
+  note: string;
 }
 
 type TxType = 'investment' | 'withdrawal';
@@ -276,7 +288,7 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, businessName, 
         <InfoRow label="মোট উত্তোলন" value={moneyText(metrics.withdrawalTotal)} />
         <InfoRow label="বর্তমান ব্যালান্স" value={moneyText(metrics.balance)} />
         <div className="mt-2 text-[11px] leading-relaxed text-slate-700 bg-white border border-emerald-100 rounded-lg p-2">
-          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রয় − ক্রয় − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)</p>
+          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)</p>
           <p>= {moneyText(totalBusinessProfit)} × ({moneyText(metrics.capital)} ÷ {moneyText(metrics.totalCapital)}) = <b>{moneyText(metrics.profitShare)}</b> ({percentText(metrics.ratioPercent)})</p>
           <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
         </div>
@@ -336,6 +348,7 @@ export default function PartnersPage({ onBack }: Props) {
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [totalBusinessProfit, setTotalBusinessProfit] = useState(0);
+  const [profitWarning, setProfitWarning] = useState('');
   const [loadingDocKey, setLoadingDocKey] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
 
@@ -348,6 +361,7 @@ export default function PartnersPage({ onBack }: Props) {
 
   const [selectedPartner, setSelectedPartner] = useState<Partner | null>(null);
   const [confirmation, setConfirmation] = useState<PartnerSnapshot | null>(null);
+  const [txConfirmation, setTxConfirmation] = useState<TxConfirmation | null>(null);
   const [documentSnapshot, setDocumentSnapshot] = useState<PartnerSnapshot | null>(null);
   const [pendingExport, setPendingExport] = useState<ExportKind | null>(null);
   const [txType, setTxType] = useState<TxType>('investment');
@@ -429,8 +443,11 @@ export default function PartnersPage({ onBack }: Props) {
         }));
         setPartners(merged);
 
-        // মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) = সব ব্যবসা মিলিয়ে বিক্রয় − ক্রয় − খরচ;
-        // মোছা (soft-deleted) ডাটা বাদ। deleted_at কলাম না থাকলে
+        // মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) — লাভের একটাই
+        // সূত্র: Σ(বিক্রিমূল্য − কেনা দাম) − খরচ। সব ব্যবসার sales
+        // আইটেম (দোকান+ডিপো) + ডিলারে পাঠানো (কোম্পানি সরাসরি ও
+        // ডিপো বিক্রির ledger row বাদে) − রিটার্ন margin − সব খরচ।
+        // মোছা (soft-deleted) ডাটা বাদ; deleted_at কলাম না থাকলে
         // ফিল্টার ছাড়া আবার চেষ্টা (নীরবে ০ ধরা নয়)।
         const sumTable = async (table: string, col: string) => {
           const withDeleted = await supabase.from(table).select(col).in('business_id', bizIds).is('deleted_at', null);
@@ -439,13 +456,34 @@ export default function PartnersPage({ onBack }: Props) {
           if (plain.error) throw plain.error;
           return (plain.data || []).reduce((a: number, c: any) => a + Number(c[col] || 0), 0);
         };
-        const [tSales, tPurch, tExp] = await Promise.all([
-          sumTable('sales', 'total_amount'),
-          sumTable('purchases', 'total_amount'),
+        const fetchAllSales = async () => {
+          const cols = 'id, total_amount, discount, deleted_at';
+          const withDeleted = await supabase.from('sales').select(cols).in('business_id', bizIds).is('deleted_at', null);
+          if (!withDeleted.error) return withDeleted.data || [];
+          const plain = await supabase.from('sales').select('id, total_amount, discount').in('business_id', bizIds);
+          if (plain.error) throw plain.error;
+          return plain.data || [];
+        };
+        const [allSales, tExp, dealerLedgerRows, purchasePriceMap] = await Promise.all([
+          fetchAllSales(),
           sumTable('expenses', 'amount'),
+          fetchDealerLedgerForProfit(bizIds),
+          fetchPurchasePriceMap(bizIds),
         ]);
-
-        setTotalBusinessProfit(tSales - tPurch - tExp);
+        const saleItemsByParent = await fetchItemsByParentIds(
+          'sale_items', 'sale_id', allSales.map((x: any) => x.id),
+          'sale_id, product_id, quantity, rate, total',
+        );
+        const salesWithItems = allSales.map((x: any) => ({
+          ...x, sale_items: saleItemsByParent.get(String(x.id)) || [],
+        }));
+        const salesMargin = salesMarginOf(salesWithItems, purchasePriceMap);
+        const ledgerMargin = dealerLedgerMarginOf(dealerLedgerRows, purchasePriceMap);
+        setTotalBusinessProfit(profitOf(salesMargin.margin + ledgerMargin.margin, tExp));
+        const missingLines = salesMargin.missingCostLines + ledgerMargin.missingCostLines;
+        setProfitWarning(missingLines > 0 || salesMargin.noItemSales > 0
+          ? `সতর্কতা: ${missingLines > 0 ? `${formatMoney(missingLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}${missingLines > 0 && salesMargin.noItemSales > 0 ? ' এবং ' : ''}${salesMargin.noItemSales > 0 ? `${formatMoney(salesMargin.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''} — সেগুলো লাভে ধরা হয়নি।`
+          : '');
       }
     } catch (error: any) {
       showToast('ডাটা লোডে সমস্যা: ' + (error?.message || error), 'error');
@@ -535,6 +573,10 @@ export default function PartnersPage({ onBack }: Props) {
 
   const handleSavePartner = async () => {
     if (!partnerForm.name.trim()) return showToast('পার্টনারের নাম আবশ্যক', 'error');
+    // fix round 8 (F): নতুন পার্টনারে এনআইডি বাধ্যতামূলক (ক্লায়েন্ট-নোট)।
+    // এডিটে পুরনো পার্টনারের এনআইডি খালি থাকলে আটকায় না — ফর্মে শুধু
+    // সতর্ক লেখা দেখায়। নমিনি ঐচ্ছিকই থাকে।
+    if (!isEditing && !partnerForm.nid.trim()) return showToast('নতুন পার্টনারের এনআইডি নম্বর আবশ্যক', 'error');
     // ধাপ ২: ডুপ্লিকেট সতর্কতা — একই মোবাইল বা একই নামের পার্টনার
     // আগে থাকলে প্রথমবার সতর্ক করে থামে (মূলধন দুই রেকর্ডে ভাগ হওয়া
     // ঠেকাতে); সত্যিই আলাদা ব্যক্তি হলে আবার সেভ চাপলে যোগ হবে।
@@ -612,14 +654,20 @@ export default function PartnersPage({ onBack }: Props) {
           ...(!wasEditing && { business_id: activeBusiness.id }),
         };
 
-        const { error: saveErr } = wasEditing && selectedPartner
-          ? await supabase.from('partners').update(partnerData).eq('id', selectedPartner.id)
-          : await supabase.from('partners').insert([partnerData]);
+        // insert/update-এর returned row-ই আসল পরিচয় — fake id
+        // (new-<timestamp>) দিয়ে পরে লেনদেন বসালে তা কোনো আসল
+        // পার্টনারের সঙ্গে মিলত না। 0 row ফিরলে সেভ হয়নি ধরা হয়।
+        const { data: savedRows, error: saveErr } = wasEditing && selectedPartner
+          ? await supabase.from('partners').update(partnerData).eq('id', selectedPartner.id).select('*')
+          : await supabase.from('partners').insert([partnerData]).select('*');
         if (saveErr) throw saveErr;
+        const savedRow = (savedRows || [])[0];
+        if (!savedRow?.id) throw new Error('পার্টনার সেভ হয়েছে কি না নিশ্চিত হওয়া যায়নি — তালিকা রিফ্রেশ করে দেখুন, আবার সেভ চাপবেন না।');
 
         savedPartner = {
           ...(wasEditing && selectedPartner ? selectedPartner : { transactions: [] as Transaction[] }),
-          id: wasEditing && selectedPartner ? selectedPartner.id : `new-${Date.now()}`,
+          ...savedRow,
+          id: savedRow.id,
           name: partnerData.name,
           phone: partnerData.phone,
           phone_2: partnerData.phone_2,
@@ -729,6 +777,9 @@ export default function PartnersPage({ onBack }: Props) {
     try {
       const finalAmount = txType === 'investment' ? txAmount : -txAmount;
       const noteText = txForm.note.trim() || (txType === 'investment' ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন');
+      // সেভ-পরবর্তী অবস্থা — WhatsApp প্রম্পটের ব্যালান্স এখান থেকে হিসাব হবে।
+      let savedPartner: Partner | null = null;
+      let savedPartners: Partner[] = partners;
 
       if (isDemoMode) {
         const savedTx = demoRecordPartnerTx({
@@ -750,7 +801,9 @@ export default function PartnersPage({ onBack }: Props) {
           ...selectedPartner,
           transactions: sortTransactions([newTx, ...(selectedPartner.transactions || [])]),
         };
-        setPartners(partners.map(p => p.id === selectedPartner.id ? updatedPartner : p));
+        savedPartner = updatedPartner;
+        savedPartners = partners.map(p => p.id === selectedPartner.id ? updatedPartner : p);
+        setPartners(savedPartners);
         setSelectedPartner(updatedPartner);
       } else {
         const { error: txErr } = await supabase.from('partner_transactions').insert([{
@@ -769,10 +822,26 @@ export default function PartnersPage({ onBack }: Props) {
           .is('deleted_at', null);
         if (reloadErr) {
           // M-30: লেনদেন সেভ হয়ে গেছে — reload ব্যর্থ হলেও মোডাল বন্ধ,
-          // যাতে আবার সেভ চেপে ডুপ্লিকেট না হয়।
+          // যাতে আবার সেভ চেপে ডুপ্লিকেট না হয়। WhatsApp প্রম্পটের
+          // ব্যালান্সের জন্য সেভ হওয়া লেনদেনটা লোকালি যোগ করে ধরা হয়।
+          const localPartner = {
+            ...selectedPartner,
+            transactions: sortTransactions([
+              { id: `saved-${Date.now()}`, amount: finalAmount, date: txForm.date, note: noteText, payment_method: txForm.payment_method },
+              ...(selectedPartner.transactions || []),
+            ]),
+          };
           setIsTxModalOpen(false);
           setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
           showToast('লেনদেন সেভ হয়েছে, তবে তালিকা রিফ্রেশ হয়নি — পেজ আবার খুলুন। আবার সেভ চাপবেন না।', 'error');
+          if (normalizeWaNumber(localPartner.phone) || normalizeWaNumber(localPartner.phone_2)) {
+            setTxConfirmation({
+              partner: localPartner,
+              partners: partners.map(p => p.id === localPartner.id ? localPartner : p),
+              type: txType, amount: txAmount, date: txForm.date,
+              paymentMethod: txForm.payment_method, note: noteText,
+            });
+          }
           void fetchData();
           return;
         }
@@ -781,18 +850,48 @@ export default function PartnersPage({ onBack }: Props) {
           ...selectedPartner,
           transactions: sortTransactions((newTxs || []).map(normalizeTx)),
         };
-        setPartners(partners.map(p => p.id === selectedPartner.id ? updatedPartner : p));
+        savedPartner = updatedPartner;
+        savedPartners = partners.map(p => p.id === selectedPartner.id ? updatedPartner : p);
+        setPartners(savedPartners);
         setSelectedPartner(updatedPartner);
         void fetchData();
       }
       setIsTxModalOpen(false);
       setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
-      showToast('লেনদেন সফল!');
+      showToast(txType === 'investment' ? 'বিনিয়োগ সেভ হয়েছে!' : 'উত্তোলন সেভ হয়েছে!');
+      // fix round 8 (F): মোবাইল নম্বর থাকলে WhatsApp আপডেটের প্রম্পট;
+      // না থাকলে শুধু উপরের success বার্তাই যথেষ্ট (বোতাম নয়)।
+      if (savedPartner && (normalizeWaNumber(savedPartner.phone) || normalizeWaNumber(savedPartner.phone_2))) {
+        setTxConfirmation({
+          partner: savedPartner, partners: savedPartners,
+          type: txType, amount: txAmount, date: txForm.date,
+          paymentMethod: txForm.payment_method, note: noteText,
+        });
+      }
     } catch (error: any) {
       showToast(friendlyDbError(error, ['payment_method']), 'error');
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const handleDeleteTx = async (tx: Transaction) => {
+    if (!window.confirm('এই লেনদেন রিসাইকেল বিনে যাবে — মূলধন/ব্যালান্স/ক্যাশ থেকে বাদ যাবে, সেখান থেকে ফেরানো যাবে। ডিলিট করবেন?')) return;
+    try {
+      if (isDemoMode) {
+        const i = demoPartnerTransactions.findIndex((t: any) => String(t.id) === String(tx.id));
+        if (i >= 0) demoPartnerTransactions.splice(i, 1);
+      } else {
+        const { error } = await supabase.from('partner_transactions').update({ deleted_at: new Date().toISOString() }).eq('id', tx.id).is('deleted_at', null);
+        if (error) throw error;
+      }
+      if (selectedPartner) {
+        const updated = { ...selectedPartner, transactions: (selectedPartner.transactions || []).filter(t => t.id !== tx.id) };
+        setSelectedPartner(updated);
+        setPartners(prev => prev.map(p => p.id === updated.id ? updated : p));
+      }
+      showToast('লেনদেন রিসাইকেল বিনে সরানো হয়েছে!');
+    } catch (e: any) { showToast('ডিলিট হয়নি: ' + (e?.message || e), 'error'); }
   };
 
   const handleDeletePartner = async () => {
@@ -842,6 +941,27 @@ export default function PartnersPage({ onBack }: Props) {
       `তারিখ: ${formatDate(todayLocalDate())}`,
     ].filter(Boolean);
     // অ্যাপ নিজে বার্তা পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলে দেয়।
+    window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
+  };
+
+  // fix round 8 (F): সদ্য সেভ হওয়া বিনিয়োগ/উত্তোলনের WhatsApp আপডেট —
+  // ওই লেনদেনের বিবরণ (ধরন, পরিমাণ, তারিখ, মাধ্যম) + বর্তমান ব্যালান্স।
+  // আগের ধাঁচেই অ্যাপ নিজে পাঠায় না, তৈরি বার্তাসহ WhatsApp খুলে দেয়।
+  const openTxWhatsApp = (conf: TxConfirmation) => {
+    const waNumber = normalizeWaNumber(conf.partner.phone) || normalizeWaNumber(conf.partner.phone_2);
+    if (!waNumber) return showToast('পার্টনারের সঠিক মোবাইল নম্বর নেই — WhatsApp খোলা যাচ্ছে না', 'error');
+    const m = metricsOf(conf.partner, conf.partners);
+    const isInvestment = conf.type === 'investment';
+    const lines = [
+      `আসসালামু আলাইকুম ${conf.partner.name},`,
+      businessName ? `${businessName} থেকে আপনার পার্টনার হিসাবের আপডেট:` : 'আপনার পার্টনার হিসাবের আপডেট:',
+      `লেনদেনের ধরন: ${isInvestment ? 'বিনিয়োগ' : 'উত্তোলন'}`,
+      `পরিমাণ: ${moneyText(conf.amount)}`,
+      `তারিখ: ${formatDate(conf.date)}`,
+      `মাধ্যম: ${paymentMethodLabel(conf.paymentMethod)}`,
+      conf.note && conf.note !== (isInvestment ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন') ? `বিবরণ: ${conf.note}` : '',
+      `বর্তমান ব্যালান্স: ${moneyText(m.balance)}`,
+    ].filter(Boolean);
     window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
   };
 
@@ -1028,8 +1148,11 @@ export default function PartnersPage({ onBack }: Props) {
               </div>
             </div>
             <p className="text-[11px] text-da-textMuted font-bold mt-2 leading-relaxed">
-              লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রয় − ক্রয় − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন।
+              লাভের ভাগ = মোট ব্যবসায়িক লাভ (দোকান+ডিপো, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ সবার মোট মূলধন)। ব্যালান্স = মূলধন + লাভের ভাগ − উত্তোলন। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।
             </p>
+            {profitWarning && (
+              <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">{profitWarning}</p>
+            )}
           </div>
         )}
 
@@ -1181,7 +1304,10 @@ export default function PartnersPage({ onBack }: Props) {
                         </p>
                       </div>
                     </div>
-                    <div className={`font-black text-sm shrink-0 ${tx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}</div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className={`font-black text-sm ${tx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}</div>
+                      <button aria-label="লেনদেন ডিলিট" onClick={() => handleDeleteTx(tx)} className="p-1.5 text-red-500 bg-red-50 rounded-lg active:scale-95 transition"><Trash2 size={14}/></button>
+                    </div>
                   </div>
                 ))
               )}
@@ -1258,8 +1384,13 @@ export default function PartnersPage({ onBack }: Props) {
                 <Field label="ইমেইল">
                   <input type="email" inputMode="email" placeholder="name@example.com" value={partnerForm.email} onChange={e => setPartnerForm({ ...partnerForm, email: e.target.value })} className={inputClass} />
                 </Field>
-                <Field label="এনআইডি নম্বর">
+                <Field label={isEditing ? 'এনআইডি নম্বর' : 'এনআইডি নম্বর *'}>
                   <input type="text" inputMode="numeric" value={partnerForm.nid} onChange={e => setPartnerForm({ ...partnerForm, nid: e.target.value })} className={inputClass} />
+                  {isEditing && !partnerForm.nid.trim() && (
+                    <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 mt-1 leading-relaxed">
+                      সতর্কতা: এই পুরনো পার্টনারের এনআইডি দেওয়া হয়নি — সেভ আটকাবে না, তবে এনআইডি যোগ করে দেওয়া ভালো।
+                    </p>
+                  )}
                 </Field>
               </div>
 
@@ -1268,7 +1399,7 @@ export default function PartnersPage({ onBack }: Props) {
               </Field>
 
               <div className="border border-da-cardBorder rounded-xl p-3 flex flex-col gap-3 bg-da-depotBg/40">
-                <h3 className="font-bold text-xs text-da-textDark flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য</h3>
+                <h3 className="font-bold text-xs text-da-textDark flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য (ঐচ্ছিক)</h3>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                   <Field label="নমিনির নাম">
                     <input type="text" value={partnerForm.nominee_name} onChange={e => setPartnerForm({ ...partnerForm, nominee_name: e.target.value })} className={inputClass} />
@@ -1359,6 +1490,39 @@ export default function PartnersPage({ onBack }: Props) {
         </div>
       )}
 
+      {/* মডাল: লেনদেন সেভ — WhatsApp আপডেটের প্রম্পট (শুধু নম্বর থাকলে) */}
+      {txConfirmation && (
+        <div className="fixed inset-0 bg-black/70 z-[150] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="p-5 text-center">
+              <div className="w-14 h-14 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-3">
+                <CircleCheck size={30} className="text-green-600" />
+              </div>
+              <h3 className="font-black text-base text-da-textDark">
+                {txConfirmation.type === 'investment' ? 'বিনিয়োগ সেভ হয়েছে' : 'উত্তোলন সেভ হয়েছে'}
+              </h3>
+              <p className="text-sm font-bold text-da-depotBlue mt-1">{txConfirmation.partner.name}</p>
+              <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3 mt-3 text-left text-[11px] font-bold flex flex-col gap-1">
+                <p className="flex justify-between"><span className="text-da-textMuted">ধরন</span><span>{txConfirmation.type === 'investment' ? 'বিনিয়োগ' : 'উত্তোলন'}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">পরিমাণ</span><span>{moneyText(txConfirmation.amount)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">তারিখ</span><span>{formatDate(txConfirmation.date)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">মাধ্যম</span><span>{paymentMethodLabel(txConfirmation.paymentMethod)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">বর্তমান ব্যালান্স</span><span className="text-da-depotBlue">{moneyText(metricsOf(txConfirmation.partner, txConfirmation.partners).balance)}</span></p>
+              </div>
+              <p className="text-[11px] text-da-textMuted font-bold mt-2.5 leading-relaxed">
+                পার্টনারকে WhatsApp-এ এই আপডেট পাঠাবেন? অ্যাপ নিজে পাঠাবে না — তৈরি বার্তাসহ WhatsApp খুলে দেবে।
+              </p>
+            </div>
+            <div className="px-4 pb-4 flex flex-col gap-2">
+              <button onClick={() => { openTxWhatsApp(txConfirmation); setTxConfirmation(null); }} className="w-full bg-green-600 text-white py-2.5 rounded-xl font-bold text-sm flex justify-center items-center gap-1.5 active:scale-95 transition">
+                <MessageCircle size={16} /> WhatsApp-এ আপডেট পাঠান
+              </button>
+              <button onClick={() => setTxConfirmation(null)} className="w-full bg-da-depotBg border border-da-cardBorder py-2.5 rounded-xl font-bold text-sm">এখন নয়</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* মডাল: যোগ সফল — কনফার্মেশন */}
       {confirmation && confirmationMetrics && (
         <div className="fixed inset-0 bg-black/70 z-[130] flex items-center justify-center p-4 backdrop-blur-sm">
@@ -1415,7 +1579,7 @@ export default function PartnersPage({ onBack }: Props) {
                 </h2>
                 <button onClick={() => { setDocumentSnapshot(null); setPendingExport(null); }} className="p-1 bg-white/20 rounded-full shrink-0"><X size={16} /></button>
               </div>
-              <div className="grid grid-cols-4 gap-1.5 mt-2.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 mt-2.5">
                 <button onClick={() => exportDocument('pdf', 'download')} disabled={!!exportBusy} className="bg-white text-da-depotNavy py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
                   {exportBusy === 'pdf-download' ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />} PDF
                 </button>
@@ -1423,13 +1587,16 @@ export default function PartnersPage({ onBack }: Props) {
                   {exportBusy === 'png-download' ? <Loader2 size={13} className="animate-spin" /> : <ImageIcon size={13} />} PNG
                 </button>
                 <button onClick={() => exportDocument('pdf', 'share')} disabled={!!exportBusy} className="bg-da-depotBlue text-white py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
-                  {exportBusy === 'pdf-share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />} শেয়ার
+                  {exportBusy === 'pdf-share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />} PDF শেয়ার
+                </button>
+                <button onClick={() => exportDocument('png', 'share')} disabled={!!exportBusy} className="bg-da-depotBlue text-white py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition disabled:opacity-60">
+                  {exportBusy === 'png-share' ? <Loader2 size={13} className="animate-spin" /> : <Share2 size={13} />} PNG শেয়ার
                 </button>
                 <button onClick={() => openWhatsApp(documentSnapshot.partner, documentSnapshot.partners)} className="bg-green-600 text-white py-2 rounded-lg font-bold text-[11px] flex justify-center items-center gap-1 active:scale-95 transition">
                   <MessageCircle size={13} /> WhatsApp
                 </button>
               </div>
-              <p className="text-[11px] text-cyan-100 mt-1.5">শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে PDF ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।</p>
+              <InfoTip text="শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে ওই ফরম্যাটেই (PDF/PNG) ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।" />
             </div>
             <div className="flex-1 overflow-auto bg-slate-100 p-2 sm:p-4">
               {/* নির্দিষ্ট প্রস্থ: মোবাইলেও PDF/PNG ক্যাপচার A4-মানের থাকে (প্রয়োজনে পাশে স্ক্রল)। */}

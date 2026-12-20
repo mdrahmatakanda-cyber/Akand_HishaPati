@@ -4,9 +4,9 @@ import TransactionEngine, { fetchEngineData, type EngineProduct, type EnginePart
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoProducts, demoCustomers, demoDepotDealers, demoRecordSale } from '../lib/demoData';
+import { demoProducts, demoCustomers, demoDepotDealers, demoRecordSale, demoRecordExpense } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { toMoney, toSignedMoney, clampQty, toBangla, formatMoney } from '../lib/utils';
+import { toMoney, toSignedMoney, clampQty, toBangla, formatMoney, localDateStr } from '../lib/utils';
 
 interface SaleProps {
   onBack: () => void;
@@ -86,7 +86,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
     const total = toMoney(data.finalTotal);
     // due ধনাত্মক = বাকি, ঋণাত্মক = অগ্রিম (বেশি জমা চুপচাপ ফেলা হয় না)।
     const due = total - paid;
-    const today = new Date().toISOString().split('T')[0];
+    const today = localDateStr();
 
     // তাজা ডিলার বাকি + তাজা স্টক যাচাই (ইঞ্জিনের ক্যাপের ওপর ভরসা নয়)।
     const { data: dealerRow, error: dealerErr } = await supabase.from('dealers').select('due_balance').eq('id', dealerId).single();
@@ -248,6 +248,15 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
         remarks: data.remarks || '',
         transportPaidBy: data.transportPaidBy,
       });
+      // দোকান বিক্রির পরিবহন খরচ ডেমোতেও খরচ হিসাবে ওঠে
+      // (demoRecordSale শুধু ডিপোর পরিবহন লেখে)।
+      if (!isDepot && data.transportPaidBy === 'depot' && toMoney(data.deliveryVal) > 0) {
+        demoRecordExpense({
+          isDepot: false, reason: 'পরিবহন খরচ', amount: toMoney(data.deliveryVal),
+          forWhom: 'ড্রাইভার / গাড়ি ভাড়া',
+          note: `বিক্রির গাড়ি ভাড়া (রিসিপ্ট ${data.receiptNo || ''})${data.remarks ? ` (${data.remarks})` : ''}`,
+        });
+      }
       showAppToast('বিক্রি সফলভাবে সম্পন্ন হয়েছে (ডেমো)!', 'success');
       onBack();
       return;
@@ -287,15 +296,18 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
       // Step 2 item 4: দ্বিতীয় ধাপ (পরিবহন খরচ) ফেল করলে সাকসেস দেখানো যাবে না।
       // বিক্রি RPC-তে ইতিমধ্যে সেভ হয়েছে — সেটা ফেরানো যায় না; তাই ভুল টোস্টের বদলে
       // স্পষ্ট এরর দেখিয়ে জানানো হয় যে খরচের এন্ট্রিটা হয়নি।
-      if (isDepot && data.transportPaidBy === 'depot' && Number(data.deliveryVal) > 0 && activeBusiness?.id) {
+      // এই পথে পৌঁছানো মানেই দোকান বিক্রি (ডিপো আগেই আলাদা হ্যান্ডলারে
+      // গেছে) — শর্তে isDepot থাকায় দোকানের পরিবহন খরচ কখনোই সেভ
+      // হতো না। ইঞ্জিন বিক্রিতে ভাড়া থাকলে transportPaidBy='depot' দেয়।
+      if (!isDepot && data.transportPaidBy === 'depot' && Number(data.deliveryVal) > 0 && activeBusiness?.id) {
         const { error: expErr } = await supabase.from('expenses').insert([{
           business_id: activeBusiness.id,
-          is_depot: true,
+          is_depot: false,
           expense_type: 'পরিবহন খরচ',
           for_whom: 'ড্রাইভার / গাড়ি ভাড়া',
           amount: toMoney(data.deliveryVal),
           note: `বিক্রির গাড়ি ভাড়া (রিসিপ্ট ${data.receiptNo || ''})${data.remarks ? ` (${data.remarks})` : ''}`,
-          date: new Date().toISOString().split('T')[0]
+          date: localDateStr()
         }]);
         if (expErr) transportExpenseFailed = true;
       }

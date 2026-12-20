@@ -3,17 +3,19 @@ import {
   ArrowLeft, Search, Clock, 
   X, ScanBarcode, Tag, Building2, Package, Loader2, List, Truck, ReceiptText, Plus, Edit2, Printer, Share2, Download, ShieldCheck, Percent, AlignLeft, AlertCircle
 } from 'lucide-react';
-import { Html5Qrcode } from 'html5-qrcode';
+// html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
+// আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
+import type { Html5Qrcode } from 'html5-qrcode';
 import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { fetchProductListData, queryWithFallbacks } from '../../lib/db';
+import { fetchProductListData, queryWithFallbacks, fetchPartyNameMaps, purchasePartyName } from '../../lib/db';
 import { demoProducts, demoDepotStockHistory } from '../../lib/demoData';
 import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
-import { ModeBadge } from '../../components/ui';
+import { ModeBadge, InfoTip } from '../../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -95,7 +97,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           queryWithFallbacks<any[]>([
             // কোম্পানির মাল-গ্রহণে supplier_id থাকে না — companies
             // join ছাড়া ইতিহাসে শুধু "সাপ্লায়ার" দেখাত (fix round 6)।
-            () => supabase.from('purchases').select('id, supplier_id, company_id, total_amount, challan_no, purchase_date, note, companies(name)')
+            () => supabase.from('purchases').select('id, supplier_id, company_id, total_amount, challan_no, purchase_date, note')
               .eq('business_id', bizId).eq('is_depot', true).is('deleted_at', null)
               .order('purchase_date', { ascending: false }).limit(50),
             () => supabase.from('purchases').select('id, supplier_id, total_amount, challan_no, purchase_date, note')
@@ -127,21 +129,24 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             () => supabase.from('depot_transfers').select('*')
               .eq('from_depot_id', bizId).limit(50),
           ]).then(r => ({ value: r.data })).catch((error: any) => ({ error })),
-          supabase.from('suppliers').select('id, name').eq('business_id', bizId),
+          fetchPartyNameMaps(allBizIds.length ? allBizIds : [bizId]),
           supabase.from('customers').select('id, name').eq('business_id', bizId),
           supabase.from('businesses').select('id, name').in('id', allBizIds.length ? allBizIds : [bizId]),
         ]);
 
         const failed = [purPart, salePart, trnPart].filter((x: any) => x.error) as any[];
-        if (failed.length) {
-          setHistoryWarning('স্টক ইতিহাসের কিছু অংশ লোড হয়নি — ' + friendlyErrorMessage(failed[0].error));
-        }
-        const supMap = new Map((supRes.data || []).map((x: any) => [x.id, x.name]));
+        // ধাপ E — পার্টির নামের query ব্যর্থ হলে (fetchPartyNameMaps
+        // warning) ইতিহাসের সতর্কবার্তায় যোগ হয়, নীরবে গেলা নয়।
+        const historyWarnings = [
+          ...(failed.length ? ['স্টক ইতিহাসের কিছু অংশ লোড হয়নি — ' + friendlyErrorMessage(failed[0].error)] : []),
+          ...((supRes as any)?.warning ? [(supRes as any).warning as string] : []),
+        ];
+        if (historyWarnings.length) setHistoryWarning(historyWarnings.join(' '));
         const custMap = new Map((custRes.data || []).map((x: any) => [x.id, x.name]));
         const bizMap = new Map((bizRes.data || []).map((x: any) => [x.id, x.name]));
 
         const combined = [
-          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: d.companies?.name || String(d.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || supMap.get(d.supplier_id) || 'সাপ্লায়ার', amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
+          ...((purPart as any).value || []).map((d: any) => ({ ...d, type: 'stock_in', party_name: purchasePartyName(d, supRes as any, 'সাপ্লায়ার'), amount: d.total_amount, date: d.purchase_date, reference_no: d.challan_no || 'PUR' })),
           ...((salePart as any).value || []).map((d: any) => ({ ...d, type: 'sale', party_name: custMap.get(d.customer_id) || dealerNameFromSaleNote(d.note) || 'ডিলার', amount: d.total_amount, date: d.sale_date, reference_no: d.receipt_no || 'INV' })),
           ...((trnPart as any).value || []).map((d: any) => {
             const isOut = d.from_depot_id === bizId;
@@ -183,34 +188,50 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
   useEffect(() => { fetchData(); }, [isDemoMode, activeBusiness?.id]);
 
   useEffect(() => {
+    if (!isScannerOpen) return;
+    let cancelled = false;
     let html5QrCode: Html5Qrcode | null = null;
-    if (isScannerOpen) {
-      html5QrCode = new Html5Qrcode("reader");
-      html5QrCode.start(
-        { facingMode: "environment" },
-        { fps: 10, qrbox: { width: 250, height: 250 } },
-        (decodedText) => {
-          // পণ্যের কোনো বারকোড/কোড কলাম নেই — তাই স্ক্যান করা লেখাটি পণ্যের
-          // নামের সাথে মিলিয়ে খোঁজা হয়, আইডির সাথে নয়।
-          const q = decodedText.trim().toLowerCase();
-          const matches = products.filter(p => p.name.toLowerCase().includes(q));
-          if (matches.length === 1) {
-            setSelectedProductDetails(matches[0]);
-          } else if (matches.length > 1) {
-            setSearchQuery(decodedText.trim());
-            showToast(`${toBangla(matches.length)}টি পণ্য মিলেছে — তালিকা থেকে বেছে নিন`, 'success');
-          } else {
-            showToast('এই কোডের কোনো পণ্য পাওয়া যায়নি। পণ্যের নাম দিয়ে খুঁজুন।', 'error');
-          }
-          html5QrCode?.stop();
-          setIsScannerOpen(false);
-        },
-        () => { }
-      ).catch(() => setScannerError("ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।"));
-    }
+    // ভারী html5-qrcode শুধু স্ক্যানার খুললেই লোড হয় — পেজ খোলার
+    // সময় নয়, তাই স্টক পেজ দ্রুত খোলে।
+    (async () => {
+      try {
+        const { Html5Qrcode } = await import('html5-qrcode');
+        if (cancelled) return;
+        html5QrCode = new Html5Qrcode("reader");
+        await html5QrCode.start(
+          { facingMode: "environment" },
+          { fps: 10, qrbox: { width: 250, height: 250 } },
+          (decodedText) => {
+            // পণ্যের কোনো বারকোড/কোড কলাম নেই — তাই স্ক্যান করা লেখাটি পণ্যের
+            // নামের সাথে মিলিয়ে খোঁজা হয়, আইডির সাথে নয়।
+            const q = decodedText.trim().toLowerCase();
+            const matches = products.filter(p => p.name.toLowerCase().includes(q));
+            if (matches.length === 1) {
+              setSelectedProductDetails(matches[0]);
+            } else if (matches.length > 1) {
+              setSearchQuery(decodedText.trim());
+              showToast(`${toBangla(matches.length)}টি পণ্য মিলেছে — তালিকা থেকে বেছে নিন`, 'success');
+            } else {
+              showToast('এই কোডের কোনো পণ্য পাওয়া যায়নি। পণ্যের নাম দিয়ে খুঁজুন।', 'error');
+            }
+            html5QrCode?.stop().catch(() => {});
+            setIsScannerOpen(false);
+          },
+          () => { }
+        );
+        // লোড/চালু হওয়ার আগেই স্ক্যানার বন্ধ হয়ে গেলে ক্যামেরা বন্ধ রাখা।
+        if (cancelled && html5QrCode.isScanning) {
+          await html5QrCode.stop().catch(() => {});
+          html5QrCode.clear();
+        }
+      } catch {
+        if (!cancelled) setScannerError("ক্যামেরা চালু করা যাচ্ছে না। পারমিশন চেক করুন।");
+      }
+    })();
     return () => {
+      cancelled = true;
       if (html5QrCode && html5QrCode.isScanning) {
-        html5QrCode.stop().then(() => html5QrCode?.clear()).catch(console.error);
+        html5QrCode.stop().then(() => html5QrCode?.clear()).catch(() => {});
       }
     };
   }, [isScannerOpen, products]);
@@ -277,7 +298,10 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         if (error) throw error;
         const merged = products.find((p: any) => p.id === id)?._mergedIds || [];
         const otherIds = merged.filter((mid: string) => mid !== id);
-        if (otherIds.length) await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherIds);
+        if (otherIds.length) {
+          const { error: mergedError } = await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherIds);
+          if (mergedError) throw new Error('মূল স্টক আপডেট হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার আপডেট করে দেখুন।');
+        }
         fetchData();
         setSelectedProductDetails((prev: any) => ({ ...prev, depot_stock_quantity: qtyNum }));
       }
@@ -338,7 +362,10 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         if (error) throw error;
         const mergedIds = products.find((p: any) => p.id === editForm.id)?._mergedIds || [];
         const otherMerged = mergedIds.filter((mid: string) => mid !== editForm.id);
-        if (otherMerged.length) await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherMerged);
+        if (otherMerged.length) {
+          const { error: mergedError } = await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherMerged);
+          if (mergedError) throw new Error('মূল পণ্য সেভ হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার সেভ করে দেখুন।');
+        }
         fetchData();
       }
       setSelectedProductDetails((prev: any) => (prev && prev.id === editForm.id ? { ...prev, ...payload } : prev));
@@ -640,6 +667,11 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
         </header>
 
         <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2 pb-6">
+          {historyWarning && !isLoading && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+              <p className="text-[11px] font-bold text-amber-800">{historyWarning}</p>
+            </div>
+          )}
           {isLoading ? (
             <div className="flex justify-center items-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32}/></div>
           ) : loadError ? (
@@ -819,7 +851,6 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
 
       {!selectedGroup && (
         <div className="fixed bottom-0 left-0 w-full bg-white border-t border-da-cardBorder p-2.5 z-50 flex gap-2">
-          <button onClick={() => onNavigate('purchase')} className="flex-1 bg-da-depotNavy text-white py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-1"><Truck size={16}/> স্টক ইন</button>
           <button onClick={() => { localStorage.setItem('open_add_form', 'true'); onNavigate('product_list'); }} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md active:scale-95 transition flex justify-center items-center gap-1"><Plus size={16}/> নতুন পণ্য যোগ করুন</button>
         </div>
       )}
@@ -909,7 +940,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
             <div id="reader" className="w-full aspect-square max-w-[280px] bg-black rounded-3xl border-2 border-gray-700 overflow-hidden shadow-2xl relative">
               {scannerError && <div className="absolute inset-0 flex items-center justify-center text-center p-4 bg-red-900/80 text-white z-20"><p>{scannerError}</p></div>}
             </div>
-            <p className="text-white/80 text-sm mt-6 text-center">কোডটি ফ্রেমের মধ্যে রাখুন — পণ্যের নাম দিয়ে মিলিয়ে খোঁজা হবে</p>
+            <InfoTip text="কোডটি ফ্রেমের মধ্যে রাখুন — পণ্যের নাম দিয়ে মিলিয়ে খোঁজা হবে" />
           </div>
         </div>
       )}

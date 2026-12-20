@@ -5,10 +5,11 @@ import type { EngineProduct, EngineParty } from '../components/TransactionEngine
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
 import { demoProducts, demoSuppliers, demoRecordPurchase } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { toMoney, clampQty } from '../lib/utils';
+import { LoadErrorState } from '../components/ListHelpers';
+import { toMoney, clampQty, friendlyErrorMessage } from '../lib/utils';
 
 interface PurchaseProps {
   onBack: () => void;
@@ -21,14 +22,16 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [isDataLoading, setIsDataLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [products, setProducts] = useState<EngineProduct[]>([]);
   const [suppliers, setSuppliers] = useState<EngineParty[]>([]);
 
   useEffect(() => {
     const fetchData = async () => {
       const bizId = activeBusiness?.id;
-      if (!isDemoMode && !bizId) return;
       setIsDataLoading(true);
+      setLoadError('');
 
       try {
         if (isDemoMode) {
@@ -44,40 +47,46 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
           })));
           setSuppliers(demoSuppliers.map(s2 => ({ id: s2.id, name: s2.name, phone: s2.phone || '', address: s2.address || '' })));
         } else {
-          const [prodRes, supRes] = await Promise.all([
-            supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds.length ? allBizIds : [bizId]),
-            supabase.from('suppliers').select('*').eq('business_id', bizId)
+          if (!bizId) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
+          // embed join নয় — plain product + category/company আইডি-ম্যাপ।
+          const prodBizIds = allBizIds.length ? allBizIds : [bizId];
+          const [prodRes, supRes, catRes, compRes] = await Promise.all([
+            supabase.from('products').select('*').in('business_id', prodBizIds),
+            supabase.from('suppliers').select('*').eq('business_id', bizId),
+            supabase.from('categories').select('id, name').in('business_id', prodBizIds),
+            supabase.from('companies').select('id, name').in('business_id', prodBizIds)
           ]);
+          for (const res of [prodRes, supRes, catRes, compRes]) {
+            if ((res as any).error) throw (res as any).error;
+          }
 
-          if (prodRes.data) {
-            setProducts(dedupeProducts(prodRes.data, bizId).map((p: any) => ({
-              id: p.id, 
-              name: p.name, 
-              category: p.categories?.name || 'আনক্যাটাগরি', 
-              company: p.companies?.name || 'আননোন',
-              stockQty: p.stock_quantity,
-              rate: p.purchase_price,
-              unit: p.unit || 'পিস',
-              image_url: p.image_url
-            })));
-          }
-          if (supRes.data) {
-            setSuppliers(supRes.data.map(s => ({
-              id: s.id,
-              name: s.name,
-              phone: s.phone || 'N/A',
-              address: s.address || 'N/A'
-            })));
-          }
+          const relationMaps = buildProductRelationMaps(prodRes.data || [], catRes.data || [], compRes.data || []);
+          setProducts(dedupeProducts(attachProductRelations((prodRes.data || []) as any, relationMaps), bizId).map((p: any) => ({
+            id: p.id,
+            name: p.name,
+            category: p.categories?.name || 'আনক্যাটাগরি',
+            company: p.companies?.name || 'আননোন',
+            stockQty: p.stock_quantity,
+            rate: p.purchase_price,
+            unit: p.unit || 'পিস',
+            image_url: p.image_url
+          })));
+          setSuppliers((supRes.data || []).map(s => ({
+            id: s.id,
+            name: s.name,
+            phone: s.phone || 'N/A',
+            address: s.address || 'N/A'
+          })));
         }
       } catch (error) {
         console.error("Error fetching purchase data:", error);
+        setLoadError(friendlyErrorMessage(error, 'ক্রয়ের তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।'));
       } finally {
         setIsDataLoading(false);
       }
     };
     fetchData();
-  }, [isDemoMode, activeBusiness?.id]);
+  }, [isDemoMode, activeBusiness?.id, retryTick]);
 
   const handleFinalizePurchase = async (data: any) => {
     // বাকি থাকলে সাপ্লায়ার তালিকা থেকে বাছাই আবশ্যক — নাহলে বাকি
@@ -123,7 +132,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
         // Step 2 item 4: রিসিপ্ট আপলোড ফেল করলে চুপচাপ এগিয়ে যাওয়া যাবে না —
         // ক্রয় RPC-এর আগেই থামা হয়, যাতে ছবি ছাড়া ক্রয় সেভ হয়ে সাকসেস না দেখায়।
         if (uploadError) {
-          showAppToast('রিসিপ্টের ছবি আপলোড হয়নি: ' + uploadError.message, 'error');
+          showAppToast(friendlyErrorMessage(uploadError, 'রিসিপ্টের ছবি আপলোড হয়নি — আবার চেষ্টা করুন।'), 'error');
           throw uploadError;
         }
         const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(fileName);
@@ -153,7 +162,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
       });
 
       if (error) {
-        showAppToast("সেভ করতে সমস্যা: " + error.message, 'error');
+        showAppToast(friendlyErrorMessage(error, 'ক্রয় সেভ করা যায়নি — আবার চেষ্টা করুন।'), 'error');
         throw error;
       }
     }
@@ -167,6 +176,16 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
       <div className="h-[100dvh] flex flex-col items-center justify-center bg-da-bg">
         <Loader2 className="animate-spin text-da-green mb-3" size={32}/>
         <p className="font-bold text-da-textMuted">ডেটা লোড হচ্ছে...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="h-[100dvh] flex flex-col items-center justify-center bg-da-bg p-4">
+        <p className="text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-center max-w-sm">{loadError}</p>
+        <LoadErrorState onRetry={() => setRetryTick(t => t + 1)} />
+        <button onClick={onBack} className="mt-2 text-sm font-bold text-da-textMuted underline">ফিরে যান</button>
       </div>
     );
   }

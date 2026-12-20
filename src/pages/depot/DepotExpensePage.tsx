@@ -3,7 +3,7 @@ import {
   FileText, HelpCircle, Plus, Loader2, X, Edit3,
   Banknote, CalendarDays, Search, Image as ImageIcon, Trash2, ExternalLink
 } from 'lucide-react';
-import { numberToWordsBn, toMoney, formatMoney, formatDate, moneyInputError } from '../../lib/utils';
+import { numberToWordsBn, toMoney, formatMoney, formatDate, moneyInputError, inPeriod, localDateStr } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -13,7 +13,7 @@ import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
-import { PageHeader } from '../../components/ui';
+import { PageHeader, InfoTip } from '../../components/ui';
 
 // খরচের ক্যাটাগরি — ফর্মে দেওয়া তালিকাই একমাত্র তালিকা; আলাদা
 // categories টেবিল নেই, তাই নতুন ক্যাটাগরি আবিষ্কার করা হয়নি।
@@ -47,7 +47,7 @@ export default function DepotExpensePage({ onBack }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     expense_type: 'সাধারণ', for_whom: '', employee_id: '',
-    amount: '', note: '', date: new Date().toISOString().split('T')[0]
+    amount: '', note: '', date: localDateStr()
   });
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -104,10 +104,6 @@ export default function DepotExpensePage({ onBack }: Props) {
   // কাস্টমে তারিখ না দিলে চুপচাপ সব দেখানো হয় না — তালিকা খালি থাকে
   // আর তারিখ বাছতে বলা হয়।
   const filteredList = useMemo(() => {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
     return expenses.filter(item => {
       const q = searchQuery.toLowerCase();
       const matchSearch = !q ||
@@ -115,19 +111,11 @@ export default function DepotExpensePage({ onBack }: Props) {
         (item.for_whom && item.for_whom.toLowerCase().includes(q)) ||
         (item.note && item.note.toLowerCase().includes(q));
 
-      let matchDate = true;
-      const raw = item.rawDate || 0;
-
-      if (activeFilter === 'day') matchDate = raw >= startOfToday;
-      else if (activeFilter === 'month') matchDate = raw >= startOfMonth;
-      else if (activeFilter === 'year') matchDate = raw >= startOfYear;
-      else if (activeFilter === 'custom') {
-        if (startDate && endDate) {
-          matchDate = raw >= new Date(startDate + 'T00:00:00').getTime() && raw <= new Date(endDate + 'T23:59:59').getTime();
-        } else {
-          matchDate = false;
-        }
-      }
+      // utils-এর periodRange/inPeriod-ই একমাত্র সংজ্ঞা: নিম্নসীমার
+      // পাশাপাশি ঊর্ধ্বসীমাও আছে (আজ/চলতি মাস/চলতি বছরের শেষ) —
+      // আগে শুধু শুরু দেখা হতো বলে ভবিষ্যৎ তারিখের খরচও "আজ/মাসে"
+      // ঢুকে যেত। কাস্টমে তারিখ না দিলে তালিকা খালি।
+      const matchDate = inPeriod(item.rawDate || 0, activeFilter, startDate, endDate);
       return matchSearch && matchDate;
     });
   }, [expenses, searchQuery, activeFilter, startDate, endDate]);
@@ -149,11 +137,11 @@ export default function DepotExpensePage({ onBack }: Props) {
         employee_id: expense.employee_id || '',
         amount: expense.amount?.toString() || '',
         note: expense.note || '',
-        date: expense.rawDate ? new Date(expense.rawDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]
+        date: expense.rawDate ? localDateStr(new Date(expense.rawDate)) : localDateStr()
       });
     } else {
       setEditingId(null);
-      setFormData({ expense_type: 'সাধারণ', for_whom: '', employee_id: '', amount: '', note: '', date: new Date().toISOString().split('T')[0] });
+      setFormData({ expense_type: 'সাধারণ', for_whom: '', employee_id: '', amount: '', note: '', date: localDateStr() });
     }
     setReceiptFile(null);
     setIsFormOpen(true);
@@ -526,7 +514,7 @@ export default function DepotExpensePage({ onBack }: Props) {
             <div className="p-5 text-center">
               <div className="w-14 h-14 bg-da-red/10 rounded-full flex items-center justify-center mx-auto mb-3"><Trash2 size={26} className="text-da-red" /></div>
               <h3 className="font-bold text-base text-da-textDark mb-1">খরচ ডিলিট করবেন?</h3>
-              <p className="text-xs text-da-textMuted">এই খরচটি শুধু খরচের খাতা থেকে মুছে যাবে। ক্যাশবক্স বা অন্য কোনো হিসাবে এর কোনো সমন্বয় হবে না।</p>
+              <InfoTip text="এই খরচটি শুধু খরচের খাতা থেকে মুছে যাবে। ক্যাশবক্স বা অন্য কোনো হিসাবে এর কোনো সমন্বয় হবে না।" />
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
               <button onClick={() => setDeleteConfirmId(null)} disabled={isDeleting} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>

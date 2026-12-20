@@ -1,6 +1,6 @@
 // src/pages/InboxPage.tsx
 import { useState, useEffect } from 'react';
-import { Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2 } from 'lucide-react';
+import { Bell, CheckCircle2, MessageSquare, AlertCircle, Loader2, Trash2 } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -32,13 +32,19 @@ export default function InboxPage({ onBack }: InboxProps) {
         return;
       }
 
-      if (!activeBusiness?.id) return;
+      if (!activeBusiness?.id) {
+        // ব্যবসা না থাকলে loading ঘুরতেই থাকবে না — খালি তালিকা।
+        setNotifications([]);
+        setLoading(false);
+        return;
+      }
 
       setLoading(true);
       const { data, error } = await supabase
         .from('notifications')
         .select('*')
         .eq('business_id', activeBusiness.id)
+        .is('deleted_at', null)
         .order('created_at', { ascending: false });
 
       if (!error && data) {
@@ -52,7 +58,12 @@ export default function InboxPage({ onBack }: InboxProps) {
 
   // নোটিফিকেশন রিড মার্ক করার ফাংশন
   const markAsRead = async (id: string, isRead: boolean) => {
-    if (isDemoMode || isRead) return; // ডেমু মোডে বা আগেই পড়া হলে কিছু করবে না
+    if (isRead) return;
+    if (isDemoMode) {
+      // ডেমোতে DB নয়, শুধু local state-এই পড়া হিসাবে চিহ্নিত হয়।
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
+      return;
+    }
 
     // অপ্টিমিস্টিক আপডেট (সাথে সাথে UI-তে পরিবর্তন)
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
@@ -109,8 +120,17 @@ export default function InboxPage({ onBack }: InboxProps) {
                   <p className="text-xs text-gray-600 leading-relaxed">{item.message}</p>
                 </div>
                 {!item.is_read && (
-                  <div className="w-2 h-2 rounded-full bg-da-depotBg0 mt-1 shrink-0"></div>
+                  <div className="w-2 h-2 rounded-full bg-da-depotBlue mt-1 shrink-0"></div>
                 )}
+                <button aria-label="নোটিফিকেশন ডিলিট" onClick={async (e) => {
+                  e.stopPropagation();
+                  if (!window.confirm('এই নোটিফিকেশন রিসাইকেল বিনে যাবে। ডিলিট করবেন?')) return;
+                  if (!isDemoMode) {
+                    const { error } = await supabase.from('notifications').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null);
+                    if (error) { window.alert('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।'); return; }
+                  }
+                  setNotifications(prev => prev.filter(n => n.id !== item.id));
+                }} className="p-1.5 text-red-500 bg-red-50 rounded-lg shrink-0 active:scale-95 transition"><Trash2 size={14}/></button>
               </div>
             );
           })

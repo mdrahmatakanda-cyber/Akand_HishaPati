@@ -15,7 +15,7 @@ import { demoOfficers } from '../../lib/demoData';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
-import { PageHeader } from '../../components/ui';
+import { PageHeader, InfoTip } from '../../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -486,7 +486,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
               <div className="flex-1 bg-white rounded-lg border border-da-cardBorder flex flex-col items-center justify-center min-h-[250px] p-6 text-center animate-in fade-in duration-200 mt-1">
                 <Map size={32} className="text-da-textMuted/50 mb-2" />
                 <h3 className="font-bold text-da-textDark text-sm">লোকেশন ট্র্যাকিং চালু নেই</h3>
-                <p className="text-xs text-da-textMuted mt-1">অফিসারদের লাইভ লোকেশন সংগ্রহ করা হয় না, তাই ম্যাপে দেখানো যাবে না।</p>
+                <InfoTip text="অফিসারদের লাইভ লোকেশন সংগ্রহ করা হয় না, তাই ম্যাপে দেখানো যাবে না।" />
               </div>
             )}
           </>

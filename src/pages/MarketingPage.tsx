@@ -2,14 +2,14 @@ import { useState, useEffect } from 'react';
 import { 
   History, Phone, User, Users, 
   Truck, Contact, Search, X, Check, MessageSquare, 
-  Info
+  Info, Loader2
 } from 'lucide-react';
-import { toBangla, normalizeWaNumber } from '../lib/utils';
+import { toBangla, normalizeWaNumber, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader, ModeBadge, storedAppMode } from '../components/ui';
+import { PageHeader, ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 
 interface Props {
   onBack: () => void;
@@ -54,27 +54,44 @@ export default function MarketingPage({ onBack }: Props) {
     customer: [], employee: [], supplier: [], phonebook: [],
   });
 
+  const [contactsLoading, setContactsLoading] = useState(false);
+  const [contactsError, setContactsError] = useState<string | null>(null);
+
+  const fetchRealContacts = async () => {
+    if (isDemoMode) { setContactsLoading(false); setContactsError(null); return; }
+    if (!activeBusiness?.id) {
+      setContactsLoading(false);
+      setContactsError('ব্যবসা লোড হয়নি — কন্টাক্ট দেখানো যাচ্ছে না।');
+      return;
+    }
+    setContactsLoading(true);
+    setContactsError(null);
+    try {
+      const [customers, suppliers, employees] = await Promise.all([
+        supabase.from('customers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
+        supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
+        supabase.from('employees').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
+      ]);
+      const firstErr = [customers, suppliers, employees].find(r => r.error)?.error;
+      if (firstErr) throw firstErr;
+      const mapContact = (c: any) => ({ id: c.id, name: c.name || '', phone: c.phone || '' });
+      setRealContacts({
+        customer: (customers.data || []).map(mapContact),
+        supplier: (suppliers.data || []).map(mapContact),
+        employee: (employees.data || []).map(mapContact),
+        phonebook: [], // ফোনবুকের কোনো আসল সোর্স নেই
+      });
+    } catch (error) {
+      console.error('Marketing contacts fetch error:', error);
+      setContactsError(friendlyErrorMessage(error, 'কন্টাক্ট লোড করা যায়নি — আবার চেষ্টা করুন।'));
+    } finally {
+      setContactsLoading(false);
+    }
+  };
+
   useEffect(() => {
-    if (isDemoMode || !activeBusiness?.id) return;
-    const fetchRealContacts = async () => {
-      try {
-        const [customers, suppliers, employees] = await Promise.all([
-          supabase.from('customers').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
-          supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
-          supabase.from('employees').select('*').eq('business_id', activeBusiness.id).order('created_at', { ascending: false }),
-        ]);
-        const mapContact = (c: any) => ({ id: c.id, name: c.name, phone: c.phone });
-        setRealContacts({
-          customer: (customers.data || []).map(mapContact),
-          supplier: (suppliers.data || []).map(mapContact),
-          employee: (employees.data || []).map(mapContact),
-          phonebook: [], // ফোনবুকের কোনো আসল সোর্স নেই
-        });
-      } catch (error) {
-        console.error('Marketing contacts fetch error:', error);
-      }
-    };
-    fetchRealContacts();
+    void fetchRealContacts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDemoMode, activeBusiness?.id]);
 
   // মডাল স্টেট
@@ -228,9 +245,9 @@ export default function MarketingPage({ onBack }: Props) {
         </div>
 
         {/* WhatsApp নোটিস */}
-        <div className="bg-green-50 border border-green-200 rounded-xl p-2.5 text-xs font-bold text-green-800 flex items-start gap-2">
-          <Info size={16} className="shrink-0 mt-0.5" />
-          <span>মেসেজ WhatsApp দিয়ে পাঠানো হবে — নম্বর খুললে WhatsApp-এ মেসেজটি তৈরি থাকবে, পাঠাতে হবে আপনাকেই।</span>
+        <div className="flex items-center gap-1 text-xs font-bold text-green-800">
+          <span>WhatsApp-এ পাঠানো হবে</span>
+          <InfoTip text="নম্বর খুললে WhatsApp-এ মেসেজটি তৈরি থাকবে, পাঠাতে হবে আপনাকেই।" />
         </div>
 
         {/* অ্যাকশন বাটন */}
@@ -249,7 +266,7 @@ export default function MarketingPage({ onBack }: Props) {
             <p className="text-xs font-bold text-green-800">
               WhatsApp খোলা হয়েছে — {toBangla(waOpened)} / {toBangla(waQueue.length)} নম্বর
             </p>
-            <p className="text-[11px] text-green-700 mt-1">WhatsApp-এ মেসেজটি পাঠিয়ে দিন, তারপর পরের নম্বর খুলুন। মেসেজ পাঠানো হয়েছে কি না, তা অ্যাপটি জানে না।</p>
+            <InfoTip text="WhatsApp-এ মেসেজটি পাঠিয়ে দিন, তারপর পরের নম্বর খুলুন। মেসেজ পাঠানো হয়েছে কি না, তা অ্যাপটি জানে না।" />
             <div className="flex gap-2 mt-2">
               {waOpened < waQueue.length ? (
                 <button onClick={openNextWa} className="flex-1 bg-[#25D366] text-white py-2 rounded-xl font-bold text-sm active:scale-95 transition">
@@ -291,7 +308,17 @@ export default function MarketingPage({ onBack }: Props) {
 
             {/* লিস্ট */}
             <div className="flex-1 overflow-y-auto px-3 pb-3 flex flex-col gap-1">
-              {filteredContacts.length === 0 ? (
+              {!isDemoMode && contactsLoading ? (
+                <div className="flex flex-col items-center justify-center text-gray-400 mt-10 gap-2">
+                  <Loader2 size={28} className="animate-spin text-da-depotBlue" />
+                  <p className="text-sm font-bold">কন্টাক্ট লোড হচ্ছে...</p>
+                </div>
+              ) : !isDemoMode && contactsError ? (
+                <div className="text-center mt-10 px-4">
+                  <p className="text-sm font-bold text-red-600">{contactsError}</p>
+                  <button onClick={() => void fetchRealContacts()} className="mt-3 bg-da-depotBlue text-white px-4 py-2 rounded-xl font-bold text-sm active:scale-95 transition">আবার চেষ্টা করুন</button>
+                </div>
+              ) : filteredContacts.length === 0 ? (
                 <div className="text-center text-gray-400 mt-10 text-sm">কোনো কন্টাক্ট পাওয়া যায়নি</div>
               ) : (
                 filteredContacts.map(contact => {

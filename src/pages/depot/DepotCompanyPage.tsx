@@ -1,19 +1,26 @@
 import { useState, useEffect, useRef } from 'react';
-import { ModeBadge } from '../../components/ui';
+import { ModeBadge, InfoTip } from '../../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
   X, Loader2, Phone, MapPin, FileText, Image as ImageIcon, Edit3,
-  Clock, ArrowRightLeft, PackagePlus, Wallet, Trash2, AlertTriangle, ExternalLink,
+  Clock, PackagePlus, Wallet, Trash2, AlertTriangle, ExternalLink,
   RotateCcw, Percent, Send, LayoutGrid, List, MessageCircle, Printer, Share2
 } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, clampQty, normalizeWaNumber, PAYMENT_METHODS, paymentMethodLabel, formatMoney, ledgerCategoryLabel, stockValueOf } from '../../lib/utils';
+import { toBangla, toMoney, toSignedMoney, clampQty, normalizeWaNumber, PAYMENT_METHODS, paymentMethodLabel, formatMoney, ledgerCategoryLabel, stockValueOf, localDateStr } from '../../lib/utils';
 import { supabase } from '../../lib/supabase';
-import { dedupeProducts, normalizeNameKey } from '../../lib/db';
+import { dedupeProducts, normalizeNameKey, insertDuePayment } from '../../lib/db';
 import { useAuth } from '../../context/AuthContext';
 import { useAppContext } from '../../context/AppContext';
-import { demoCompanyStats, demoCompanyActivities, demoSupplierStats, demoSupplierActivities, demoCompaniesList, demoSuppliers, demoCollectOrPayDue } from '../../lib/demoData';
+import {
+  demoCompaniesList, demoSuppliers, demoCollectOrPayDue, demoDepots, demoDepotDealers,
+  demoDepotProductRows, demoCompanyStockValue, demoCompanyLedger, demoCompanyLedgerRows,
+  demoCompanyPawnaNet, demoAddCompanyLedgerRows, demoRecordCompanyAction,
+  demoUpsertCompany, demoDeleteCompany, demoUpsertSupplier, demoDeleteSupplier,
+  demoSupplierPurchases,
+} from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
+import CompanyUploads, { emptyCompanyUploads, parseCompanyDocuments, buildCompanyDocuments, type CompanyUploadState } from '../../components/CompanyUploads';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
 
 interface Props {
@@ -48,6 +55,10 @@ interface Company {
   image_url?: string;
   documents?: string[];
   created_at?: string;
+  business_id?: string;
+  // একই কোম্পানির ডুপ্লিকেট row (অন্য ব্যবসা/একই নাম-ফোন) মিলিয়ে
+  // canonical row-তে রাখা সব আইডি — ফি/পাওনা দ্বিগুণ ধরা আটকায়।
+  _mergedIds?: string[];
 }
 
 interface Supplier {
@@ -147,6 +158,52 @@ interface MonthlyFeeCandidate { companyId: string; companyName: string; category
 const feeDetailText = (rows: MonthlyFeeCandidate[]): string =>
   rows.map(r => `${r.companyName}: ${periodLabel(r.period)} — ${CATEGORY_LABELS[r.category] || r.category} ৳${formatMoney(r.amount)}`).join('؛ ');
 
+// embed join (categories(name)/companies(name)) FK না থাকলে পুরো query
+// ফেল করে — plain কলাম এনে আইডি-ম্যাপে নাম বসানো হয়।
+const attachProductNames = (rows: any[], categories: any[], companies: any[]): any[] => {
+  const catName = new Map((categories || []).map((c: any) => [String(c.id), c.name || '']));
+  const compName = new Map<string, string>();
+  (companies || []).forEach((c: any) => {
+    compName.set(String(c.id), c.name || '');
+    (c._mergedIds || []).forEach((id: string) => compName.set(String(id), c.name || ''));
+  });
+  return (rows || []).map((r: any) => ({
+    ...r,
+    categories: { name: catName.get(String(r.category_id || '')) || r.categories?.name || '' },
+    companies: { name: compName.get(String(r.company_id || '')) || r.companies?.name || '' },
+  }));
+};
+
+// কোম্পানি তালিকা dedupe: একই আইডি, অথবা একই নাম ও ফোন/ঠিকানায়
+// অমিল না থাকলে একই কোম্পানি ধরা হয় (দোকান+ডিপো দুই ব্যবসায় একই
+// কোম্পানির row থাকলে ফি/স্টক মূল্য দ্বিগুণ দেখাত)। একই নাম হলেও
+// ফোন বা ঠিকানা দুটোই থাকা অবস্থায় আলাদা হলে আলাদা কোম্পানিই থাকে।
+const dedupeCompanies = (rows: Company[], activeBusinessId?: string | null): Company[] => {
+  const digits = (v: any) => String(v || '').replace(/[^0-9]/g, '');
+  const out: Company[] = [];
+  (rows || []).forEach((row) => {
+    const found = out.find((c) => {
+      if (String(c.id) === String(row.id)) return true;
+      if (normalizeNameKey(c.name) !== normalizeNameKey(row.name)) return false;
+      const phoneConflict = digits(c.phone) && digits(row.phone) && digits(c.phone) !== digits(row.phone);
+      const addrConflict = normalizeNameKey(c.address) && normalizeNameKey(row.address)
+        && normalizeNameKey(c.address) !== normalizeNameKey(row.address);
+      return !phoneConflict && !addrConflict;
+    });
+    if (!found) {
+      out.push({ ...row, _mergedIds: [String(row.id)] });
+      return;
+    }
+    const mergedIds = [...new Set([...(found._mergedIds || [String(found.id)]), String(row.id)])];
+    if (activeBusinessId && row.business_id === activeBusinessId && found.business_id !== activeBusinessId) {
+      out[out.indexOf(found)] = { ...row, _mergedIds: mergedIds };
+    } else {
+      found._mergedIds = mergedIds;
+    }
+  });
+  return out;
+};
+
 export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const { activeBusiness, businesses } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
@@ -169,8 +226,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [companyView, setCompanyView] = useState<'list' | 'card'>('list');
   const [companyPawnaMap, setCompanyPawnaMap] = useState<Record<string, number>>({});
   const [depots, setDepots] = useState<any[]>([]);
-  // ডেমো লোকাল ledger (কোম্পানিভিত্তিক) — মাসিক ফি auto-post এখানেই একবার।
-  const [demoLedgerMap, setDemoLedgerMap] = useState<Record<string, any[]>>({});
+  // আংশিক লোড ব্যর্থ হলে বাংলা সতর্কবার্তা (নীরবে উপেক্ষা নয়)।
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
   // মাসিক ফি: নীরবে auto-post নয় — বাদ পড়া ফির তালিকা দেখিয়ে
   // নিশ্চিতকরণ নেওয়া হয়; "এখন নয়" দিলে এই সেশনে একই তালিকা আর
   // জিজ্ঞেস করা হয় না (sessionStorage), পরের বার পেজ খুললে আবার আসবে।
@@ -183,7 +240,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const dismissedFeeSigsRef = useRef<Set<string>>((() => {
     try { return new Set(JSON.parse(sessionStorage.getItem('dismissed_monthly_fees') || '[]')); } catch { return new Set<string>(); }
   })());
-  const demoLoadedRef = useRef(false);
   
   // ডিটেইলস ভিউ স্টেট
   const [selectedCompany, setSelectedCompany] = useState<Company | null>(null);
@@ -201,6 +257,10 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [isSavingAction, setIsSavingAction] = useState(false);
   const [commissionDupConfirmed, setCommissionDupConfirmed] = useState(false);
   const [companyLedger, setCompanyLedger] = useState<any[]>([]);
+  // ধাপ E — প্রোফাইলের সাম্প্রতিক কাজে খাত-ফিল্টার (কোম্পানির অধীনে
+  // মাল পাঠানোর লিস্ট আলাদা করে দেখা যায়)। কোম্পানি বদলালে 'সব'।
+  const [ledgerFilter, setLedgerFilter] = useState<'all' | 'goods_receipt' | 'direct_delivery' | 'payment' | 'other'>('all');
+  useEffect(() => { setLedgerFilter('all'); }, [selectedCompany?.id]);
   const [depotProducts, setDepotProducts] = useState<any[]>([]);
   const [depotDealers, setDepotDealers] = useState<any[]>([]);
   const [actionForm, setActionForm] = useState({
@@ -254,10 +314,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [supplierForm, setSupplierForm] = useState({ name: '', phone: '', phone_2: '', address: '', previousDue: '', notes: '' });
 
   // আপলোড স্টেট
-  const [companyImage, setCompanyImage] = useState<File | null>(null);
-  const [companyDoc, setCompanyDoc] = useState<File | null>(null);
-  const companyImageInputRef = useRef<HTMLInputElement>(null);
-  const companyDocInputRef = useRef<HTMLInputElement>(null);
+  const [companyUploads, setCompanyUploads] = useState<CompanyUploadState>(emptyCompanyUploads());
 
   const [supplierImage, setSupplierImage] = useState<File | null>(null);
   const [supplierDoc, setSupplierDoc] = useState<File | null>(null);
@@ -268,43 +325,49 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        // ডেমোতে একবার সিড হওয়ার পর refetch-এ রিসেট নয় — নইলে
-        // পেমেন্ট/এডিট/মুছার লোকাল পরিবর্তন হারিয়ে যেত।
-        if (demoLoadedRef.current) return;
-        demoLoadedRef.current = true;
-        // ডেমো store-এর কোম্পানি/সাপ্লায়ারই সিড — id ও বাকি store-এর
-        // সঙ্গে মেলে বলে পেমেন্ট store-এ লিখলেও পেজের নিট/লেজার
-        // হিসাব একই থাকে। (আগে একটিমাত্র কোম্পানিতে সব কোম্পানির
-        // মোট দায় বসানো ছিল।)
-        setCompanies(demoCompaniesList.map((c: any) => ({
+        // ডেমো store-ই সত্যের উৎস — প্রতিবার store থেকে পড়া হয়,
+        // পেমেন্ট/এডিট/মুছা store-এ লেখা বলে হারায় না।
+        setLoadWarning(null);
+        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({
           ...c, phone_2: c.phone_2 || '',
           monthly_fixed_commission: c.monthly_fixed_commission || 0,
           monthly_rent: c.monthly_rent || 0,
           monthly_loading_fee: c.monthly_loading_fee || 0,
           documents: c.documents?.length ? c.documents : [],
+        })), activeBusiness?.id));
+        setSuppliers(demoSuppliers.map((x: any) => ({
+          ...x, phone_2: x.phone_2 || '', notes: x.notes || '',
+          image_url: x.image_url || '', documents: x.documents || [],
         })));
-        setSuppliers(demoSuppliers.map((s: any) => ({
-          ...s, phone_2: '', notes: s.notes || '', image_url: '', documents: [],
-        })));
-        setDepots([{ id: 'dp1', name: 'গাজীপুর ডিপো' }, { id: 'dp2', name: 'সেন্ট্রাল ডিপো' }]);
+        setDepots([...demoDepots]);
       } else {
-        demoLoadedRef.current = false;
         if (!activeBusiness?.id) return;
 
-        const [compRes, supRes, prodRes, depotRes, ledgerRes] = await Promise.all([
+        const [compRes, supRes, prodRes, catRes, depotRes, ledgerRes] = await Promise.all([
           supabase.from('companies').select('*').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false }),
           supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
-          // Wave 2 (7b): লিস্টে কোম্পানিভিত্তিক আসল স্টক ভ্যালুর জন্য পণ্য লোড।
-          supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds),
+          // embed join নয় — plain পণ্য + ক্যাটাগরি আইডি-ম্যাপ (কোম্পানির
+          // নাম compRes থেকেই ম্যাপ হয়)।
+          supabase.from('products').select('*').in('business_id', allBizIds),
+          supabase.from('categories').select('id, name').in('business_id', allBizIds),
           supabase.from('depots').select('id, name').eq('business_id', activeBusiness.id).is('deleted_at', null).order('name'),
           // আপডেট ২: লিস্ট/কার্ডে কোম্পানিভিত্তিক পাওনা (নিট) দেখানোর জন্য।
           supabase.from('depot_company_ledger').select('*').eq('business_id', activeBusiness.id)
         ]);
-        
+
         if (compRes.error) throw compRes.error;
         if (supRes.error) throw supRes.error;
 
-        setCompanies(compRes.data || []);
+        // আংশিক ব্যর্থতা নীরবে নয় — কোন অংশ আসেনি স্পষ্ট সতর্কবার্তা।
+        const warnings: string[] = [];
+        if (depotRes.error) warnings.push(`ডিপো তালিকা লোড হয়নি (${depotRes.error.message})`);
+        if (ledgerRes.error) warnings.push(`কোম্পানির পাওনা খাত লোড হয়নি — নিট ব্যালান্স ভুল দেখাতে পারে (${ledgerRes.error.message})`);
+        if (prodRes.error) warnings.push(`পণ্য তালিকা লোড হয়নি — স্টক মূল্য দেখানো যাবে না (${prodRes.error.message})`);
+        if (catRes.error) warnings.push(`ক্যাটাগরি তালিকা লোড হয়নি (${catRes.error.message})`);
+        setLoadWarning(warnings.length ? 'সতর্কতা: ' + warnings.join('؛ ') + '। পেজ আবার খুলে দেখুন।' : null);
+
+        const dedupedCompanies = dedupeCompanies(compRes.data || [], activeBusiness.id);
+        setCompanies(dedupedCompanies);
         setSuppliers(supRes.data || []);
         if (!depotRes.error) setDepots(depotRes.data || []);
         if (!ledgerRes.error) {
@@ -314,22 +377,32 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             (byCompany[r.company_id] = byCompany[r.company_id] || []).push(r);
           });
           const pawnaMap: Record<string, number> = {};
-          Object.entries(byCompany).forEach(([cid, rows]) => { pawnaMap[cid] = pawnaBreakdownOf(rows).net; });
+          // ডুপ্লিকেট row-এর আইডিতে বসা ledger-ও canonical কোম্পানির
+          // পাওনায় ধরা হয় (বাদ গেলে নিট কম দেখাত)।
+          dedupedCompanies.forEach((c) => {
+            const rows = (c._mergedIds || [c.id]).flatMap((id) => byCompany[id] || []);
+            pawnaMap[c.id] = pawnaBreakdownOf(rows).net;
+          });
           setCompanyPawnaMap(pawnaMap);
         }
         if (!prodRes.error) {
           // ধাপ ৩: স্টক মূল্যের একটাই সংজ্ঞা — dedupeProducts-এর canonical
           // তালিকা থেকে কোম্পানির নাম ধরে (ডুপ্লিকেট কোম্পানি row থাকলেও
-          // প্রোফাইল/লিস্ট/স্টক পেজে একই সংখ্যা; আগে company_id ধরে কাঁচা
-          // row যোগ হতো বলে লিস্টে ০/প্রোফাইলে অন্য সংখ্যা আসত)।
-          const byCompanyName: Record<string, any[]> = {};
-          dedupeProducts((prodRes.data || []) as any, activeBusiness.id).forEach((p: any) => {
-            const key = normalizeNameKey(p.companies?.name);
+          // একটাই সংখ্যা, তালিকায় কোম্পানিও একবারই)।
+          const attached = attachProductNames(prodRes.data || [], catRes.data || [], compRes.data || []);
+          // স্টক মূল্য canonical কোম্পানি আইডি ধরে — একই নামের আলাদা
+          // কোম্পানি থাকলেও একজনের স্টক অন্যজনের কার্ডে দ্বিগুণ নয়।
+          const byCompanyId: Record<string, any[]> = {};
+          dedupeProducts(attached as any, activeBusiness.id).forEach((prod: any) => {
+            const owner = dedupedCompanies.find(c =>
+              String(c.id) === String(prod.company_id || '')
+              || (c._mergedIds || []).includes(String(prod.company_id || '')));
+            const key = owner ? String(owner.id) : normalizeNameKey(prod.companies?.name);
             if (!key) return;
-            (byCompanyName[key] = byCompanyName[key] || []).push(p);
+            (byCompanyId[key] = byCompanyId[key] || []).push(prod);
           });
           const map: Record<string, number> = {};
-          Object.entries(byCompanyName).forEach(([key, rows]) => { map[key] = stockValueOf(rows, 'depot'); });
+          Object.entries(byCompanyId).forEach(([key, rows]) => { map[key] = stockValueOf(rows, 'depot'); });
           setCompanyStockMap(map);
         }
       }
@@ -405,15 +478,21 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         let missing = allCandidates;
         if (isDemoMode) {
           missing = allCandidates.filter(cand =>
-            !(demoLedgerMap[cand.companyId] || []).some((r: any) => ledgerCategory(r) === cand.category && r.period_key === cand.period));
+            !demoCompanyLedger.some((r: any) => String(r.company_id) === cand.companyId
+              && ledgerCategory(r) === cand.category && r.period_key === cand.period));
         } else {
           if (!activeBusiness?.id) { feeCheckSigRef.current = ''; return; }
+          // ডুপ্লিকেট row-এর আইডিতে ফি বসে থাকলেও canonical কোম্পানির
+          // ফি বসেছে ধরা হয় — দ্বিগুণ ফি নয়।
+          const canonicalOf = new Map<string, string>();
+          withFees.forEach(c => (c._mergedIds || [c.id]).forEach(id => canonicalOf.set(String(id), String(c.id))));
           const { data: existing, error: existErr } = await supabase.from('depot_company_ledger')
             .select('company_id, category, period_key')
-            .in('company_id', withFees.map(c => c.id))
+            .in('company_id', [...canonicalOf.keys()])
             .not('period_key', 'is', null);
           if (existErr) throw existErr;
-          const done = new Set((existing || []).map((r: any) => `${r.company_id}|${r.category}|${r.period_key}`));
+          const done = new Set((existing || []).map((r: any) =>
+            `${canonicalOf.get(String(r.company_id)) || r.company_id}|${r.category}|${r.period_key}`));
           missing = allCandidates.filter(cand => !done.has(`${cand.companyId}|${cand.category}|${cand.period}`));
         }
         if (cancelled) return;
@@ -445,33 +524,37 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     const failed: { cand: MonthlyFeeCandidate; error: string }[] = [];
     try {
       if (isDemoMode) {
-        setDemoLedgerMap(prev => {
-          const next = { ...prev };
-          pendingFees.forEach(cand => {
-            const rows = [...(next[cand.companyId] || [])];
-            if (rows.some((r: any) => ledgerCategory(r) === cand.category && r.period_key === cand.period)) { already.push(cand); return; }
-            rows.unshift({
-              id: `demo-${cand.companyId}-${cand.category}-${cand.period}`,
-              entry_type: cand.category, category: cand.category, period_key: cand.period,
-              quantity: 0, amount: cand.amount,
-              notes: `${CATEGORY_LABELS[cand.category]} — ${cand.period} মাসের নির্ধারিত ফি`,
-              entry_date: `${cand.period}-01`,
-            });
-            next[cand.companyId] = rows;
-            posted.push(cand);
-          });
-          return next;
+        const { added, skipped } = demoAddCompanyLedgerRows(pendingFees.map(cand => ({
+          company_id: cand.companyId,
+          entry_type: cand.category, category: cand.category, period_key: cand.period,
+          quantity: 0, amount: cand.amount,
+          notes: `${CATEGORY_LABELS[cand.category]} — ${cand.period} মাসের নির্ধারিত ফি`,
+          entry_date: `${cand.period}-01`,
+        })));
+        const keyOf = (companyId: string, category: string, period: string) => `${companyId}|${category}|${period}`;
+        const addedKeys = new Set(added.map((r: any) => keyOf(String(r.company_id), r.category, r.period_key)));
+        const skippedKeys = new Set(skipped.map((r: any) => keyOf(String(r.company_id), r.category, r.period_key)));
+        pendingFees.forEach(cand => {
+          const k = keyOf(cand.companyId, cand.category, cand.period);
+          if (addedKeys.has(k)) posted.push(cand);
+          else if (skippedKeys.has(k)) already.push(cand);
         });
+        if (selectedCompany) setCompanyLedger(demoCompanyLedgerRows(selectedCompany.id));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ফি বসানো যাবে না।');
         // বসানোর মুহূর্তে আবার চেক (অন্য ট্যাব/ডিভাইসে বসে গিয়ে থাকলে
         // দ্বিগুণ হবে না; DB unique index-ও আছে)।
+        const canonicalOf = new Map<string, string>();
+        companies.forEach(c => (c._mergedIds || [c.id]).forEach(id => canonicalOf.set(String(id), String(c.id))));
+        const feeCompanyIds = [...new Set(pendingFees.flatMap(f =>
+          companies.find(c => String(c.id) === f.companyId)?._mergedIds || [f.companyId]))];
         const { data: existing, error: existErr } = await supabase.from('depot_company_ledger')
           .select('company_id, category, period_key')
-          .in('company_id', [...new Set(pendingFees.map(f => f.companyId))])
+          .in('company_id', feeCompanyIds)
           .not('period_key', 'is', null);
         if (existErr) throw existErr;
-        const done = new Set((existing || []).map((r: any) => `${r.company_id}|${r.category}|${r.period_key}`));
+        const done = new Set((existing || []).map((r: any) =>
+          `${canonicalOf.get(String(r.company_id)) || r.company_id}|${r.category}|${r.period_key}`));
         for (const cand of pendingFees) {
           const key = `${cand.companyId}|${cand.category}|${cand.period}`;
           if (done.has(key)) { already.push(cand); continue; }
@@ -520,24 +603,41 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const fetchCompanyDetailsData = async (companyId: string) => {
     try {
       if (isDemoMode) {
-        setDepotProducts([{ id: 'p1', name: 'ডেমো ফিড (৫০ কেজি)', depot_stock_quantity: 100, purchase_price: 2000, company_id: 'c1' }]);
-        setDepotDealers([{ id: 'd1', name: 'মেসার্স ভাই ভাই ট্রেডার্স', due_balance: 25000 }]);
-        setCompanyLedger(demoLedgerMap[companyId] || []);
+        setDepotProducts(demoDepotProductRows());
+        setDepotDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setCompanyLedger(demoCompanyLedgerRows(companyId));
         return;
       }
       if (!activeBusiness?.id) return;
 
-      const [ledgerRes, prodRes, dealRes] = await Promise.all([
-        supabase.from('depot_company_ledger').select('*').eq('business_id', activeBusiness.id).eq('company_id', companyId).order('created_at', { ascending: false }),
-        supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds).order('name'),
+      const company = companies.find(c => String(c.id) === String(companyId));
+      const ledgerCompanyIds = company?._mergedIds || [companyId];
+      const [ledgerRes, prodRes, catRes, dealRes] = await Promise.all([
+        supabase.from('depot_company_ledger').select('*').eq('business_id', activeBusiness.id).in('company_id', ledgerCompanyIds).order('created_at', { ascending: false }),
+        // embed join নয় — plain পণ্য/ক্যাটাগরি, নাম আইডি-ম্যাপে।
+        supabase.from('products').select('*').in('business_id', allBizIds).order('name'),
+        supabase.from('categories').select('id, name').in('business_id', allBizIds),
         supabase.from('dealers').select('id, name, due_balance').eq('business_id', activeBusiness.id).order('name')
       ]);
 
-      if (!ledgerRes.error) setCompanyLedger(ledgerRes.data || []);
-      if (!prodRes.error) setDepotProducts(dedupeProducts(prodRes.data || [], activeBusiness.id));
-      if (!dealRes.error) setDepotDealers(dealRes.data || []);
-    } catch (err) {
-      console.error('Company details fetch error:', err);
+      const warnings: string[] = [];
+      if (ledgerRes.error) warnings.push(`কোম্পানির লেজার লোড হয়নি (${ledgerRes.error.message})`);
+      else setCompanyLedger(ledgerRes.data || []);
+      if (prodRes.error) warnings.push(`পণ্য তালিকা লোড হয়নি (${prodRes.error.message})`);
+      else {
+        if (catRes.error) warnings.push(`ক্যাটাগরি তালিকা লোড হয়নি (${catRes.error.message})`);
+        setDepotProducts(dedupeProducts(
+          attachProductNames(prodRes.data || [], catRes.data || [], companies) as any,
+          activeBusiness.id,
+        ));
+      }
+      if (dealRes.error) warnings.push(`ডিলার তালিকা লোড হয়নি (${dealRes.error.message})`);
+      else setDepotDealers(dealRes.data || []);
+      if (warnings.length) {
+        setLoadWarning('সতর্কতা: ' + warnings.join('؛ ') + '। পেজ আবার খুলে দেখুন।');
+      }
+    } catch (err: any) {
+      setLoadWarning('সতর্কতা: কোম্পানির বিস্তারিত লোড হয়নি (' + (err?.message || err) + ')। পেজ আবার খুলে দেখুন।');
     }
   };
 
@@ -547,12 +647,13 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     } else {
       setCompanyLedger([]);
     }
-  }, [selectedCompany?.id, isDemoMode, activeBusiness?.id, demoLedgerMap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedCompany?.id, isDemoMode, activeBusiness?.id]);
 
   // ✅ নির্বাচিত সাপ্লায়ারের ক্রয় (বাকিসহ) লোড করা — পুরনো বাকি আগে
   const fetchSupplierPurchases = async (supplierId: string) => {
     try {
-      if (isDemoMode) { setSupplierPurchases([]); return; }
+      if (isDemoMode) { setSupplierPurchases(demoSupplierPurchases(supplierId)); return; }
       if (!activeBusiness?.id) return;
       const { data, error } = await supabase.from('purchases')
         .select('id, total_amount, paid_amount, due_amount, purchase_date')
@@ -560,9 +661,13 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         .eq('supplier_id', supplierId)
         .is('deleted_at', null)
         .order('purchase_date', { ascending: true });
-      if (!error) setSupplierPurchases(data || []);
-    } catch (err) {
-      console.error('Supplier purchases fetch error:', err);
+      if (error) {
+        setLoadWarning(`সতর্কতা: সাপ্লায়ারের ক্রয় তালিকা লোড হয়নি (${error.message})। পেজ আবার খুলে দেখুন।`);
+        return;
+      }
+      setSupplierPurchases(data || []);
+    } catch (err: any) {
+      setLoadWarning('সতর্কতা: সাপ্লায়ারের ক্রয় তালিকা লোড হয়নি (' + (err?.message || err) + ')।');
     }
   };
 
@@ -572,6 +677,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     } else {
       setSupplierPurchases([]);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSupplier?.id, isDemoMode, activeBusiness?.id]);
 
   const openActionModal = (type: 'direct_delivery' | 'damage_return' | 'payment' | 'commission') => {
@@ -624,8 +730,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         // M-6: অন্য কোম্পানির পণ্য এই কোম্পানির নামে যাবে না।
         const prodRow = depotProducts.find((x: any) => String(x.id) === String(l.productId));
         const sameCompany = prodRow && (String(prodRow.company_id || '') === String(selectedCompany.id)
+          || (selectedCompany._mergedIds || []).includes(String(prodRow.company_id || ''))
           || normalizeNameKey(prodRow.companies?.name) === normalizeNameKey(selectedCompany.name));
-        if (!isDemoMode && prodRow && !sameCompany) {
+        if (prodRow && !sameCompany) {
           return showToast(`${l.name} এই কোম্পানির পণ্য নয় — অন্য কোম্পানির পণ্য এই কোম্পানির নামে পাঠানো/ফেরত দেওয়া যাবে না`, 'error');
         }
         // M-7: ক্রয়মূল্য ০ হলে মাল ফ্রি বেরিয়ে যেত — আটকানো হলো।
@@ -650,7 +757,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       }
     }
 
-    const commissionQty = Math.max(0, Math.floor(Number(actionForm.quantity) || 0));
+    // ম্যানুয়াল কমিশনেও মাল গ্রহণের একই নিয়ম: ভগ্নাংশ টন চলবে
+    // (৩ দশমিক পর্যন্ত), floor নয়।
+    const commissionQty = Math.max(0, Math.round((Number(actionForm.quantity) || 0) * 1000) / 1000);
     const commissionRate = actionModal === 'commission'
       ? (commissionQty <= 100 ? Number(selectedCompany.commission_rate_upto_100 || 0) : Number(selectedCompany.commission_rate_above_100 || 0))
       : 0;
@@ -664,7 +773,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       const dup = companyLedger.some((r: any) =>
         ledgerCategory(r) === 'ton_commission' &&
         String(r.entry_date || '').slice(0, 10) === today &&
-        Math.round(Number(r.quantity || 0)) === commissionQty &&
+        Math.round(Number(r.quantity || 0) * 1000) / 1000 === commissionQty &&
         toMoney(r.amount) === amt);
       if (dup && !commissionDupConfirmed) {
         setCommissionDupConfirmed(true);
@@ -692,7 +801,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           // স্টক/বাকির তাজা মান DB থেকে (লোকাল স্টেট পুরনো হতে পারে)।
           if (lines.length > 0) {
             const { data: freshRows, error: freshErr } = await supabase.from('products')
-              .select('id, depot_stock_quantity, company_id, purchase_price, companies(name)').in('id', lines.map(l => l.productId));
+              .select('id, depot_stock_quantity, company_id, purchase_price').in('id', lines.map(l => l.productId));
             if (freshErr) throw freshErr;
             const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [String(r.id), Number(r.depot_stock_quantity || 0)]));
             const qtyByProduct = new Map<string, number>();
@@ -700,8 +809,12 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             const freshRowsById = new Map<string, any>((freshRows || []).map((r: any) => [String(r.id), r]));
             for (const l of lines) {
               const fr = freshRowsById.get(String(l.productId));
+              const freshCompanyName = companies.find(c =>
+                String(c.id) === String(fr?.company_id || '')
+                || (c._mergedIds || []).includes(String(fr?.company_id || '')))?.name;
               if (fr && String(fr.company_id || '') !== String(selectedCompany.id)
-                && normalizeNameKey(fr.companies?.name) !== normalizeNameKey(selectedCompany.name)) {
+                && !(selectedCompany._mergedIds || []).includes(String(fr.company_id || ''))
+                && normalizeNameKey(freshCompanyName) !== normalizeNameKey(selectedCompany.name)) {
                 throw new Error(`${l.name} এই কোম্পানির পণ্য নয় — পাঠানো/ফেরত দেওয়া যাবে না`);
               }
               if (fr && toMoney(fr.purchase_price) <= 0) {
@@ -841,57 +954,32 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         }
         fetchData();
       } else {
-        // ডেমো: লোকাল ledger/স্টক/বাকি আপডেট।
-        const newRows: any[] = [];
-        if (actionModal === 'direct_delivery' || actionModal === 'damage_return') {
-          lines.forEach((l, i) => newRows.push({
-            id: `${Date.now()}-${i}`,
-            entry_type: actionModal, category: actionModal,
-            return_source: actionModal === 'damage_return' ? 'depot' : null,
-            dealer_id: actionModal === 'direct_delivery' && destType === 'dealer' ? actionForm.dealerId : null,
-            product_id: l.productId, quantity: l.quantity, amount: l.total,
-            notes: [destinationLabel, `পণ্য: ${l.name}`, `পরিমাণ: ${l.quantity} × ৳${l.rate}`, actionForm.notes].filter(Boolean).join(' | '),
-            entry_date: today,
-          }));
-          setDepotProducts(prev => prev.map((prod: any) => {
-            const qty = lines.filter(l => String(l.productId) === String(prod.id)).reduce((sum, l) => sum + l.quantity, 0);
-            return qty > 0 ? { ...prod, depot_stock_quantity: Math.max(0, Number(prod.depot_stock_quantity || 0) - qty) } : prod;
-          }));
-          if (actionModal === 'direct_delivery' && destType === 'dealer' && actionForm.dealerId) {
-            setDepotDealers(prev => prev.map(d => d.id === actionForm.dealerId ? { ...d, due_balance: Number(d.due_balance || 0) + total } : d));
-          }
-        } else if (actionModal === 'payment') {
-          newRows.push({
-            id: Date.now().toString(), entry_type: 'payment', category: 'payment',
-            payment_method: paymentMethod, quantity: 0, amount: amt,
-            notes: [`মাধ্যম: ${paymentMethodLabel(paymentMethod)}`, actionForm.notes].filter(Boolean).join(' | '),
-            entry_date: paymentDate || today,
-          });
-          const demoNewDue = Math.round(Number(selectedCompany.due_balance || 0)) - amt;
-          paymentNewDue = demoNewDue;
-          setSelectedCompany({ ...selectedCompany, due_balance: demoNewDue });
-          setCompanies(prev => prev.map(c => c.id === selectedCompany.id ? { ...c, due_balance: demoNewDue } : c));
-          // store-এও পেমেন্ট লেখা হয় (কোম্পানির বাকি কমে, ক্রয়ের
-          // বাকিতে প্রয়োগ হয়; ক্যাশবক্সে যায় না — নিয়ম)। পেজের
-          // নিজের লেজার/নিট আপডেট উপরে আগের মতোই থাকে।
-          if (demoCompaniesList.some((c: any) => String(c.id) === String(selectedCompany.id))) {
-            demoCollectOrPayDue({
-              kind: 'company', partyId: String(selectedCompany.id), amount: amt, isDepot: true,
-              note: [`মাধ্যম: ${paymentMethodLabel(paymentMethod)}`, actionForm.notes].filter(Boolean).join(' | '),
-            });
-          }
-        } else if (actionModal === 'commission') {
-          newRows.push({
-            id: Date.now().toString(), entry_type: 'commission', category: 'ton_commission',
-            quantity: commissionQty, amount: amt,
-            notes: [`টন কমিশন: ${commissionQty} টন × ৳${commissionRate}/টন`, actionForm.notes].filter(Boolean).join(' | '),
-            entry_date: today,
-          });
-        }
-        setDemoLedgerMap(prev => ({ ...prev, [selectedCompany.id]: [...newRows, ...(prev[selectedCompany.id] || [])] }));
-        // ডেমোতে সঙ্গে সঙ্গে প্রতিফলন: প্রোফাইলের লেজার/মোট পেমেন্ট/পাওনা
-        // effect-এর অপেক্ষা না করে এখনই আপডেট (ক্যাশবক্সে যাবে না — নিয়ম)।
-        setCompanyLedger(prev => [...newRows, ...prev]);
+        // ডেমো: সব লেখা store-এ (ledger/স্টক/ডিলার বাকি/কোম্পানি বাকি)
+        // — পেজ-লোকাল ledger নয়।
+        const result = demoRecordCompanyAction({
+          companyId: String(selectedCompany.id),
+          type: actionModal,
+          lines: lines.map(l => ({ productId: l.productId, name: l.name, quantity: l.quantity, rate: l.rate, total: l.total })),
+          dealerId: actionModal === 'direct_delivery' && destType === 'dealer' ? actionForm.dealerId : undefined,
+          destinationLabel,
+          amount: amt,
+          quantity: commissionQty,
+          rate: commissionRate,
+          notes: actionModal === 'payment'
+            ? [`মাধ্যম: ${paymentMethodLabel(paymentMethod)}`, actionForm.notes].filter(Boolean).join(' | ')
+            : actionModal === 'commission'
+              ? [`টন কমিশন: ${commissionQty} টন × ৳${commissionRate}/টন`, actionForm.notes].filter(Boolean).join(' | ')
+              : actionForm.notes,
+          paymentMethod,
+          entryDate: actionModal === 'payment' ? (paymentDate || today) : today,
+        });
+        if (actionModal === 'payment') paymentNewDue = result.newDue;
+        const storeCompany = demoCompaniesList.find((c: any) => String(c.id) === String(selectedCompany.id));
+        if (storeCompany) setSelectedCompany({ ...selectedCompany, due_balance: result.newDue });
+        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
+        setDepotProducts(demoDepotProductRows());
+        setDepotDealers(demoDepotDealers.map((d: any) => ({ ...d })));
+        setCompanyLedger(demoCompanyLedgerRows(selectedCompany.id));
       }
 
       if (actionModal === 'payment' && paymentNewDue !== null) {
@@ -924,10 +1012,11 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   // Wave 2 (7b): শুধু এই কোম্পানির পণ্যই ধরা হয় — কোম্পানি ছাড়া পণ্য
   // (company_id খালি) আগে ভুল করে সব কোম্পানির ভ্যালুতে যোগ হতো।
   const companyStockValue = isDemoMode
-    ? demoCompanyStats.currentStockValue
+    ? demoCompanyStockValue(selectedCompany?.name || '')
     : stockValueOf(
-        depotProducts.filter(p => normalizeNameKey(p.companies?.name) === normalizeNameKey(selectedCompany?.name)
-          || String(p.company_id || '') === String(selectedCompany?.id || '')),
+        depotProducts.filter(p => String(p.company_id || '') === String(selectedCompany?.id || '')
+          || (selectedCompany?._mergedIds || []).includes(String(p.company_id || ''))
+          || (!p.company_id && normalizeNameKey(p.companies?.name) === normalizeNameKey(selectedCompany?.name))),
         'depot',
       );
 
@@ -945,23 +1034,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   // নিট অবস্থা: পাওনা − বাকি (অগ্রিম থাকলে due ঋণাত্মক, নিট বাড়ে)।
   const netPosition = pawna.net - companyDueRaw;
 
-  // ✅ সাপ্লায়ারের সংক্ষিপ্ত হিসাব — রিয়েল মোডে purchases থেকে, ডেমোতে ডেমো স্ট্যাট
-  const supplierTotalPurchased = isDemoMode
-    ? demoSupplierStats.totalPurchased
-    : supplierPurchases.reduce((sum, p) => sum + Number(p.total_amount || 0), 0);
-
-  const supplierTotalDue = isDemoMode
-    ? demoSupplierStats.totalDue
-    : supplierPurchases.reduce((sum, p) => sum + Number(p.due_amount || 0), 0);
-
-  // Wave 2 (7e): সাপ্লায়ার প্রোফাইলের বাকি due_balance থেকেই দেখানো হয় —
-  // পূর্বের বাকি ও অগ্রিম (ঋণাত্মক বাকি) এতে ধরা থাকে।
-  const supplierDueRaw = isDemoMode
-    ? demoSupplierStats.totalDue
-    : Math.round(Number(selectedSupplier?.due_balance || 0));
+  // ✅ সাপ্লায়ারের সংক্ষিপ্ত হিসাব — মোট ক্রয় দলিল থেকে (ডেমোতেও store-এর
+  // ক্রয়), কিন্তু মোট বাকি সবসময় due_balance থেকে: দলিলের due_amount
+  // যোগ করলে পূর্বের বাকি/অগ্রিম/ম্যানুয়াল বাকি বাদ পড়ে বা দ্বিগুণ হয়।
+  const supplierTotalPurchased = supplierPurchases.reduce((sum, p) => sum + Number(p.total_amount || 0), 0);
+  const supplierDueRaw = Math.round(Number(selectedSupplier?.due_balance || 0));
 
   // Wave 2 (7f): কমিশন মডালে দেখানো স্বয়ংক্রিয় হিসাব (সেভ করা রেট থেকে)।
-  const commissionQtyShown = Math.max(0, Math.floor(Number(actionForm.quantity) || 0));
+  const commissionQtyShown = Math.max(0, Math.round((Number(actionForm.quantity) || 0) * 1000) / 1000);
   const commissionRateShown = commissionQtyShown <= 100
     ? Number(selectedCompany?.commission_rate_upto_100 || 0)
     : Number(selectedCompany?.commission_rate_above_100 || 0);
@@ -1007,6 +1087,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         // প্রয়োগ হওয়া পেমেন্টগুলো আগের paid/due-তে ফিরিয়ে নেওয়া হয়
         // (প্রতিটি ফেরতই এই ফাইলে আগেই থাকা একটিমাত্র update)।
         const applied: { id: string; paid: number; due: number }[] = [];
+        const allocations: { doc_id: string; amount: number }[] = [];
+        let supplierPrevDue: number | null = null;
         try {
           // M-20: তাজা বাকি + তাজা ক্রয় তালিকা পড়ে তারপর প্রয়োগ।
           const [{ data: supRow, error: supRowErr }, { data: freshPurs, error: freshPurErr }] = await Promise.all([
@@ -1031,14 +1113,35 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             }).eq('id', pur.id);
             if (purErr) throw purErr;
             applied.push({ id: pur.id, paid: prevPaid, due });
+            allocations.push({ doc_id: String(pur.id), amount: pay });
             remaining -= pay;
           }
 
           // Wave 2 (7e): বাকির বেশি দিলে বাড়তি টাকা অগ্রিম থাকে (ঋণাত্মক বাকি);
           // ক্রয়ের বাকিতে শুধু বাকি পর্যন্তই প্রয়োগ হয়, বাড়তি অগ্রিমে যায়।
           const newDue = freshDue - amt;
+          supplierPrevDue = freshDue;
           const { error: supErr } = await supabase.from('suppliers').update({ due_balance: newDue }).eq('id', selectedSupplier.id);
           if (supErr) throw supErr;
+
+          // পরিশোধের রেকর্ড (SQL 10): ক্যাশবক্সে টাকা পরিশোধের
+          // তারিখেই উঠবে, মূল ক্রয়ের তারিখে নয়। টেবিল না থাকলে
+          // পেমেন্ট থাকে, শুধু ক্যাশবক্সে ক্রয়ের তারিখে ওঠে।
+          const recId = await insertDuePayment({
+            businessId: activeBusiness.id,
+            isDepot: true,
+            partyKind: 'supplier',
+            partyId: selectedSupplier.id,
+            partyName: selectedSupplier.name,
+            direction: 'out',
+            amount: amt,
+            allocations,
+            paymentDate: localDateStr(),
+            note: 'সাপ্লায়ার পেমেন্ট (কোম্পানি পেজ)',
+          });
+          if (!recId) {
+            showToast('পেমেন্ট হয়েছে, কিন্তু পরিশোধের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল ক্রয়ের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।', 'error');
+          }
 
           await fetchSupplierPurchases(selectedSupplier.id);
           await fetchData();
@@ -1047,17 +1150,22 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           for (const a of applied) {
             await supabase.from('purchases').update({ paid_amount: a.paid, due_amount: a.due }).eq('id', a.id);
           }
+          if (supplierPrevDue !== null) {
+            await supabase.from('suppliers').update({ due_balance: supplierPrevDue }).eq('id', selectedSupplier.id);
+          }
           throw stepErr;
         }
       } else {
-        // Wave 2 (7e): বাকির বেশি দিলে বাড়তি টাকা অগ্রিম থাকে (ঋণাত্মক বাকি)।
-        const newDue = Math.round(Number(selectedSupplier.due_balance || 0)) - amt;
-        setSuppliers(prev => prev.map(s => s.id === selectedSupplier.id ? { ...s, due_balance: newDue } : s));
-        setSelectedSupplier({ ...selectedSupplier, due_balance: newDue });
-        // store-এও পরিশোধ লেখা হয় — ডিপো ক্যাশবক্সে ওঠে।
-        if (demoSuppliers.some((s: any) => String(s.id) === String(selectedSupplier.id))) {
-          demoCollectOrPayDue({ kind: 'supplier', partyId: String(selectedSupplier.id), amount: amt, isDepot: true });
+        // ডেমো store-এ পরিশোধ (বাকির বেশি দিলে বাড়তি অগ্রিম থাকে);
+        // ডিপো ক্যাশবক্সে ওঠে। পেজের তালিকা store থেকেই তাজা হয়।
+        if (!demoSuppliers.some((x: any) => String(x.id) === String(selectedSupplier.id))) {
+          demoUpsertSupplier({ ...selectedSupplier });
         }
+        demoCollectOrPayDue({ kind: 'supplier', partyId: String(selectedSupplier.id), amount: amt, isDepot: true });
+        const fresh = demoSuppliers.find((x: any) => String(x.id) === String(selectedSupplier.id));
+        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
+        if (fresh) setSelectedSupplier({ ...selectedSupplier, due_balance: Math.round(Number(fresh.due_balance || 0)) });
+        setSupplierPurchases(demoSupplierPurchases(selectedSupplier.id));
       }
 
       showToast('পেমেন্ট সফলভাবে সেভ হয়েছে!');
@@ -1077,24 +1185,21 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
   // --- কোম্পানি সেভ ---
   const handleSaveCompany = async () => {
-    if (!companyForm.name || !companyForm.commission) return showToast('কোম্পানির নাম এবং কমিশন % আবশ্যক', 'error');
+    if (!companyForm.name) return showToast('কোম্পানির নাম আবশ্যক', 'error');
     setIsSaving(true);
     try {
       const editing = editingCompany;
-      let uploadedImageUrl = editing ? (editing.image_url || '') : '';
-      let uploadedDocKey = editing?.documents ? (editing.documents[0] || '') : '';
+      let uploadedImageUrl = companyUploads.existingLogo;
+      let uploadedDocImage = companyUploads.existingDocImage;
+      let uploadedDocKey = companyUploads.existingDoc;
 
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
-        if (companyImage) uploadedImageUrl = await uploadImageToSupabase(companyImage, 'companies');
-        
-        if (companyDoc) {
-          if (companyDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(companyDoc);
-            uploadedDocKey = fileKey; 
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(companyDoc, 'companies_docs'); // ধাপ ৫: প্রোফাইল ছবি/লোগো নয় 
-          }
+        if (companyUploads.logoFile) uploadedImageUrl = await uploadImageToSupabase(companyUploads.logoFile, 'companies');
+        if (companyUploads.docImageFile) uploadedDocImage = await uploadImageToSupabase(companyUploads.docImageFile, 'companies_docs');
+        if (companyUploads.docFile) {
+          const { fileKey } = await uploadPdfToUpstash(companyUploads.docFile);
+          uploadedDocKey = fileKey;
         }
 
         const companyData = {
@@ -1134,6 +1239,10 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         // লিস্ট থেকে এডিট করলে লিস্টেই থাকা হয়; প্রোফাইল থেকে করলে প্রোফাইলে।
         if (data && (!editing || selectedCompany?.id === editing.id)) setSelectedCompany(data);
       } else {
+        // Demo: আসল DB/স্টোরেজে লেখা নয় — শুধু এই সেশনের preview।
+        if (companyUploads.logoFile) uploadedImageUrl = URL.createObjectURL(companyUploads.logoFile);
+        if (companyUploads.docImageFile) uploadedDocImage = URL.createObjectURL(companyUploads.docImageFile);
+        if (companyUploads.docFile) uploadedDocKey = URL.createObjectURL(companyUploads.docFile);
         const newC: Company = {
           ...(editing || {}),
           ...companyForm,
@@ -1155,7 +1264,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           monthly_rent: toMoney(companyForm.monthly_rent),
           monthly_loading_fee: toMoney(companyForm.monthly_loading_fee),
           image_url: uploadedImageUrl, 
-          documents: uploadedDocKey ? [uploadedDocKey] : [] 
+          documents: buildCompanyDocuments(uploadedDocImage, uploadedDocKey) 
         };
         if (editing) {
           setCompanies(prev => prev.map(c => c.id === editing.id ? newC : c));
@@ -1164,17 +1273,16 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           setCompanies([newC, ...companies]);
           setSelectedCompany(newC);
         }
-        // store-এও রাখা হয়, যাতে পরে এই কোম্পানির পেমেন্ট/বাকি
-        // store-এর হিসাবেই যায়।
-        const storeCompany: any = demoCompaniesList.find((c: any) => String(c.id) === String(newC.id));
-        if (storeCompany) Object.assign(storeCompany, newC);
-        else demoCompaniesList.unshift({ ...newC } as any);
+        // store-এ লেখা হয় (notifyসহ), যাতে পরে এই কোম্পানির
+        // পেমেন্ট/বাকি/ফি store-এর হিসাবেই যায়; তালিকা dedupe করে তাজা।
+        demoUpsertCompany({ ...newC });
+        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
       }
       
       showToast(editingCompany ? 'কোম্পানি এডিট সেভ হয়েছে!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!');
       setShowCompanyModal(false);
       setIsEditingCompany(false); setEditingCompany(null);
-      setCompanyImage(null); setCompanyDoc(null);
+      setCompanyUploads(emptyCompanyUploads());
     } catch (error: any) {
       showToast('সেভ করতে সমস্যা হয়েছে: ' + error.message, 'error');
     } finally {
@@ -1233,9 +1341,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           setSuppliers([newS, ...suppliers]);
           setSelectedSupplier(newS);
         }
-        const storeSupplier: any = demoSuppliers.find((s: any) => String(s.id) === String(newS.id));
-        if (storeSupplier) Object.assign(storeSupplier, newS);
-        else demoSuppliers.unshift({ ...newS } as any);
+        demoUpsertSupplier({ ...newS });
+        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
       }
       
       showToast(editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!');
@@ -1263,7 +1370,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       monthly_loading_fee: (c.monthly_loading_fee ?? '').toString()
     });
     setIsEditingCompany(true); setEditingCompany(c);
-    setCompanyImage(null); setCompanyDoc(null);
+    const parsedDocs = parseCompanyDocuments(c.documents);
+    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc });
     setShowCompanyModal(true);
   };
 
@@ -1285,9 +1393,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     }
     const msg = String(error.message || '');
     if (/deleted_at/.test(msg) || error.code === 'PGRST204' || error.code === '42703') {
-      const { error: delErr } = await supabase.from(table).delete().eq('id', id);
-      if (delErr) throw delErr;
-      return false;
+      throw new Error('রিসাইকেল বিনের ব্যবস্থা এখনো চালু হয়নি — SQL ১১ চালান, তারপর ডিলিট হবে। স্থায়ীভাবে মোছা হয়নি।');
     }
     throw error;
   };
@@ -1300,10 +1406,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       let soft = true;
       if (isDemoMode) {
-        setCompanies(prev => prev.filter(c => c.id !== target.id));
-        const storeIdx = demoCompaniesList.findIndex((c: any) => String(c.id) === String(target.id));
-        if (storeIdx >= 0) demoCompaniesList.splice(storeIdx, 1);
-        setDemoLedgerMap(prev => { const next = { ...prev }; delete next[target.id]; return next; });
+        demoDeleteCompany(target.id);
+        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
       } else {
         soft = await softDeleteRow('companies', target.id);
         setCompanies(prev => prev.filter(c => c.id !== target.id));
@@ -1312,7 +1416,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       if (selectedCompany?.id === target.id) setSelectedCompany(null);
       setPendingFees(prev => prev.filter(f => f.companyId !== target.id));
       setDeleteTarget(null);
-      showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`);
+      showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`);
     } catch (error: any) { showToast('মুছতে সমস্যা: ' + error.message, 'error'); } finally { setIsDeleting(false); }
   };
 
@@ -1324,9 +1428,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       let soft = true;
       if (isDemoMode) {
-        setSuppliers(prev => prev.filter(x => x.id !== target.id));
-        const storeIdx = demoSuppliers.findIndex((s: any) => String(s.id) === String(target.id));
-        if (storeIdx >= 0) demoSuppliers.splice(storeIdx, 1);
+        demoDeleteSupplier(target.id);
+        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
       }
       else {
         soft = await softDeleteRow('suppliers', target.id);
@@ -1335,7 +1438,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       }
       if (selectedSupplier?.id === target.id) setSelectedSupplier(null);
       setDeleteTarget(null);
-      showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`);
+      showToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`);
     } catch (error: any) { showToast('মুছতে সমস্যা: ' + error.message, 'error'); } finally { setIsDeleting(false); }
   };
 
@@ -1345,7 +1448,15 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   // Wave 2 (7i) — তালিকাগুলোতে পেজিনেশন (২০টি করে)।
   const { page: compPage, setPage: setCompPage, totalPages: compTotalPages, pagedItems: pagedCompanies } = usePagination(filteredCompanies, `${activeTab}|${searchQuery}`);
   const { page: supPage, setPage: setSupPage, totalPages: supTotalPages, pagedItems: pagedSuppliers } = usePagination(filteredSuppliers, `${activeTab}|${searchQuery}`);
-  const { page: ledgerPage, setPage: setLedgerPage, totalPages: ledgerTotalPages, pagedItems: pagedCompanyLedger } = usePagination(companyLedger, selectedCompany?.id || '');
+  // ধাপ E — খাত-ফিল্টার: মাল গ্রহণ / মাল পাঠানো / পেমেন্ট আলাদা,
+  // বাকি সব খাত (কমিশন/ভাড়া/বেতন/ড্যামেজ/সমন্বয় ইত্যাদি) 'অন্যান্য'।
+  const filteredCompanyLedger = companyLedger.filter(item => {
+    if (ledgerFilter === 'all') return true;
+    const cat = ledgerCategory(item);
+    if (ledgerFilter === 'other') return !['goods_receipt', 'direct_delivery', 'payment'].includes(cat);
+    return cat === ledgerFilter;
+  });
+  const { page: ledgerPage, setPage: setLedgerPage, totalPages: ledgerTotalPages, pagedItems: pagedCompanyLedger } = usePagination(filteredCompanyLedger, `${selectedCompany?.id || ''}|${ledgerFilter}`);
   const { page: purPage, setPage: setPurPage, totalPages: purTotalPages, pagedItems: pagedPurchases } = usePagination(supplierPurchases, selectedSupplier?.id || '');
 
   return (
@@ -1397,6 +1508,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           </div>
         )}
 
+        {loadWarning && (
+          <div className="bg-red-50 border border-red-300 rounded-xl px-3 py-2 flex items-start gap-2 shrink-0">
+            <AlertTriangle size={16} className="text-red-600 shrink-0 mt-0.5"/>
+            <p className="flex-1 text-[11px] font-bold text-red-900 leading-relaxed">{loadWarning}</p>
+            <button onClick={() => setLoadWarning(null)} className="p-0.5 text-red-700 shrink-0" aria-label="বন্ধ করুন"><X size={14}/></button>
+          </div>
+        )}
+
         {/* ==================== লিস্ট ভিউ ==================== */}
         {!selectedCompany && !selectedSupplier && (
           <>
@@ -1425,7 +1544,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 {companyView === 'list' ? (
                 <div className="flex flex-col gap-1.5">
                   {pagedCompanies.map(c => {
-                    const pawnaNet = isDemoMode ? pawnaBreakdownOf(demoLedgerMap[c.id] || []).net : (companyPawnaMap[c.id] || 0);
+                    const pawnaNet = isDemoMode ? demoCompanyPawnaNet(c.id) : (companyPawnaMap[c.id] || 0);
                     const dueRaw = Math.round(Number(c.due_balance || 0));
                     const net = companyNetDisplay(pawnaNet, dueRaw);
                     return (
@@ -1438,8 +1557,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       <p className="text-[11px] text-da-textMuted truncate mt-0.5">যোগাযোগ: {c.contact_person || 'নেই'}{c.phone ? ` • ${c.phone}` : ''}</p>
                       <div className="grid grid-cols-2 gap-1 mt-1.5 border-t border-da-cardBorder/50 pt-1.5 text-[11px] font-bold">
                         <div className="flex flex-col"><span className="text-da-textMuted">{net.label}</span><span className={net.cls}>৳{formatMoney(net.value)}</span></div>
-                        <div className="flex flex-col"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStats.currentStockValue : (companyStockMap[normalizeNameKey(c.name)] || 0))}</span></div>
-                        <p className="col-span-2 text-[10px] font-normal text-da-textMuted">হিসাব: {netBreakdownText(pawnaNet, dueRaw)} = নিট ৳{formatMoney(net.value)}{net.net > 0 ? ' (আমি পাব, বাকি দিতে হবে না)' : net.net < 0 ? ' (আমাকে দিতে হবে)' : ''}। ড্যাশবোর্ডের দেনা মালের বাকির মোট, এখানে পাওনা মিলিয়ে নিট।</p>
+                        <div className="flex flex-col"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStockValue(c.name) : (companyStockMap[c.id] || 0))}</span></div>
+                        <p className="col-span-2 text-[10px] font-normal text-da-textMuted flex items-center gap-1">হিসাব: {netBreakdownText(pawnaNet, dueRaw)} = নিট ৳{formatMoney(net.value)} <InfoTip text="ড্যাশবোর্ডের দেনা মালের বাকির মোট; এখানে পাওনা মিলিয়ে নিট দেখানো হয়। নিট ধনাত্মক হলে আমি পাব, বাকি দিতে হবে না; ঋণাত্মক হলে আমাকে দিতে হবে।" /></p>
                       </div>
                       <div className="flex gap-1.5 mt-1.5">
                         <button onClick={(e) => { e.stopPropagation(); openEditCompany(c); }} className="flex items-center gap-1 text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md text-[11px] font-bold active:scale-95 transition"><Edit3 size={12}/> এডিট</button>
@@ -1453,7 +1572,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 ) : (
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                   {pagedCompanies.map(c => {
-                    const pawnaNet = isDemoMode ? pawnaBreakdownOf(demoLedgerMap[c.id] || []).net : (companyPawnaMap[c.id] || 0);
+                    const pawnaNet = isDemoMode ? demoCompanyPawnaNet(c.id) : (companyPawnaMap[c.id] || 0);
                     const dueRaw = Math.round(Number(c.due_balance || 0));
                     const net = companyNetDisplay(pawnaNet, dueRaw);
                     return (
@@ -1465,7 +1584,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     <p className="text-[11px] text-da-textMuted truncate w-full">যোগাযোগ: {c.contact_person || 'নেই'}{c.phone ? ` • ${c.phone}` : ''}</p>
                     <div className="w-full border-t border-da-cardBorder/50 pt-1.5 flex flex-col gap-0.5 text-[11px] font-bold">
                       <div className="flex justify-between"><span className="text-da-textMuted">{net.label}</span><span className={net.cls}>৳{formatMoney(net.value)}</span></div>
-                      <div className="flex justify-between"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStats.currentStockValue : (companyStockMap[normalizeNameKey(c.name)] || 0))}</span></div>
+                      <div className="flex justify-between"><span className="text-da-textMuted">স্টক মূল্য</span><span className="text-da-textDark">৳{formatMoney(isDemoMode ? demoCompanyStockValue(c.name) : (companyStockMap[c.id] || 0))}</span></div>
                       <p className="text-[10px] font-normal text-da-textMuted text-left">হিসাব: {netBreakdownText(pawnaNet, dueRaw)} = নিট ৳{formatMoney(net.value)}</p>
                     </div>
                     <div className="flex gap-1.5 w-full">
@@ -1564,9 +1683,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   <p>লোডিং/টন (তথ্য): <span className="text-da-depotBlue">৳{toBangla(selectedCompany.loading_unloading_rate_per_ton)}</span></p>
                   <p>ডিপো ভাড়া (মাসিক): <span className="text-da-depotBlue">৳{formatMoney(selectedCompany.default_warehouse_rent ?? 0)}</span></p>
                   <p>ম্যানেজার বেতন (মাসিক): <span className="text-da-depotBlue">৳{formatMoney(selectedCompany.default_manager_salary ?? 0)}</span></p>
-                  <p>নির্ধারিত কমিশন (মাসিক): <span className="text-da-depotBlue">৳{formatMoney(selectedCompany.monthly_fixed_commission ?? 0)}</span></p>
-                  <p>ভাড়া (মাসিক): <span className="text-da-depotBlue">৳{formatMoney(selectedCompany.monthly_rent ?? 0)}</span></p>
-                  <p>লোডিং ফি (মাসিক): <span className="text-da-depotBlue">৳{formatMoney(selectedCompany.monthly_loading_fee ?? 0)}</span></p>
                 </div>
               </div>
 
@@ -1574,11 +1690,19 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 <div className="bg-da-depotBg px-2 py-1.5 rounded-lg border border-da-cardBorder text-left flex items-start gap-1.5">
                   <FileText size={14} className="text-da-depotNavy shrink-0 mt-0.5" />
                   <div className="flex flex-wrap gap-1.5 overflow-x-auto">
-                    {selectedCompany.documents.map((doc, idx) => (
-                      <button key={idx} onClick={() => handleViewDocument(doc)} disabled={loadingDocKey === doc} className="text-[11px] font-bold text-da-depotBlue bg-white px-2 py-1 rounded border border-da-cardBorder whitespace-nowrap flex items-center gap-1 active:scale-95 transition">
-                        {loadingDocKey === doc ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} ডকুমেন্ট দেখুন
-                      </button>
-                    ))}
+                    {selectedCompany.documents.map((doc, idx) => {
+                      const isImg = String(doc).startsWith('img:');
+                      const value = String(doc).replace(/^(img|doc):/, '');
+                      return isImg ? (
+                        <button key={idx} onClick={() => handleViewDocument(value)} className="block">
+                          <img src={value} alt="কাগজপত্রের ছবি" className="w-16 h-16 object-cover rounded-lg border border-da-cardBorder" />
+                        </button>
+                      ) : (
+                        <button key={idx} onClick={() => handleViewDocument(value)} disabled={loadingDocKey === value} className="text-[11px] font-bold text-da-depotBlue bg-white px-2 py-1 rounded border border-da-cardBorder whitespace-nowrap flex items-center gap-1 active:scale-95 transition">
+                          {loadingDocKey === value ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} ডকুমেন্ট দেখুন
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1620,7 +1744,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   <span className={`text-[11px] font-bold mb-0.5 ${netPosition >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{companyNetDisplay(receivableFromCompany, companyDueRaw).label}</span>
                   <span className={`font-black text-sm ${netPosition >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>৳ {toBangla(Math.abs(netPosition))}</span>
                 </div>
-                <p className="col-span-2 lg:col-span-3 text-[11px] font-bold text-da-textMuted bg-da-depotBg border border-da-cardBorder rounded-lg px-2 py-1.5">হিসাব: {netBreakdownText(receivableFromCompany, companyDueRaw)} = নিট ৳{formatMoney(Math.abs(netPosition))}{netPosition > 0 ? ' — আমি পাব, আলাদা করে বাকি দিতে হবে না' : netPosition < 0 ? ' — আমাকে দিতে হবে' : ''}। কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না; পেমেন্টে মালের বাকি কমে/অগ্রিম বাড়ে বলে নিট সঙ্গে সঙ্গে বদলায়।</p>
+                <p className="col-span-2 lg:col-span-3 text-[11px] font-bold text-da-textMuted bg-da-depotBg border border-da-cardBorder rounded-lg px-2 py-1.5 flex items-center gap-1">হিসাব: {netBreakdownText(receivableFromCompany, companyDueRaw)} = নিট ৳{formatMoney(Math.abs(netPosition))} <InfoTip text="নিট ধনাত্মক হলে আমি পাব, আলাদা করে বাকি দিতে হবে না; ঋণাত্মক হলে আমাকে দিতে হবে। কোম্পানি পেমেন্ট ক্যাশবক্সে যায় না; পেমেন্টে মালের বাকি কমে/অগ্রিম বাড়ে বলে নিট সঙ্গে সঙ্গে বদলায়।" /></p>
                 {/* পাওনা খাত অনুযায়ী ভাঙন */}
                 <div className="col-span-2 bg-da-depotBg p-2.5 rounded-lg border border-da-cardBorder">
                   <p className="text-[11px] font-bold text-da-depotNavy mb-1.5 border-b border-da-cardBorder pb-1">পাওনা ভাঙন (খাত অনুযায়ী)</p>
@@ -1659,8 +1783,13 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
             <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-2.5 shrink-0 mt-1">
               <h3 className="font-bold text-[11px] text-da-textDark mb-2 flex items-center gap-1.5 border-b border-da-cardBorder pb-1.5"><Clock size={14} className="text-da-depotBlue"/> সাম্প্রতিক কাজ</h3>
+              <div className="flex gap-1.5 overflow-x-auto scrollbar-hide mb-2">
+                {([['all', 'সব'], ['goods_receipt', 'মাল গ্রহণ'], ['direct_delivery', 'মাল পাঠানো'], ['payment', 'পেমেন্ট'], ['other', 'অন্যান্য']] as const).map(([key, label]) => (
+                  <button key={key} onClick={() => setLedgerFilter(key)} className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap transition ${ledgerFilter === key ? 'bg-da-depotNavy text-white border-da-depotNavy' : 'bg-white text-da-textMuted border-da-cardBorder'}`}>{label}</button>
+                ))}
+              </div>
               <div className="flex flex-col gap-1.5">
-                {companyLedger.length > 0 ? pagedCompanyLedger.map(item => (
+                {filteredCompanyLedger.length > 0 ? pagedCompanyLedger.map(item => (
                   <div
                     key={item.id}
                     onClick={() => setSelectedActivity({
@@ -1699,17 +1828,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       >রিসিট</button>
                     </div>
                   </div>
-                )) : isDemoMode ? demoCompanyActivities.map(activity => (
-                  <div key={activity.id} onClick={() => setSelectedActivity(activity)} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center cursor-pointer active:scale-[0.98] transition-transform">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-7 h-7 rounded-full bg-white border border-da-cardBorder flex items-center justify-center shrink-0">{activity.type === 'মাল গ্রহণ' ? <PackagePlus size={14} className="text-da-depotBlue"/> : activity.type === 'মাল ট্রান্সফার' ? <ArrowRightLeft size={14} className="text-da-depotAmber"/> : <Wallet size={14} className="text-da-green"/>}</div>
-                      <div className="min-w-0"><p className="font-bold text-[11px] text-da-textDark truncate">{activity.type}</p><p className="text-[11px] text-da-textMuted truncate mt-0.5">{activity.date}</p></div>
-                    </div>
-                    <div className="text-right shrink-0 pl-2"><p className="font-black text-[11px] text-da-depotNavy">৳{formatMoney(activity.amount)}</p></div>
-                  </div>
-                )) : <div className="text-center text-[11px] text-da-textMuted py-4">কোনো সাম্প্রতিক কাজ পাওয়া যায়নি।</div>}
+                )) : <div className="text-center text-[11px] text-da-textMuted py-4">{ledgerFilter === 'all' ? 'কোনো সাম্প্রতিক কাজ পাওয়া যায়নি।' : 'এই খাতে কোনো কাজ পাওয়া যায়নি।'}</div>}
               </div>
-              {companyLedger.length > 0 && <Pagination page={ledgerPage} totalPages={ledgerTotalPages} onPageChange={setLedgerPage} />}
+              {filteredCompanyLedger.length > 0 && <Pagination page={ledgerPage} totalPages={ledgerTotalPages} onPageChange={setLedgerPage} />}
             </div>
           </div>
         )}
@@ -1754,7 +1875,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   এই সাপ্লায়ার আগেই সিলেক্ট করা থাকবে। */}
               <button onClick={() => { try { sessionStorage.setItem('depot_stockin_ctx', JSON.stringify({ supplierId: selectedSupplier.id })); } catch { /* ignore */ } onNavigate('purchase'); }} className="bg-da-depotBlue text-white py-2.5 rounded-lg font-bold shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition"><PackagePlus size={16}/> <span className="text-[11px]">মাল গ্রহণ</span></button>
               <button onClick={() => { setSupplierPaymentAmount(''); setShowSupplierPaymentModal(true); }} className="bg-da-green text-white py-2.5 rounded-lg font-bold shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition"><Wallet size={16}/> <span className="text-[11px]">পেমেন্ট</span></button>
-              <button onClick={() => onNavigate('depot')} className="bg-da-depotAmber text-da-depotNavy py-2.5 rounded-lg font-bold shadow-sm flex items-center justify-center gap-1.5 active:scale-95 transition"><ArrowRightLeft size={16}/> <span className="text-[11px]">মাল ট্রান্সফার</span></button>
             </div>
 
             <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-2.5 shrink-0 mt-1">
@@ -1768,15 +1888,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-2.5 shrink-0 mt-1">
               <h3 className="font-bold text-[11px] text-da-textDark mb-2 flex items-center gap-1.5 border-b border-da-cardBorder pb-1.5"><Clock size={14} className="text-da-depotBlue"/> সাম্প্রতিক কাজ</h3>
               <div className="flex flex-col gap-1.5">
-                {isDemoMode ? demoSupplierActivities.map(activity => (
-                  <div key={activity.id} onClick={() => setSelectedActivity(activity)} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center cursor-pointer active:scale-[0.98] transition-transform">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="w-7 h-7 rounded-full bg-white border border-da-cardBorder flex items-center justify-center shrink-0">{activity.type === 'মাল গ্রহণ' ? <PackagePlus size={14} className="text-da-depotBlue"/> : <Wallet size={14} className="text-da-green"/>}</div>
-                      <div className="min-w-0"><p className="font-bold text-[11px] text-da-textDark truncate">{activity.type}</p><p className="text-[11px] text-da-textMuted truncate mt-0.5">{activity.date}</p></div>
-                    </div>
-                    <div className="text-right shrink-0 pl-2"><p className="font-black text-[11px] text-da-depotNavy">৳{formatMoney(activity.amount)}</p></div>
-                  </div>
-                )) : supplierPurchases.length > 0 ? pagedPurchases.map(pur => (
+                {supplierPurchases.length > 0 ? pagedPurchases.map(pur => (
                   <div
                     key={pur.id}
                     onClick={() => setSelectedActivity({
@@ -1816,7 +1928,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               if (activeTab === 'companies') {
                 setCompanyForm({ name: '', commission: '', maxDiscount: '', contactPerson: '', phone: '', phone_2: '', address: '', notes: '', commission_upto_100: '', commission_above_100: '', loading_rate: '', delivery_rate: '', transport_allowance: '', warehouse_rent: '', manager_salary: '', monthly_fixed_commission: '', monthly_rent: '', monthly_loading_fee: '' });
                 setIsEditingCompany(false); setEditingCompany(null);
-                setCompanyImage(null); setCompanyDoc(null);
+                setCompanyUploads(emptyCompanyUploads());
                 setShowCompanyModal(true);
               } else {
                 setSupplierForm({ name: '', phone: '', phone_2: '', address: '', previousDue: '', notes: '' });
@@ -1842,6 +1954,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <CompanyUploads value={companyUploads} onChange={setCompanyUploads} onViewDoc={handleViewDocument} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কোম্পানির নাম *</label><input type="text" value={companyForm.name} onChange={e => setCompanyForm({...companyForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারী</label><input type="text" value={companyForm.contactPerson} onChange={e => setCompanyForm({...companyForm, contactPerson: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -1851,7 +1964,6 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন নম্বর ২</label><input type="tel" inputMode="numeric" value={companyForm.phone_2} onChange={e => setCompanyForm({...companyForm, phone_2: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={companyForm.address} onChange={e => setCompanyForm({...companyForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
-              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন (%) — তথ্যের জন্য; টন কমিশন নিচের রেটে হিসাব হয়</label><input type="number" inputMode="decimal" value={companyForm.commission} onChange={e => setCompanyForm({...companyForm, commission: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
 
               <div className="bg-da-depotBg p-2.5 rounded-xl border border-da-cardBorder mt-1">
                 <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1">কমিশন সেটআপ (৳)</h3>
@@ -1862,7 +1974,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               </div>
 
               <div className="bg-da-depotBg p-2.5 rounded-xl border border-da-cardBorder mt-1">
-                <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1">পরিবহন খরচ (প্রতি টন) — শুধু তথ্যের জন্য, হিসাবে লাগে না</h3>
+                <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1">পরিবহন খরচ (প্রতি টন)</h3>
                 <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">লোডিং</label><input type="number" inputMode="decimal" value={companyForm.loading_rate} onChange={e => setCompanyForm({...companyForm, loading_rate: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডেলিভারি</label><input type="number" inputMode="decimal" value={companyForm.delivery_rate} onChange={e => setCompanyForm({...companyForm, delivery_rate: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -1872,7 +1984,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
               {/* ✅ মাসিক ডিপো ভাড়া ও ম্যানেজার বেতন */}
               <div className="bg-da-depotBg p-2.5 rounded-xl border border-da-cardBorder mt-1">
-                <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1">মাসিক ডিপো ভাতা ও বেতন (৳)</h3>
+                <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1 flex items-center gap-1">মাসিক ডিপো ভাতা ও বেতন (৳) <InfoTip text="ডিপো ভাড়া ও ম্যানেজার বেতন প্রতি মাসে একবার পাওনা খাতে বসবে — পেজ খুললে কোন মাসের কত টাকা তা দেখিয়ে নিশ্চিতকরণ চাওয়া হবে, নীরবে বসবে না।" /></h3>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                   <div>
                     <label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডিপো ভাড়া (মাসিক)</label>
@@ -1885,39 +1997,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 </div>
               </div>
 
-              {/* আপডেট ২ — মাসিক নির্ধারিত ফি (নিশ্চিতকরণসহ মাসে একবার পাওনা খাতে বসে) */}
-              <div className="bg-da-depotBg p-2.5 rounded-xl border border-da-cardBorder mt-1">
-                <h3 className="text-[11px] font-bold text-da-depotNavy mb-2 border-b border-da-cardBorder pb-1">মাসিক নির্ধারিত ফি (৳)</h3>
-                <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
-                  <div>
-                    <label className="text-[11px] font-bold text-da-textMuted mb-1 block">নির্ধারিত কমিশন</label>
-                    <input type="number" inputMode="decimal" value={companyForm.monthly_fixed_commission} onChange={e => setCompanyForm({...companyForm, monthly_fixed_commission: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm font-bold outline-none focus:border-da-depotBlue bg-white" />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-da-textMuted mb-1 block">ভাড়া</label>
-                    <input type="number" inputMode="decimal" value={companyForm.monthly_rent} onChange={e => setCompanyForm({...companyForm, monthly_rent: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm font-bold outline-none focus:border-da-depotBlue bg-white" />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-da-textMuted mb-1 block">লোডিং ফি</label>
-                    <input type="number" inputMode="decimal" value={companyForm.monthly_loading_fee} onChange={e => setCompanyForm({...companyForm, monthly_loading_fee: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm font-bold outline-none focus:border-da-depotBlue bg-white" />
-                  </div>
-                </div>
-                <p className="text-[11px] text-da-textMuted mt-1.5">ডিপো ভাড়া ও ম্যানেজার বেতনসহ এই ফিগুলো প্রতি মাসে একবার পাওনা খাতে বসবে — পেজ খুললে কোন মাসের কত টাকা তা দেখিয়ে নিশ্চিতকরণ চাওয়া হবে, নীরবে বসবে না।</p>
-              </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                <button onClick={() => companyImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <ImageIcon size={18} className={companyImage ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{companyImage ? companyImage.name : (editingCompany?.image_url ? 'লোগো পরিবর্তন করুন' : 'কোম্পানির লোগো')}</span>
-                </button>
-                <input type="file" ref={companyImageInputRef} onChange={e => setCompanyImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                
-                <button onClick={() => companyDocInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <FileText size={18} className={companyDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{companyDoc ? companyDoc.name : (editingCompany?.documents?.length ? 'ডকুমেন্ট পরিবর্তন করুন' : 'ডকুমেন্ট (PDF)')}</span>
-                </button>
-                <input type="file" ref={companyDocInputRef} onChange={e => setCompanyDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
@@ -2007,6 +2087,23 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 কোম্পানি: {selectedCompany.name}
               </div>
 
+              {/* ধাপ E — মাল পাঠানো/ড্যামেজ মডালে কোম্পানির কাছে পাওনা ও
+                  নিট হিসাব: প্রোফাইলের হিসাব করা মানই (receivableFromCompany/
+                  netPosition), নতুন হিসাব নয়। */}
+              {(actionModal === 'direct_delivery' || actionModal === 'damage_return') && (
+                <div className="bg-white p-2.5 rounded-lg border border-da-cardBorder flex flex-col gap-1">
+                  <div className="flex justify-between text-[11px] font-bold">
+                    <span className="text-da-textMuted">কোম্পানির কাছে পাওনা (পাওনা খাতের নিট)</span>
+                    <span className={receivableFromCompany < 0 ? 'text-da-red' : 'text-emerald-700'}>৳{formatMoney(receivableFromCompany)}</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] font-bold">
+                    <span className="text-da-textMuted">{companyNetDisplay(receivableFromCompany, companyDueRaw).label}</span>
+                    <span className={companyNetDisplay(receivableFromCompany, companyDueRaw).cls}>৳{formatMoney(Math.abs(netPosition))}</span>
+                  </div>
+                  <p className="text-[11px] font-bold text-da-textMuted">হিসাব: {netBreakdownText(receivableFromCompany, companyDueRaw)} = নিট ৳{formatMoney(Math.abs(netPosition))}{netPosition > 0 ? ' — আমি পাব' : netPosition < 0 ? ' — আমাকে দিতে হবে' : ''}।</p>
+                </div>
+              )}
+
               {actionModal === 'damage_return' && (
                 <div className="bg-red-50 p-2 rounded-lg border border-red-200 text-[11px] font-bold text-red-700">
                   ড্যামেজ রিটার্ন শুধু ডিপো স্টক থেকে হবে — স্টক কমবে, মূল্য ক্রয়মূল্য (purchase price) দিয়ে পাওনা খাতে যোগ হবে।
@@ -2042,7 +2139,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                           <option key={d.id} value={d.id}>{d.name}</option>
                         ))}
                       </select>
-                      <p className="text-[11px] text-da-textMuted mt-1">শুধু এই ডিপোর স্টক কমবে; গন্তব্য ডিপোর হিসাব এখানে হবে না।</p>
+                      <InfoTip text="শুধু এই ডিপোর স্টক কমবে; গন্তব্য ডিপোর হিসাব এখানে হবে না।" />
                     </div>
                   )}
                 </>
@@ -2064,7 +2161,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                             className="flex-1 min-w-0 border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"
                           >
                             <option value="">-- পণ্য সিলেক্ট করুন --</option>
-                            {depotProducts.filter((p: any) => isDemoMode || String(p.company_id || '') === String(selectedCompany.id)).map((prodOption: any) => (
+                            {depotProducts.filter((p: any) => String(p.company_id || '') === String(selectedCompany.id) || (selectedCompany._mergedIds || []).includes(String(p.company_id || '')) || normalizeNameKey(p.companies?.name) === normalizeNameKey(selectedCompany.name)).map((prodOption: any) => (
                               <option key={prodOption.id} value={prodOption.id}>{prodOption.name} (স্টক: {toBangla(prodOption.depot_stock_quantity || 0)}, দর: ৳{formatMoney(toMoney(prodOption.purchase_price))})</option>
                             ))}
                           </select>
@@ -2086,7 +2183,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   })}
                   <button type="button" onClick={() => setCartLines([...cartLines, { productId: '', quantity: '1' }])} className="text-xs font-bold text-da-depotBlue bg-da-depotBlue/10 rounded-lg py-2">+ আরেকটি পণ্য যোগ করুন</button>
                   <div className="flex justify-between font-black text-sm text-da-depotNavy border-t border-da-cardBorder pt-2">
-                    <span>সর্বমোট</span><span>৳{formatMoney(cartTotal)}</span>
+                    <span>{actionModal === 'damage_return' ? 'রিটার্ন মূল্য' : 'সর্বমোট'}</span><span>৳{formatMoney(cartTotal)}</span>
                   </div>
                 </div>
               )}
@@ -2094,8 +2191,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               {actionModal === 'commission' && (
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">পরিমাণ (টন) *</label>
-                  <input type="number" inputMode="decimal" value={actionForm.quantity} onChange={e => setActionForm({...actionForm, quantity: e.target.value})} placeholder="যেমন: 10" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
-                  <p className="text-[11px] text-da-textMuted mt-1">হার: ৳{formatMoney(commissionRateShown)}/টন ({commissionQtyShown <= 100 ? '১০০ টন পর্যন্ত' : '১০০ টনের বেশি'}) — কোম্পানির সেভ করা রেট থেকে হিসাব হয়।</p>
+                  <input type="number" inputMode="decimal" step="0.001" min="0" value={actionForm.quantity} onChange={e => setActionForm({...actionForm, quantity: e.target.value})} placeholder="যেমন: 10.5" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                  <p className="text-[11px] text-da-textMuted mt-1">হার: ৳{formatMoney(commissionRateShown)}/টন ({commissionQtyShown <= 100 ? '১০০ টন পর্যন্ত' : '১০০ টনের বেশি'}) — ভগ্নাংশ টনসহ কোম্পানির সেভ করা রেট থেকে হিসাব হয়।</p>
                 </div>
               )}
 
@@ -2120,7 +2217,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     <label className="text-[11px] font-bold text-da-textMuted mb-1 block">তারিখ</label>
                     <input type="date" max={new Date().toISOString().split('T')[0]} value={paymentDate} onChange={e => setPaymentDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white" />
                   </div>
-                  <p className="col-span-2 text-[11px] text-da-textMuted">পেমেন্টে কোম্পানির বাকি কমবে; বেশি দিলে বাড়তি অগ্রিম থাকবে। ক্যাশবক্সে আলাদা এন্ট্রি হবে না।</p>
+                  <InfoTip text="পেমেন্টে কোম্পানির বাকি কমবে; বেশি দিলে বাড়তি অগ্রিম থাকবে। ক্যাশবক্সে আলাদা এন্ট্রি হবে না।" />
                 </div>
               )}
 
@@ -2210,14 +2307,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 সাপ্লায়ার: {selectedSupplier.name}
               </div>
               <div className="bg-white p-2 rounded-lg border border-da-cardBorder flex items-center justify-between px-3">
-                <span className="text-[11px] font-bold text-red-600">মোট বাকি</span>
-                <span className="font-black text-sm text-red-600">৳{formatMoney(supplierTotalDue)}</span>
+                <span className={`text-[11px] font-bold ${supplierDueRaw < 0 ? 'text-da-green' : 'text-red-600'}`}>{supplierDueRaw < 0 ? 'অগ্রিম জমা' : 'মোট বাকি'}</span>
+                <span className={`font-black text-sm ${supplierDueRaw < 0 ? 'text-da-green' : 'text-red-600'}`}>৳{formatMoney(Math.abs(supplierDueRaw))}</span>
               </div>
               <div>
                 <label className="text-[11px] font-bold text-da-textMuted mb-1 block">পেমেন্টের পরিমাণ (৳) *</label>
                 <input type="number" inputMode="decimal" value={supplierPaymentAmount} onChange={e => setSupplierPaymentAmount(e.target.value)} placeholder="0" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
-              <p className="text-[11px] text-da-textMuted">পেমেন্টটি সবচেয়ে পুরনো বাকি ক্রয়ে আগে প্রয়োগ হবে। বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে থাকবে।</p>
+              <InfoTip text="পেমেন্টটি সবচেয়ে পুরনো বাকি ক্রয়ে আগে প্রয়োগ হবে। বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে থাকবে।" />
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
@@ -2257,7 +2354,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           <div className="bg-white rounded-2xl w-full max-w-sm max-h-[85dvh] overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200 flex flex-col">
             <div className="p-4 pb-2">
               <h3 className="font-bold text-base text-da-textDark mb-1">মাসিক ফি বসাবেন?</h3>
-              <p className="text-xs text-da-textMuted leading-relaxed">নিচের বাদ পড়া মাসিক ফি পাওনা খাতে যোগ হবে। একই মাসের একই খাতের ফি দুইবার বসবে না। নিশ্চিত না হলে "এখন নয়" চাপুন — কিছুই বসবে না।</p>
+              <InfoTip text="নিচের বাদ পড়া মাসিক ফি পাওনা খাতে যোগ হবে। একই মাসের একই খাতের ফি দুইবার বসবে না। নিশ্চিত না হলে &quot;এখন নয়&quot; চাপুন — কিছুই বসবে না।" />
             </div>
             <div className="px-4 overflow-y-auto flex flex-col gap-1">
               {pendingFees.map((f, idx) => (

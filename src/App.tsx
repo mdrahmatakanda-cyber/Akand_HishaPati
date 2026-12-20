@@ -77,13 +77,13 @@ const ExpiredPage = lazyWithRetry(() => import('./pages/ExpiredPage'));
 const WarrantyPage = lazyWithRetry(() => import('./pages/WarrantyPage'));
 const PrinterPage = lazyWithRetry(() => import('./pages/PrinterPage'));
 const RecycleBinPage = lazyWithRetry(() => import('./pages/RecycleBinPage'));
+const LoanPage = lazyWithRetry(() => import('./pages/LoanPage'));
 
 const InboxPage = lazyWithRetry(() => import('./pages/InboxPage'));
 const HelpPage = lazyWithRetry(() => import('./pages/HelpPage'));
 const MenuPage = lazyWithRetry(() => import('./pages/MenuPage'));
 const CalculatorPage = lazyWithRetry(() => import('./pages/CalculatorPage'));
 const TransactionDetailsPage = lazyWithRetry(() => import('./pages/TransactionDetailsPage'));
-const NewExpensePage = lazyWithRetry(() => import('./pages/NewExpensePage'));
 const ExpenseHistoryPage = lazyWithRetry(() => import('./pages/ExpenseHistoryPage'));
 import AuthPage from './pages/AuthPage';
 import SetupBusinessPage from './pages/SetupBusinessPage';
@@ -155,17 +155,18 @@ import { supabase } from './lib/supabase';
 import { demoStaffMembers, demoRoles } from './lib/demoData';
 import InstallPWA from './components/InstallPWA';
 import { GlobalToast } from './components/PremiumToast';
+import UpdatePopup from './components/UpdatePopup';
 
 export type ScreenKey =
   | 'dashboard' | 'purchase' | 'sale'
   | 'purchase_khata' | 'sale_khata' | 'due_khata' | 'expense_khata'
   | 'purchase_details' | 'sale_details'
-  | 'new_expense' | 'expense_history'
+  | 'expense_history'
   | 'contacts' | 'product_list' | 'stock' | 'reports'
   | 'depot' | 'sr' | 'market' | 'company'
   | 'cashbox' | 'partners' | 'marketing' | 'app_access'
   | 'expired' | 'warranty' | 'printer' | 'recycle_bin'
-  | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata';
+  | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata' | 'loans';
 
 export type BusinessMode = 'shop' | 'depot' | 'general';
 
@@ -189,18 +190,19 @@ const defaultModeConfig: ModeConfig = {
 // মালিকের জন্য সবসময় সব খোলা — মালিক কখনো আটকাবেন না।
 const ROLE_SCREEN_MAP: Record<string, ScreenKey[]> = {
   'সাধারণ': ['dashboard', 'menu', 'help', 'inbox', 'calculator'],
-  'কেনা': ['purchase'],
+  'কেনা': ['purchase', 'company'],
   'বিক্রি করুন': ['sale'],
   'কেনার খাতা': ['purchase_khata', 'depot_purchase_khata', 'purchase_details'],
   'বিক্রির খাতা': ['sale_khata', 'depot_sales_khata', 'sale_details'],
   'বাকি': ['due_khata'],
-  'খরচ': ['expense_khata', 'new_expense', 'expense_history'],
+  'খরচ': ['expense_khata', 'expense_history'],
   'যোগাযোগ': ['contacts', 'market', 'sr', 'company'],
   'প্রোডাক্ট লিস্ট': ['product_list'],
   'স্টকের হিসাব': ['stock', 'depot', 'bonus', 'expired', 'warranty'],
   'মার্কেটিং': ['marketing'],
   'রিপোর্ট': ['reports'],
   'ক্যাশবক্স': ['cashbox'],
+  'ঋণ': ['loans'],
   'পার্টনার': ['partners'],
   'রিসাইকেল বিন': ['recycle_bin'],
   'প্রিন্টার': ['printer'],
@@ -699,7 +701,6 @@ function AppContent() {
     if (currentScreen === 'depot_sales_khata') return <DepotSalesKhataPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'depot_purchase_khata') return <DepotPurchaseKhataPage onBack={goBack} />;
 
-    if (currentScreen === 'new_expense') return <NewExpensePage onBack={goBack} />;
     if (currentScreen === 'expense_history') return <ExpenseHistoryPage onBack={goBack} />;
 
     if (currentScreen === 'purchase_details') return <TransactionDetailsPage onBack={goBack} type="purchase" transactionId={selectedTransactionId} />;
@@ -737,10 +738,11 @@ function AppContent() {
     if (currentScreen === 'company') {
       return currentMode === 'depot'
         ? <DepotCompanyPage onBack={goBack} onNavigate={navigateTo} />
-        : <CompanyPage onBack={goBack} />;
+        : <CompanyPage onBack={goBack} onNavigate={navigateTo} />;
     }
 
     if (currentScreen === 'cashbox') return <CashboxPage isDepot={currentMode === 'depot'} onBack={goBack} />;
+    if (currentScreen === 'loans') return <LoanPage onBack={goBack} />;
     if (currentScreen === 'partners') return <PartnersPage onBack={goBack} />;
     if (currentScreen === 'marketing') return <MarketingPage onBack={goBack} />;
     if (currentScreen === 'app_access') return <AppAccessPage onBack={goBack} />;
@@ -786,6 +788,10 @@ function AppContent() {
 
       <InstallPWA />
       <GlobalToast />
+      {/* নতুন আপডেটের খবর — এই জায়গায় পৌঁছানো মানেই লগইন করা ও
+          ব্যবসা তৈরি (Auth/Setup/অনুমোদন স্ক্রিন আগেই early return),
+          তাই পপআপ শুধু মূল অ্যাপেই একবার দেখায়। Demo mode-এও দেখায়। */}
+      <UpdatePopup />
 
       {showExitModal && (
         <div className="fixed inset-0 bg-black/50 z-[999] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in duration-200">
@@ -826,7 +832,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
   const items: { screen: ScreenKey; label: string; icon: any }[] = [
     { screen: 'dashboard', label: t('home'), icon: Home },
     { screen: 'sale', label: t('sale'), icon: ReceiptText },
-    { screen: 'purchase', label: isDepot ? t('goods_receipt') : t('purchase'), icon: PackagePlus },
+    ...(isDepot ? [] : [{ screen: 'purchase' as ScreenKey, label: t('purchase'), icon: PackagePlus }]),
     { screen: 'sale_khata', label: t('sale_khata'), icon: BookOpenText },
     { screen: 'purchase_khata', label: t('purchase_khata'), icon: ClipboardList },
     { screen: 'due_khata', label: t('due_khata'), icon: HandCoins },
@@ -840,6 +846,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'sr', label: isDepot ? t('officer') : t('sr'), icon: Truck },
     { screen: 'company', label: t('company'), icon: Building2 },
     { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
+    { screen: 'loans', label: 'ঋণ', icon: HandCoins },
     { screen: 'partners', label: t('partners'), icon: Handshake },
     { screen: 'bonus', label: t('bonus'), icon: Gift },
     { screen: 'marketing', label: t('marketing'), icon: Megaphone },

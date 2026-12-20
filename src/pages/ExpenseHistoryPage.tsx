@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { FileText, Search, ChevronLeft, ChevronRight, CalendarDays, Loader2, X, Check, Banknote, Trash2 } from 'lucide-react';
-import { toBangla, inPeriod } from '../lib/utils';
+import { toBangla, inPeriod, friendlyErrorMessage } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -23,6 +23,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [confirmDlg, setConfirmDlg] = useState<{ message: string; action: () => void } | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Custom Date States
   const [isCustomDateOpen, setIsCustomDateOpen] = useState(false);
@@ -70,16 +71,27 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
   };
 
   const doDelete = async (id: string) => {
+    if (deletingId) return; // দ্বিগুণ ক্লিকে দ্বিতীয়বার নয়
+    setDeletingId(id);
     try {
       if (isDemoMode) {
+        if (!expenses.some(e => String(e.id) === String(id))) throw new Error('খরচটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
         setExpenses(expenses.filter(e => e.id !== id));
       } else {
-        const { error } = await supabase.from('expenses').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+        if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ডিলিট করা যাবে না।');
+        const { data: delRows, error } = await supabase.from('expenses')
+          .update({ deleted_at: new Date().toISOString() })
+          .eq('id', id).eq('business_id', activeBusiness.id).is('deleted_at', null)
+          .select('id');
         if (error) throw error;
+        if (!delRows || delRows.length === 0) throw new Error('খরচটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
         fetchHistory();
       }
+      showAppToast('খরচ ডিলিট হয়েছে!', 'success');
     } catch (error: any) {
-      showAppToast("ডিলিট করতে সমস্যা: " + error.message, 'error');
+      showAppToast(friendlyErrorMessage(error, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -167,7 +179,7 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
                 </div>
                 <div className="text-right flex flex-col items-end">
                   <p className="font-black text-red-500">{toBangla(item.amount)} ৳</p>
-                  <button onClick={() => handleDelete(item.id)} className="text-gray-400 hover:text-red-500 mt-1 transition">
+                  <button onClick={() => handleDelete(item.id)} disabled={deletingId !== null} className="text-gray-400 hover:text-red-500 mt-1 transition disabled:opacity-40">
                     <Trash2 size={14}/>
                   </button>
                 </div>

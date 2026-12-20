@@ -3,12 +3,12 @@ import {
   Search, AlertTriangle, Trash2, Package, Clock,
   CheckCircle2, Plus, X, Loader2
 } from 'lucide-react';
-import { toBangla, qtyInputError } from '../lib/utils';
+import { toBangla, qtyInputError, friendlyErrorMessage } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
 import { demoExpiredItems } from '../lib/demoData';
 import { PageHeader } from '../components/ui';
 
@@ -59,17 +59,25 @@ export default function ExpiredPage({ onBack }: Props) {
       }
       if (!activeBusiness?.id) { setLoadError('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।'); return; }
       const today = new Date().toISOString().split('T')[0];
-      const [expRes, prodRes] = await Promise.all([
-        supabase.from('expired_items').select('*').eq('business_id', activeBusiness.id).eq('status', 'pending').order('expiry_date'),
-        supabase.from('products').select('*, categories(name), companies(name)').in('business_id', allBizIds).order('name'),
+      // embed join নয় — plain product + category/company আইডি-ম্যাপ;
+      // products query ব্যর্থ হলেও নীরব খালি নয়, loadError।
+      const [expRes, prodRes, catRes, compRes] = await Promise.all([
+        supabase.from('expired_items').select('*').eq('business_id', activeBusiness.id).eq('status', 'pending').is('deleted_at', null).order('expiry_date'),
+        supabase.from('products').select('*').in('business_id', allBizIds).order('name'),
+        supabase.from('categories').select('id, name').in('business_id', allBizIds),
+        supabase.from('companies').select('id, name').in('business_id', allBizIds),
       ]);
       if (expRes.error) throw expRes.error;
+      if (prodRes.error) throw prodRes.error;
+      if (catRes.error) throw catRes.error;
+      if (compRes.error) throw compRes.error;
       const rows: ExpiredItem[] = (expRes.data || []).map((r: any) => ({
         id: r.id, product_id: r.product_id, productName: r.product_name, batchNo: r.batch_no || '',
         quantity: Number(r.quantity || 0), expiryDate: r.expiry_date || '',
         stockColumn: r.stock_column === 'depot_stock_quantity' ? 'depot_stock_quantity' : 'stock_quantity',
       }));
-      const prods = prodRes.error ? [] : dedupeProducts(prodRes.data || [], activeBusiness.id);
+      const relationMaps = buildProductRelationMaps(prodRes.data || [], catRes.data || [], compRes.data || []);
+      const prods = dedupeProducts(attachProductRelations((prodRes.data || []) as any, relationMaps), activeBusiness.id);
       setProducts(prods);
       // আসল প্রোডাক্টে মেয়াদ (expiry_date) থাকলে মেয়াদ শেষ ও স্টক থাকা
       // পণ্যও এখানে আসে — আলাদা রেকর্ড না থাকলে।
@@ -86,7 +94,10 @@ export default function ExpiredPage({ onBack }: Props) {
       setItems(rows.sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || '')));
     } catch (err: any) {
       const msg = String(err?.message || err);
-      setLoadError(/expired_items|relation|does not exist|schema cache/i.test(msg) ? SQL_HINT : 'ডাটা লোড করতে সমস্যা: ' + msg);
+      console.error('Expired items fetch error:', err);
+      setLoadError(/expired_items|relation|does not exist|schema cache/i.test(msg)
+        ? SQL_HINT
+        : friendlyErrorMessage(err, 'মেয়াদোত্তীর্ণ পণ্যের তথ্য লোড করা যায়নি — আবার চেষ্টা করুন।'));
     } finally { setIsLoading(false); }
   }, [isDemoMode, activeBusiness?.id, stockColumn]);
 
@@ -121,7 +132,7 @@ export default function ExpiredPage({ onBack }: Props) {
       setIsAddOpen(false);
       setForm({ productId: '', productName: '', batchNo: '', quantity: '', expiryDate: '' });
     } catch (err: any) {
-      showAppToast('সেভ করতে সমস্যা: ' + (/expired_items|relation|schema cache/i.test(String(err?.message)) ? SQL_HINT : err.message), 'error');
+      showAppToast(/expired_items|relation|schema cache/i.test(String(err?.message)) ? SQL_HINT : friendlyErrorMessage(err, 'রেকর্ড সেভ করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally { setIsSaving(false); }
   };
 
@@ -176,7 +187,7 @@ export default function ExpiredPage({ onBack }: Props) {
       setIsDisposeModalOpen(false);
       showAppToast(isDemoMode ? 'পণ্যটি ডিসপোজ করা হয়েছে (ডেমো)!' : 'পণ্যটি ডিসপোজ করা হয়েছে — স্টক থেকে বাদ গেছে!', 'success');
     } catch (err: any) {
-      showAppToast('ডিসপোজ করতে সমস্যা: ' + err.message, 'error');
+      showAppToast(friendlyErrorMessage(err, 'ডিসপোজ করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally { setIsSaving(false); }
   };
 
@@ -223,7 +234,10 @@ export default function ExpiredPage({ onBack }: Props) {
         {isLoading ? (
           <div className="flex justify-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32} /></div>
         ) : loadError ? (
-          <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm font-bold">{loadError}</div>
+          <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 text-sm font-bold text-center">
+            <p>{loadError}</p>
+            <button onClick={load} className="mt-3 bg-da-depotBlue text-white text-xs font-bold px-4 py-2 rounded-lg active:scale-95 transition">আবার চেষ্টা করুন</button>
+          </div>
         ) : filteredItems.length === 0 ? (
           <div className="border-2 border-dashed border-gray-300 rounded-xl p-10 flex flex-col items-center justify-center text-center mt-2 bg-white/50">
             <CheckCircle2 size={40} className="text-green-400 mb-3" />
@@ -247,7 +261,17 @@ export default function ExpiredPage({ onBack }: Props) {
                     <p className="text-[11px] font-bold text-red-500 flex items-center justify-end gap-1 mt-0.5"><Clock size={10} /> {item.expiryDate ? toBangla(item.expiryDate) : 'তারিখ নেই'}</p>
                   </div>
                 </div>
-                <div className="flex justify-end mt-2 pt-2 border-t border-gray-100">
+                <div className="flex justify-end gap-2 mt-2 pt-2 border-t border-gray-100">
+                  {!item.fromProduct && (
+                    <button onClick={async () => {
+                      if (!window.confirm('এই রেকর্ড রিসাইকেল বিনে যাবে — স্টকে কোনো বদল হবে না। ডিলিট করবেন?')) return;
+                      try {
+                        if (isDemoMode) { const i = demoExpiredItems.findIndex((d: any) => String(d.id) === String(item.id)); if (i >= 0) demoExpiredItems.splice(i, 1); }
+                        else { const { error } = await supabase.from('expired_items').update({ deleted_at: new Date().toISOString() }).eq('id', item.id).is('deleted_at', null); if (error) throw error; }
+                        showAppToast('রেকর্ড রিসাইকেল বিনে সরানো হয়েছে', 'success'); load();
+                      } catch (e: any) { showAppToast('ডিলিট হয়নি — সর্বশেষ SQL (১১) চালানো হয়েছে কিনা দেখুন।', 'error'); }
+                    }} className="bg-white text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition"><Trash2 size={12} /> ডিলিট</button>
+                  )}
                   <button onClick={() => { setSelectedItem(item); setIsDisposeModalOpen(true); }}
                     className="bg-red-50 text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition">
                     <Trash2 size={12} /> ডিসপোজ করুন

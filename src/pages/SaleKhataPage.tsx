@@ -8,6 +8,7 @@ import { useAppContext } from '../context/AppContext';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import { fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts } from '../lib/db';
 import { PageHeader } from '../components/ui';
 import { demoSales } from '../lib/demoData';
 
@@ -18,7 +19,9 @@ interface SaleKhataProps {
 
 export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, businesses } = useAuth();
+  // প্রোডাক্ট কমন — মালিকের সব ব্যবসা (নামের ম্যাপের জন্য)।
+  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
 
   const [activeFilter, setActiveFilter] = useState('month');
   const [searchQuery, setSearchQuery] = useState('');
@@ -47,6 +50,7 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
             .map((s: any) => ({
               id: s.id,
               receiptNo: s.receipt_no || String(s.id).substring(0, 8).toUpperCase(),
+              customerName: s.party_name || s.customers?.name || '',
               amount: Number(s.total_amount) || 0,
               itemNames: s.itemNames || 'পণ্য নেই',
               category: s.category || 'সাধারণ',
@@ -60,26 +64,36 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
           setAllCategories(Array.from(new Set(mapped.map(m => m.category).filter(c => c !== 'সাধারণ'))) as string[]);
           setAllCompanies(Array.from(new Set(mapped.map(m => m.company).filter(c => c !== 'সাধারণ'))) as string[]);
         } else {
-          if (!activeBusiness?.id) return;
+          if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
 
-          const { data, error } = await supabase
-            .from('sales')
-            .select('id, receipt_no, total_amount, payment_method, sale_date, customers(name), sale_items(products(name, categories(name), companies(name)))')
-            .eq('business_id', activeBusiness.id)
-            .or('is_depot.is.null,is_depot.eq.false')
-            .is('deleted_at', null)
-            .order('sale_date', { ascending: false });
+          // embed join নয় (FK অপ্রমাণিত) — plain sales + কাস্টমার/
+          // আইটেম/পণ্যের নাম আলাদা query ও আইডি-ম্যাপে।
+          const [{ data, error }, customerNames, relationMaps] = await Promise.all([
+            supabase
+              .from('sales')
+              .select('id, receipt_no, total_amount, payment_method, sale_date, customer_id')
+              .eq('business_id', activeBusiness.id)
+              .or('is_depot.is.null,is_depot.eq.false')
+              .is('deleted_at', null)
+              .order('sale_date', { ascending: false }),
+            fetchCustomerNameMap(activeBusiness.id),
+            fetchProductRelationMaps(allBizIds),
+          ]);
 
           if (error) throw error;
 
           if (data) {
-            const mapped = data.map((s: any) => {
+            const saleItemsByParent = await fetchItemsByParentIds(
+              'sale_items', 'sale_id', data.map((s: any) => s.id), 'sale_id, product_id');
+            const withItems = attachItemsWithProducts(data, saleItemsByParent, 'sale_items', relationMaps);
+            const mapped = withItems.map((s: any) => {
               const d = new Date(s.sale_date);
               return {
                 id: s.id, // 👈 আইডি পাস করা হলো
                 receiptNo: s.receipt_no || s.id.substring(0, 8).toUpperCase(),
+                customerName: (s.customer_id && customerNames.get(String(s.customer_id))) || '',
                 amount: Number(s.total_amount) || 0, // 👈 String থেকে Number এ কনভার্ট
-                itemNames: s.sale_items?.map((i: any) => i.products?.name).join(', ') || 'পণ্য নেই',
+                itemNames: s.sale_items?.map((i: any) => i.products?.name).filter(Boolean).join(', ') || 'পণ্য নেই',
                 category: s.sale_items?.[0]?.products?.categories?.name || 'সাধারণ',
                 company: s.sale_items?.[0]?.products?.companies?.name || 'সাধারণ',
                 paymentType: paymentMethodLabel(s.payment_method),
@@ -105,12 +119,13 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, demoVersion, activeBusiness?.id]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
 
   const filteredData = useMemo(() => {
     return sales.filter(item => {
-      const matchSearch = item.receiptNo.toLowerCase().includes(searchQuery.toLowerCase()) || 
+      const matchSearch = item.receiptNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
                           item.itemNames.includes(searchQuery) ||
+                          (item.customerName || '').includes(searchQuery) ||
                           item.amount.toString().includes(searchQuery);
       const matchCategory = !selectedCategory || item.category === selectedCategory;
       const matchCompany = !selectedCompany || item.company === selectedCompany;

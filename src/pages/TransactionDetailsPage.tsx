@@ -1,10 +1,11 @@
 import { useState, useEffect } from 'react';
 import { Image as ImageIcon, UserPlus, Printer, Share2, ArrowUpRight, Loader2, Trash2, Edit3, RotateCcw, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, toSignedMoney, clampQty, clampDiscount, paymentMethodLabel, qtyInputError, moneyInputError } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, toSignedMoney, clampQty, clampDiscount, paymentMethodLabel, qtyInputError, moneyInputError, localDateStr } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { PageHeader } from '../components/ui';
+import { PageHeader, InfoTip } from '../components/ui';
+import { fetchPartyNameMaps, purchasePartyName, parseCompanyMarker as parseMarker } from '../lib/db';
 import { ReceiptModal, type ReceiptData } from './ReceiptModal'; // নতুন ইম্পোর্ট
 
 interface DetailsProps {
@@ -19,6 +20,8 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
   
   const [data, setData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // ধাপ E — পার্টির নামের query ব্যর্থ হলে সতর্কবার্তা (নীরব নয়)।
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
   // 📄 রিসিপ্ট মডালের স্টেট
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
@@ -106,6 +109,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
     }
 
     setIsLoading(true);
+    setLoadWarning(null);
     try {
       if (isDemoMode) {
         const demoData = {
@@ -132,39 +136,73 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         const table = type === 'purchase' ? 'purchases' : 'sales';
         const itemsTable = type === 'purchase' ? 'purchase_items' : 'sale_items';
         const dateCol = type === 'purchase' ? 'purchase_date' : 'sale_date';
-        const partyCol = type === 'purchase' ? 'suppliers(*)' : 'customers(*)';
 
+        // embed join নয় — supplier_id/company_id-তে FK না থাকায়
+        // suppliers(*)/purchase_items(...) embed পুরো query ফেল করত,
+        // বিস্তারিতে "কোনো তথ্য পাওয়া যায়নি" আসত। এখন plain row +
+        // আলাদা items/products/পার্টি query, প্রতিটা নিজে fallbackসহ।
         const { data: dbData, error } = await supabase
-          .from(table)
-          .select(`*, ${partyCol}, ${itemsTable}(id, product_id, quantity, rate, total, products(id, name, image_url, unit, stock_quantity, depot_stock_quantity, categories(name), companies(name)))`)
-          .eq('id', transactionId)
-          .single();
-
+          .from(table).select('*').eq('id', transactionId).single();
         if (error) throw error;
 
         if (dbData) {
           const isDepotTx = !!dbData.is_depot;
           const d = new Date(dbData[dateCol] || dbData.created_at);
-          const partyData = type === 'purchase' ? dbData.suppliers : dbData.customers;
-          const itemsData = type === 'purchase' ? dbData.purchase_items : dbData.sale_items;
           const formattedDate = d.toLocaleString('en-GB', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
           const totalAmt = Number(dbData.total_amount ?? dbData.grand_total ?? 0);
           const paidAmt = Number(dbData.paid_amount ?? totalAmt);
           const dueAmt = Number(dbData.due_amount ?? Math.max(0, totalAmt - paidAmt));
 
-          // কোম্পানির মাল-গ্রহণে supplier থাকে না — নাম companies
-          // থেকে, না পেলে নোটের কোম্পানি-মার্কার থেকে; আগে
-          // "দেওয়া হয়নি" দেখাত (fix round 6)।
-          let companyPartyName = '';
-          if (type === 'purchase' && !partyData?.name) {
-            const markerName = String(dbData.note || '').match(/\[কোম্পানি-হিসাব: id=[^;\]]+;name=([^;\]]*)\]/)?.[1]?.trim() || '';
-            if (dbData.company_id) {
-              const { data: compRow } = await supabase.from('companies').select('name').eq('id', dbData.company_id).maybeSingle();
-              companyPartyName = compRow?.name || markerName;
-            } else {
-              companyPartyName = markerName;
-            }
+          const fkCol = type === 'purchase' ? 'purchase_id' : 'sale_id';
+          const [itemsRes, partyMaps] = await Promise.all([
+            supabase.from(itemsTable).select('*').eq(fkCol, transactionId),
+            fetchPartyNameMaps(activeBusiness?.id ? [activeBusiness.id] : []),
+          ]);
+          // নামের ম্যাপ শুধু ক্রয়ের পার্টি-নামে ব্যবহৃত হয় — বিক্রিতে
+          // অপ্রাসঙ্গিক সতর্কতা দেখানো হয় না।
+          if (type === 'purchase' && partyMaps.warning) setLoadWarning(partyMaps.warning);
+          const rawItems = itemsRes.error ? [] : (itemsRes.data || []);
+          const productIds = [...new Set(rawItems.map((i: any) => i.product_id).filter(Boolean))];
+          const prodRes = productIds.length
+            ? await supabase.from('products')
+                .select('id, name, image_url, unit, stock_quantity, depot_stock_quantity, category_id, company_id')
+                .in('id', productIds)
+            : { data: [] as any[], error: null };
+          const prodMap = new Map(((prodRes as any).data || []).map((r: any) => [String(r.id), r]));
+          const compIds = [...new Set(((prodRes as any).data || []).map((r: any) => r.company_id).filter(Boolean))];
+          const catIds = [...new Set(((prodRes as any).data || []).map((r: any) => r.category_id).filter(Boolean))];
+          const [compRes, catRes] = await Promise.all([
+            compIds.length ? supabase.from('companies').select('id, name').in('id', compIds) : Promise.resolve({ data: [] as any[] }),
+            catIds.length ? supabase.from('categories').select('id, name').in('id', catIds) : Promise.resolve({ data: [] as any[] }),
+          ]);
+          const compNameMap = new Map(((compRes as any).data || []).map((r: any) => [String(r.id), r.name]));
+          const catNameMap = new Map(((catRes as any).data || []).map((r: any) => [String(r.id), r.name]));
+
+          // পার্টি: আইডি যে টেবিলেই থাকুক — supplier/company/customer
+          // তিন জায়গাতেই খোঁজা হয়, নোটের কোম্পানি-মার্কারও ধরা হয়।
+          let partyData: any = null;
+          let partyKind = type === 'purchase' ? 'supplier' : 'customer';
+          const marker = type === 'purchase' ? parseMarker(dbData.note) : null;
+          const partyCandidates: { table: string; id: any; kind: string }[] = type === 'purchase'
+            ? [
+                { table: 'companies', id: dbData.company_id, kind: 'company' },
+                { table: 'companies', id: marker?.id, kind: 'company' },
+                { table: 'suppliers', id: dbData.supplier_id, kind: 'supplier' },
+                { table: 'suppliers', id: dbData.company_id, kind: 'supplier' },
+                { table: 'companies', id: dbData.supplier_id, kind: 'company' },
+              ]
+            : [
+                { table: 'customers', id: dbData.customer_id, kind: 'customer' },
+                { table: 'dealers', id: dbData.dealer_id, kind: 'dealer' },
+              ];
+          for (const cand of partyCandidates) {
+            if (!cand.id) continue;
+            const { data: row } = await supabase.from(cand.table).select('*').eq('id', cand.id).maybeSingle();
+            if (row) { partyData = row; partyKind = cand.kind; break; }
           }
+          const resolvedName = type === 'purchase'
+            ? (partyData?.name || purchasePartyName(dbData, partyMaps, ''))
+            : (partyData?.name || '');
 
           const mappedData = {
             receiptNo: dbData.receipt_no || dbData.challan_no || dbData.invoice_no || dbData.id.substring(0, 8).toUpperCase(),
@@ -178,25 +216,30 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
             deliveryCharge: Number(dbData.delivery_charge) || 0,
             partyId: type === 'purchase' ? dbData.supplier_id : dbData.customer_id,
             dealerId: dbData.dealer_id || null,
-            companyId: dbData.company_id || null,
-            partyName: partyData?.name || companyPartyName || 'দেওয়া হয়নি',
+            companyId: dbData.company_id || marker?.id || null,
+            partyKind,
+            partyName: resolvedName || 'দেওয়া হয়নি',
             partyBalance: Number(partyData?.due_balance) || 0,
             vehicleNo: dbData.vehicle_no || 'N/A',
             driverName: dbData.driver_name || 'N/A',
             driverPhone: dbData.driver_phone || 'N/A',
             note: dbData.note || '',
             isDepot: isDepotTx,
-            items: itemsData?.map((i: any) => ({
-              id: i.id,
-              productId: i.product_id || i.products?.id || '',
-              name: i.products?.name || 'পণ্য নেই',
-              companyName: i.products?.companies?.name || '',
-              qty: Number(i.quantity),
-              rate: Number(i.rate),
-              unit: i.products?.unit || 'পিস',
-              stockQty: Number(isDepotTx ? (i.products?.depot_stock_quantity ?? 0) : (i.products?.stock_quantity ?? 0)),
-              image_url: i.products?.image_url || ''
-            })) || []
+            items: rawItems.map((i: any) => {
+              const prod: any = prodMap.get(String(i.product_id)) || {};
+              return {
+                id: i.id,
+                productId: i.product_id || prod.id || '',
+                name: prod.name || i.name || 'পণ্য নেই',
+                category: catNameMap.get(String(prod.category_id)) || '',
+                companyName: compNameMap.get(String(prod.company_id)) || '',
+                qty: Number(i.quantity),
+                rate: Number(i.rate),
+                unit: prod.unit || 'পিস',
+                stockQty: Number(isDepotTx ? (prod.depot_stock_quantity ?? 0) : (prod.stock_quantity ?? 0)),
+                image_url: prod.image_url || ''
+              };
+            })
           };
           setData(mappedData);
           setReceiptData(buildReceiptFromData(mappedData, partyData, mappedData.items));
@@ -291,14 +334,14 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         business_id: activeBusiness.id, dealer_id: party.id, product_id: null,
         entry_type: 'adjustment', is_damaged: false, quantity: 0,
         total_amount: delta, paid_amount: 0, notes,
-        entry_date: new Date().toISOString().split('T')[0],
+        entry_date: localDateStr(),
       }]);
       if (error) throw new Error('ডিলারের বাকি বদলেছে, কিন্তু লেজার এন্ট্রি লেখা যায়নি: ' + error.message);
     } else if (party.kind === 'company') {
       const { error } = await supabase.from('depot_company_ledger').insert([{
         business_id: activeBusiness.id, company_id: party.id, dealer_id: null, product_id: null,
         entry_type: 'adjustment', category: 'adjustment', quantity: 0,
-        amount: delta, notes, entry_date: new Date().toISOString().split('T')[0],
+        amount: delta, notes, entry_date: localDateStr(),
       }]);
       if (error) throw new Error('কোম্পানির বাকি বদলেছে, কিন্তু লেজার এন্ট্রি লেখা যায়নি: ' + error.message);
     }
@@ -338,12 +381,25 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
       const oldTotal = toMoney(data.amount);
       const oldPaid = toMoney(data.paidAmount);
 
+      // ক্রয়ের নোটের কোম্পানি-মার্কার এডিটে হুবহু সংরক্ষিত থাকে —
+      // মার্কার মুছে/বদলে গেলে পরের ডিলিট/রিটার্নে কোম্পানির হিসাব
+      // মিলত না (advance/pawna/excess মার্কারেই থাকে)।
+      const markerMatch = type === 'purchase'
+        ? String(data.note || '').match(/\[কোম্পানি-হিসাব:[^\]]*\]/)
+        : null;
+      let finalNote = editForm.note;
+      if (markerMatch) {
+        finalNote = /\[কোম্পানি-হিসাব:[^\]]*\]/.test(finalNote)
+          ? finalNote.replace(/\[কোম্পানি-হিসাব:[^\]]*\]/, markerMatch[0])
+          : `${finalNote} ${markerMatch[0]}`.trim();
+      }
+
       if (isDemoMode) {
         const updated = {
           ...data, amount: newTotal, paidAmount: paid, dueAmount: newDue,
           discount: disc, deliveryCharge: deliv,
           paymentStatus: newDue <= 0 ? 'পরিশোধিত' : 'বাকি আছে',
-          note: editForm.note,
+          note: finalNote,
           items: data.items.map((it: any, idx: number) => ({
             ...it,
             qty: Number(editForm.items[idx]?.qty) || 0,
@@ -360,14 +416,23 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
 
         // স্টক যাচাই আগে (তাজা স্টক): বিক্রিতে পরিমাণ বাড়লে স্টক লাগবে,
         // ক্রয়ে পরিমাণ কমালে স্টকে ততটা থাকতে হবে।
-        const stockPlan: { productId: string; prev: number; next: number }[] = [];
+        // একই পণ্যের একাধিক লাইন থাকলে পরিমাণের পার্থক্য আগে যোগ
+        // করে তারপর একবারই স্টক আপডেট — লাইন ধরে আলাদা হিসাব করলে
+        // প্রতিবার একই তাজা স্টক থেকে হিসাব হয়ে শেষ লাইনটাই টিকত।
+        const diffByProduct = new Map<string, { diff: number; name: string }>();
         for (const it of editForm.items) {
           const qtyDiff = clampQty(it.qty) - it.oldQty;
           if (!it.productId || qtyDiff === 0) continue;
-          const fresh = await freshStockOf(it.productId);
-          const next = type === 'sale' ? fresh - qtyDiff : fresh + qtyDiff;
-          if (next < 0) throw new Error(`${it.name}: স্টকে আছে ${toBangla(fresh)}টি — এই এডিটে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
-          stockPlan.push({ productId: it.productId, prev: fresh, next });
+          const cur = diffByProduct.get(it.productId);
+          diffByProduct.set(it.productId, { diff: (cur?.diff || 0) + qtyDiff, name: it.name });
+        }
+        const stockPlan: { productId: string; prev: number; next: number }[] = [];
+        for (const [productId, { diff, name }] of diffByProduct) {
+          if (diff === 0) continue;
+          const fresh = await freshStockOf(productId);
+          const next = type === 'sale' ? fresh - diff : fresh + diff;
+          if (next < 0) throw new Error(`${name}: স্টকে আছে ${toBangla(fresh)}টি — এই এডিটে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
+          stockPlan.push({ productId, prev: fresh, next });
         }
         for (const it of editForm.items) {
           const nQty = clampQty(it.qty);
@@ -382,7 +447,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
 
         const { error: tErr } = await supabase.from(table).update({
           total_amount: newTotal, discount: disc, delivery_charge: deliv,
-          paid_amount: paid, due_amount: newDue, note: editForm.note
+          paid_amount: paid, due_amount: newDue, note: finalNote
         }).eq('id', transactionId);
         if (tErr) throw tErr;
 
@@ -418,13 +483,20 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         const party = await resolveParty();
 
         // স্টক ফেরত/বাদ — তাজা স্টকে, ঋণাত্মক হতে দিলে আটকানো।
-        const stockPlan: { productId: string; next: number }[] = [];
+        // একই পণ্যের একাধিক লাইন: মোট পরিমাণ যোগ করে একবারই স্টক
+        // সমন্বয় (লাইন ধরে করলে শেষ লাইনের হিসাবই টিকত)।
+        const qtyByProduct = new Map<string, { qty: number; name: string }>();
         for (const it of data.items) {
           if (!it.productId || Number(it.qty) <= 0) continue;
-          const fresh = await freshStockOf(it.productId);
-          const next = type === 'sale' ? fresh + Number(it.qty) : fresh - Number(it.qty);
-          if (next < 0) throw new Error(`${it.name}: স্টকে আছে ${toBangla(fresh)}টি — ক্রয় ডিলিট করলে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
-          stockPlan.push({ productId: it.productId, next });
+          const cur = qtyByProduct.get(it.productId);
+          qtyByProduct.set(it.productId, { qty: (cur?.qty || 0) + Number(it.qty), name: it.name });
+        }
+        const stockPlan: { productId: string; next: number }[] = [];
+        for (const [productId, { qty, name }] of qtyByProduct) {
+          const fresh = await freshStockOf(productId);
+          const next = type === 'sale' ? fresh + qty : fresh - qty;
+          if (next < 0) throw new Error(`${name}: স্টকে আছে ${toBangla(fresh)}টি — ক্রয় ডিলিট করলে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
+          stockPlan.push({ productId, next });
         }
         for (const s of stockPlan) await setStock(s.productId, s.next);
 
@@ -444,7 +516,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
                 entry_type: 'goods_receipt', category: 'goods_receipt', quantity: 0,
                 amount: -marker.pawna,
                 notes: `মাল গ্রহণ ডিলিট — পাওনা সমন্বয় ফেরত (ক্রয় ${data.receiptNo})`,
-                entry_date: new Date().toISOString().split('T')[0],
+                entry_date: localDateStr(),
               }]);
               if (error) throw new Error('কোম্পানির বাকি ফেরত হয়েছে, কিন্তু পাওনা সমন্বয়ের লেজার লেখা যায়নি: ' + error.message);
             }
@@ -519,6 +591,8 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         const party = await resolveParty();
 
         if (!returnForm.isDamaged && item.productId) {
+          // রিটার্ন একটি লাইন থেকে হলেও স্টক সমন্বয় পণ্যপ্রতি একবারই
+          // মোট ফেরত পরিমাণে — একই পণ্যের অন্য লাইনগুলো আবার গোনা নয়।
           const fresh = await freshStockOf(item.productId);
           const next = type === 'sale' ? fresh + retQty : fresh - retQty;
           if (next < 0) throw new Error(`${item.name}: স্টকে আছে ${toBangla(fresh)}টি — রিটার্নে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
@@ -582,7 +656,12 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
             <button onClick={() => setActionMsg(null)}><X size={14}/></button>
           </div>
         )}
-        
+        {loadWarning && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 shrink-0">
+            <p className="text-[11px] font-bold text-amber-800">{loadWarning}</p>
+          </div>
+        )}
+
         <div className="bg-gray-100 border border-gray-200 rounded-xl p-3 flex justify-between items-start shadow-sm">
           <div>
             <h3 className="font-bold text-sm text-gray-800">{data.receiptNo}</h3>
@@ -599,7 +678,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
 
         <div className="bg-gray-100 border border-gray-200 rounded-xl p-3 flex justify-between items-center shadow-sm">
           <span className="text-sm text-gray-600 font-medium">
-            {type === 'purchase' ? 'সাপ্লায়ার:' : 'কাস্টমার:'} {data.partyName}
+            {type === 'purchase' ? (data.partyKind === 'company' ? 'কোম্পানি:' : 'সাপ্লায়ার:') : 'কাস্টমার:'} {data.partyName}
           </span>
           <button className="text-da-depotBlue"><UserPlus size={20} /></button>
         </div>
@@ -660,7 +739,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         </div>
 
         <div className="bg-white rounded-xl p-3 shadow-sm border border-gray-100 flex justify-between items-center">
-          <span className="font-bold text-sm text-gray-800">{type === 'purchase' ? 'সাপ্লায়ার' : 'কাস্টমার'} ব্যালেন্স</span>
+          <span className="font-bold text-sm text-gray-800">{type === 'purchase' ? (data.partyKind === 'company' ? 'কোম্পানি' : 'সাপ্লায়ার') : 'কাস্টমার'} ব্যালেন্স</span>
           <div className="flex items-center gap-2 text-da-depotBlue font-bold">
             <span>{toBangla(data.partyBalance)}</span>
             <ArrowUpRight size={18} />
@@ -817,7 +896,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
             <div className="p-5 text-center">
               <div className="w-12 h-12 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-3"><AlertTriangle size={24} className="text-red-600"/></div>
               <h3 className="font-bold text-base text-gray-800">লেনদেনটি ডিলিট করবেন?</h3>
-              <p className="text-xs text-gray-500 mt-1">ডিলিট করলে এই চালানের স্টক ও বাকি ব্যালান্স পূর্বের অবস্থায় ফিরে যাবে।</p>
+              <InfoTip text="ডিলিট করলে এই চালানের স্টক ও বাকি ব্যালান্স পূর্বের অবস্থায় ফিরে যাবে।" />
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setShowDeleteModal(false)} disabled={isProcessing} className="flex-1 bg-white border py-2 rounded-xl font-bold text-sm">বাতিল</button>

@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
-import { ModeBadge, storedAppMode } from '../components/ui';
+import { ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
   Users, ShoppingBag, CheckCircle, FileText, X, 
-  Box, AlertTriangle, Printer, Loader2, Edit3, Trash2
+  Box, AlertTriangle, Loader2, Edit3, Trash2
 } from 'lucide-react';
 import { toBangla, toSignedMoney } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
@@ -12,9 +12,12 @@ import { demoCompaniesList, demoSuppliers } from '../lib/demoData';
 import { supabase } from '../lib/supabase'; // Supabase ইমপোর্ট
 import { fetchBusinessRows } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
+import CompanyUploads, { emptyCompanyUploads, parseCompanyDocuments, buildCompanyDocuments, type CompanyUploadState } from '../components/CompanyUploads';
+import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
 
 interface Props {
   onBack: () => void;
+  onNavigate?: (screen: string) => void;
 }
 
 // ডাটাবেসের কলাম অনুযায়ী ইন্টারফেস
@@ -27,6 +30,8 @@ interface Company {
   phone: string;
   address: string;
   notes: string;
+  image_url?: string;
+  documents?: string[];
 }
 
 interface Supplier {
@@ -39,12 +44,12 @@ interface Supplier {
 }
 
 
-export default function CompanyPage({ onBack }: Props) {
+export default function CompanyPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
   const { activeBusiness, businesses } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
-  const [activeTab, setActiveTab] = useState<'companies' | 'suppliers' | 'stock'>('companies');
+  const [activeTab, setActiveTab] = useState<'companies' | 'suppliers'>('companies');
   
   // ডাটাবেস ডাটা স্টেট
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -68,6 +73,7 @@ export default function CompanyPage({ onBack }: Props) {
 
   // ফর্ম স্টেট
   const [companyForm, setCompanyForm] = useState({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' });
+  const [companyUploads, setCompanyUploads] = useState<CompanyUploadState>(emptyCompanyUploads());
   const [supplierForm, setSupplierForm] = useState({ name: '', phone: '', address: '', previousDue: '0', notes: '' });
 
   // ==========================================
@@ -81,6 +87,7 @@ export default function CompanyPage({ onBack }: Props) {
           id: c.id, name: c.name, commission: Number(c.commission || 0),
           max_discount: Number(c.max_discount || 0), contact_person: c.contact_person || '',
           phone: c.phone || '', address: c.address || '', notes: c.notes || '',
+          image_url: c.image_url || '', documents: c.documents || [],
         })));
         setSuppliers(demoSuppliers.map((s: any) => ({
           id: s.id, name: s.name, phone: s.phone || '', address: s.address || '',
@@ -111,10 +118,12 @@ export default function CompanyPage({ onBack }: Props) {
   // ==========================================
   // ২. নতুন কোম্পানি সেভ
   // ==========================================
-  const openAddCompany = () => { setEditingCompany(null); setCompanyForm({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' }); setShowCompanyModal(true); };
+  const openAddCompany = () => { setEditingCompany(null); setCompanyUploads(emptyCompanyUploads()); setCompanyForm({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', address: '', notes: '' }); setShowCompanyModal(true); };
   const openEditCompany = (c: Company) => {
     setEditingCompany(c);
     setCompanyForm({ name: c.name, commission: String(c.commission ?? ''), maxDiscount: String(c.max_discount ?? 0), contactPerson: c.contact_person || '', phone: c.phone || '', address: c.address || '', notes: c.notes || '' });
+    const parsedDocs = parseCompanyDocuments(c.documents);
+    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc });
     setShowCompanyModal(true);
   };
   const openAddSupplier = () => { setEditingSupplier(null); setSupplierForm({ name: '', phone: '', address: '', previousDue: '0', notes: '' }); setShowSupplierModal(true); };
@@ -130,7 +139,21 @@ export default function CompanyPage({ onBack }: Props) {
     if (!Number.isFinite(commission) || commission < 0 || commission > 100) return showAppToast('কমিশন % ০–১০০-এর মধ্যে দিন', 'error');
     setIsSaving(true);
     try {
+      let imageUrl = companyUploads.existingLogo;
+      let docImage = companyUploads.existingDocImage;
+      let docKey = companyUploads.existingDoc;
+      if (isDemoMode) {
+        if (companyUploads.logoFile) imageUrl = URL.createObjectURL(companyUploads.logoFile);
+        if (companyUploads.docImageFile) docImage = URL.createObjectURL(companyUploads.docImageFile);
+        if (companyUploads.docFile) docKey = URL.createObjectURL(companyUploads.docFile);
+      } else {
+        if (companyUploads.logoFile) imageUrl = await uploadImageToSupabase(companyUploads.logoFile, 'companies');
+        if (companyUploads.docImageFile) docImage = await uploadImageToSupabase(companyUploads.docImageFile, 'companies_docs');
+        if (companyUploads.docFile) docKey = (await uploadPdfToUpstash(companyUploads.docFile)).fileKey;
+      }
       const payload = {
+        image_url: imageUrl,
+        documents: buildCompanyDocuments(docImage, docKey),
         name: companyForm.name.trim(),
         commission,
         max_discount: Math.min(100, Math.max(0, Number(companyForm.maxDiscount) || 0)),
@@ -233,19 +256,24 @@ export default function CompanyPage({ onBack }: Props) {
         if (!error && (!data || data.length === 0)) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই।');
         if (error) {
           if (/deleted_at/.test(String(error.message || '')) || error.code === 'PGRST204' || error.code === '42703') {
-            const { error: delErr } = await supabase.from(table).delete().eq('id', target.id);
-            if (delErr) throw delErr;
-            soft = false;
+            throw new Error('রিসাইকেল বিনের ব্যবস্থা এখনো চালু হয়নি — SQL ১১ চালান, তারপর ডিলিট হবে। স্থায়ীভাবে মোছা হয়নি।');
           } else throw error;
         }
         if (target.type === 'company') setCompanies(prev => prev.filter(c => c.id !== target.id));
         else setSuppliers(prev => prev.filter(x => x.id !== target.id));
       }
       setDeleteTarget(null);
-      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" স্থায়ীভাবে মুছে ফেলা হয়েছে (deleted_at কলাম এখনো নেই — SQL চালালে soft-delete হবে)।`, 'success');
+      showAppToast(soft ? `"${target.name}" মুছে ফেলা হয়েছে — তালিকা থেকে সরে গেছে।` : `"${target.name}" রিসাইকেল বিনে গেছে।`, 'success');
     } catch (error: any) {
       showAppToast('মুছতে সমস্যা: ' + error.message, 'error');
     } finally { setIsDeleting(false); }
+  };
+
+  const viewDoc = async (doc: string) => {
+    try {
+      const url = doc.startsWith('http') || doc.startsWith('blob:') ? doc : await getUpstashFileUrl(doc);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (err: any) { showAppToast('ফাইল দেখতে সমস্যা হয়েছে: ' + err.message, 'error'); }
   };
 
   // ফিল্টার
@@ -262,7 +290,7 @@ export default function CompanyPage({ onBack }: Props) {
             <button onClick={onBack} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><ArrowLeft size={20} /></button>
             <div>
               <div className="flex items-center gap-2"><h1 className="font-bold text-lg leading-tight">কোম্পানি ও সাপ্লায়ার</h1><ModeBadge mode={storedAppMode()} /></div>
-              <p className="text-[11px] text-cyan-200">Manage companies, suppliers & stock</p>
+              
             </div>
           </div>
           <button onClick={() => showAppToast('কোম্পানি ও সাপ্লায়ার এখানে পরিচালনা করুন।', 'success')} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><HelpCircle size={18} /></button>
@@ -276,7 +304,7 @@ export default function CompanyPage({ onBack }: Props) {
           <button onClick={() => setActiveTab('suppliers')} className={`flex-1 py-2 text-sm font-bold border-b-2 transition flex justify-center items-center gap-1.5 ${activeTab === 'suppliers' ? 'border-white text-white' : 'border-transparent text-white/60'}`}>
             <Truck size={16}/> সাপ্লায়ার
           </button>
-          <button onClick={() => setActiveTab('stock')} className={`flex-1 py-2 text-sm font-bold border-b-2 transition flex justify-center items-center gap-1.5 ${activeTab === 'stock' ? 'border-white text-white' : 'border-transparent text-white/60'}`}>
+          <button onClick={() => onNavigate?.('stock')} className="flex-1 py-2 text-sm font-bold border-b-2 border-transparent text-white/60 transition flex justify-center items-center gap-1.5">
             <Box size={16}/> স্টক
           </button>
         </div>
@@ -323,7 +351,21 @@ export default function CompanyPage({ onBack }: Props) {
                   <div className="flex flex-col gap-2 mt-2">
                     {filteredCompanies.map(c => (
                       <div key={c.id} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
-                        <h3 className="font-bold text-sm text-gray-800">{c.name}</h3>
+                        <div className="flex items-center gap-2">
+                          {c.image_url && <img src={c.image_url} alt={`${c.name} লোগো`} className="w-10 h-10 object-cover rounded-lg border border-gray-200" />}
+                          <h3 className="font-bold text-sm text-gray-800">{c.name}</h3>
+                        </div>
+                        {(c.documents || []).length > 0 && (
+                          <div className="flex gap-1.5 mt-2 flex-wrap">
+                            {(c.documents || []).map((doc, idx) => {
+                              const isImg = String(doc).startsWith('img:');
+                              const value = String(doc).replace(/^(img|doc):/, '');
+                              return isImg
+                                ? <button key={idx} onClick={() => viewDoc(value)}><img src={value} alt="কাগজপত্রের ছবি" className="w-12 h-12 object-cover rounded-lg border border-gray-200" /></button>
+                                : <button key={idx} onClick={() => viewDoc(value)} className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2 py-1 rounded-md">ডকুমেন্ট দেখুন</button>;
+                            })}
+                          </div>
+                        )}
                         <div className="flex gap-4 mt-1 text-xs text-gray-600">
                           <span>কমিশন: {toBangla(c.commission || 0)}%</span>
                           <span>সর্বোচ্চ ডিসকাউন্ট: {toBangla(c.max_discount || 0)}%</span>
@@ -345,12 +387,12 @@ export default function CompanyPage({ onBack }: Props) {
                 <div className="flex justify-between items-center">
                   <div>
                     <h2 className="font-black text-xl text-da-textDark">সাপ্লায়ার</h2>
-                    <p className="text-xs text-gray-500 mt-0.5">সাপ্লায়ার প্রোফাইল, ক্রয়, বাকি এবং পেমেন্ট পরিচালনা করুন।</p>
+                    <InfoTip text="সাপ্লায়ার প্রোফাইল, ক্রয়, বাকি এবং পেমেন্ট পরিচালনা করুন।" />
                   </div>
                 </div>
 
                 <div className="flex gap-2">
-                  <button onClick={() => setActiveTab('stock')} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-1 active:scale-95 transition">
+                  <button onClick={() => onNavigate?.('stock')} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-lg font-bold text-sm shadow-sm flex items-center justify-center gap-1 active:scale-95 transition">
                     <Box size={16}/> স্টক দেখুন
                   </button>
                   <button onClick={openAddSupplier} className="flex-1 bg-da-depotBlue text-white py-2 rounded-lg font-bold text-sm shadow-md flex items-center justify-center gap-1 active:scale-95 transition">
@@ -407,48 +449,6 @@ export default function CompanyPage({ onBack }: Props) {
               </div>
             )}
 
-            {/* ================= ৩. স্টক ট্যাব ================= */}
-            {activeTab === 'stock' && (
-              <div className="flex flex-col gap-3 animate-in fade-in duration-200">
-                {/* স্টক ট্যাবের কন্টেন্ট আগের মতোই আছে */}
-                <div className="flex justify-between items-center">
-                  <div>
-                    <h2 className="font-black text-xl text-da-textDark">স্টক ও ক্রয়</h2>
-                    <p className="text-xs text-gray-500 mt-0.5">লো-স্টক নির্দেশকসহ বর্তমান ইনভেন্টরি।</p>
-                  </div>
-                </div>
-
-                <button onClick={() => window.print()} className="w-fit border border-da-depotBlue text-da-depotBlue bg-white px-4 py-2 rounded-lg font-bold text-sm shadow-sm flex items-center gap-1.5 active:scale-95 transition">
-                  <Printer size={16}/> স্টক প্রিন্ট করুন
-                </button>
-
-                <div className="flex overflow-x-auto scrollbar-hide border-b border-gray-200 gap-1 mt-1">
-                  <button className="px-4 py-2 text-sm font-bold bg-da-depotBlue text-white rounded-t-lg whitespace-nowrap">বর্তমান স্টক</button>
-                  <button className="px-4 py-2 text-sm font-bold text-gray-500 whitespace-nowrap">স্টক যোগ করুন</button>
-                  <button className="px-4 py-2 text-sm font-bold text-gray-500 whitespace-nowrap">লেজার</button>
-                  <button className="px-4 py-2 text-sm font-bold text-gray-500 whitespace-nowrap">লো-স্টক</button>
-                </div>
-
-                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                  <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
-                    <div className="flex justify-between items-center text-xs text-gray-600 font-bold mb-1">
-                      <span>চলমান স্টক</span>
-                      <Box size={16} className="text-da-depotBlue"/>
-                    </div>
-                    <span className="font-black text-xl text-da-textDark">{toBangla(0)}</span>
-                    <p className="text-[11px] text-gray-500 mt-1">০ পিস স্টকে আছে</p>
-                  </div>
-                  <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
-                    <div className="flex justify-between items-center text-xs text-gray-600 font-bold mb-1">
-                      <span>স্টক অ্যালার্ট</span>
-                      <AlertTriangle size={16} className="text-amber-500"/>
-                    </div>
-                    <span className="font-black text-xl text-da-textDark">{toBangla(0)}</span>
-                    <p className="text-[11px] text-gray-500 mt-1">০ আইটেম কম আছে</p>
-                  </div>
-                </div>
-              </div>
-            )}
           </>
         )}
       </main>
@@ -463,6 +463,7 @@ export default function CompanyPage({ onBack }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <CompanyUploads value={companyUploads} onChange={setCompanyUploads} onViewDoc={viewDoc} />
               <div>
                 <label className="text-xs font-bold text-gray-700 mb-1 block">কোম্পানির নাম <span className="text-red-500">*</span></label>
                 <input type="text" value={companyForm.name} onChange={e => setCompanyForm({...companyForm, name: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />

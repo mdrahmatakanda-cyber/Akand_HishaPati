@@ -8,7 +8,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
-import { demoProducts, demoCategories, demoCompanies } from '../lib/demoData';
+import { demoProducts, demoCategories, demoCompanies, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { PageHeader } from '../components/ui';
@@ -20,9 +20,9 @@ interface Props {
 
 export default function StockPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('সব ক্যাটাগরি');
@@ -49,7 +49,7 @@ export default function StockPage({ onBack, onNavigate }: Props) {
     setLoadError(false);
     try {
       if (isDemoMode) {
-        setProducts(demoProducts.map(p => ({
+        setProducts(demoForMode(demoProducts, false).map(p => ({
           ...p,
           category: p.category,
           company: p.company,
@@ -58,8 +58,8 @@ export default function StockPage({ onBack, onNavigate }: Props) {
           value: p.stock * p.purchasePrice,
           image_url: p.image_url || ''
         })));
-        setAllCategories(demoCategories.map(c => c.name));
-        setAllCompanies(demoCompanies.map(c => c.name));
+        setAllCategories(demoForMode(demoCategories, false).map(c => c.name));
+        setAllCompanies(demoForMode(demoCompanies, false).map(c => c.name));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
 

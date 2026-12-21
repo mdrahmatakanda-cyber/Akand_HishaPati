@@ -6,7 +6,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
-import { demoProducts, demoSuppliers, demoRecordPurchase } from '../lib/demoData';
+import { demoProducts, demoSuppliers, demoRecordPurchase, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { LoadErrorState } from '../components/ListHelpers';
 import { toMoney, clampQty, friendlyErrorMessage } from '../lib/utils';
@@ -17,9 +17,9 @@ interface PurchaseProps {
 
 export default function PurchasePage({ onBack }: PurchaseProps) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -35,7 +35,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
 
       try {
         if (isDemoMode) {
-          setProducts(demoProducts.map(p => ({ 
+          setProducts(demoForMode(demoProducts, false).map(p => ({ 
             id: p.id.toString(), 
             name: p.name, 
             category: p.category, 
@@ -45,7 +45,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
             unit: 'পিস',
             image_url: p.image_url
           })));
-          setSuppliers(demoSuppliers.map(s2 => ({ id: s2.id, name: s2.name, phone: s2.phone || '', address: s2.address || '' })));
+          setSuppliers(demoForMode(demoSuppliers, false).map(s2 => ({ id: s2.id, name: s2.name, phone: s2.phone || '', address: s2.address || '' })));
         } else {
           if (!bizId) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
           // embed join নয় — plain product + category/company আইডি-ম্যাপ।
@@ -74,8 +74,8 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
           setSuppliers((supRes.data || []).map(s => ({
             id: s.id,
             name: s.name,
-            phone: s.phone || 'N/A',
-            address: s.address || 'N/A'
+            phone: s.phone || '—',
+            address: s.address || '—'
           })));
         }
       } catch (error) {

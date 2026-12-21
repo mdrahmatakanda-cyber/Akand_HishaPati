@@ -6,7 +6,7 @@ import {
   Clock, PackagePlus, Wallet, Trash2, AlertTriangle, ExternalLink,
   RotateCcw, Percent, Send, LayoutGrid, List, MessageCircle, Printer, Share2
 } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, clampQty, normalizeWaNumber, PAYMENT_METHODS, paymentMethodLabel, formatMoney, ledgerCategoryLabel, stockValueOf, localDateStr } from '../../lib/utils';
+import { toBangla, toMoney, toSignedMoney, clampQty, normalizeWaNumber, PAYMENT_METHODS, paymentMethodLabel, formatMoney, ledgerCategoryLabel, stockValueOf, localDateStr, formatDate } from '../../lib/utils';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, normalizeNameKey, insertDuePayment } from '../../lib/db';
 import { useAuth } from '../../context/AuthContext';
@@ -15,7 +15,7 @@ import {
   demoCompaniesList, demoSuppliers, demoCollectOrPayDue, demoDepots, demoDepotDealers,
   demoDepotProductRows, demoCompanyStockValue, demoCompanyLedger, demoCompanyLedgerRows,
   demoCompanyPawnaNet, demoAddCompanyLedgerRows, demoRecordCompanyAction,
-  demoUpsertCompany, demoDeleteCompany, demoUpsertSupplier, demoDeleteSupplier,
+  demoUpsertCompany, demoDeleteCompany, demoUpsertSupplier, demoDeleteSupplier, demoForMode,
   demoSupplierPurchases,
 } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
@@ -220,42 +220,15 @@ const attachProductNames = (rows: any[], categories: any[], companies: any[]): a
   }));
 };
 
-// কোম্পানি তালিকা dedupe: একই আইডি, অথবা একই নাম ও ফোন/ঠিকানায়
-// অমিল না থাকলে একই কোম্পানি ধরা হয় (দোকান+ডিপো দুই ব্যবসায় একই
-// কোম্পানির row থাকলে ফি/স্টক মূল্য দ্বিগুণ দেখাত)। একই নাম হলেও
-// ফোন বা ঠিকানা দুটোই থাকা অবস্থায় আলাদা হলে আলাদা কোম্পানিই থাকে।
-const dedupeCompanies = (rows: Company[], activeBusinessId?: string | null): Company[] => {
-  const digits = (v: any) => String(v || '').replace(/[^0-9]/g, '');
-  const out: Company[] = [];
-  (rows || []).forEach((row) => {
-    const found = out.find((c) => {
-      if (String(c.id) === String(row.id)) return true;
-      if (normalizeNameKey(c.name) !== normalizeNameKey(row.name)) return false;
-      const phoneConflict = digits(c.phone) && digits(row.phone) && digits(c.phone) !== digits(row.phone);
-      const addrConflict = normalizeNameKey(c.address) && normalizeNameKey(row.address)
-        && normalizeNameKey(c.address) !== normalizeNameKey(row.address);
-      return !phoneConflict && !addrConflict;
-    });
-    if (!found) {
-      out.push({ ...row, _mergedIds: [String(row.id)] });
-      return;
-    }
-    const mergedIds = [...new Set([...(found._mergedIds || [String(found.id)]), String(row.id)])];
-    if (activeBusinessId && row.business_id === activeBusinessId && found.business_id !== activeBusinessId) {
-      out[out.indexOf(found)] = { ...row, phone: row.phone || found.phone, phone_2: row.phone_2 || found.phone_2, _mergedIds: mergedIds };
-    } else {
-      if (!found.phone && row.phone) found.phone = row.phone;
-      if (!found.phone_2 && row.phone_2) found.phone_2 = row.phone_2;
-      found._mergedIds = mergedIds;
-    }
-  });
-  return out;
-};
+// fix16: কোম্পানি আর মেলানো হয় না — দোকান ও ডিপোর কোম্পানি
+// সম্পূর্ণ আলাদা রেকর্ড; একই নামের দুটি থাকলে দুটোই দেখা যায়।
+// _mergedIds শুধু নিজের আইডি (পুরনো কোডের আকৃতি রাখতে)।
+const dedupeCompanies = (rows: Company[], _activeBusinessId?: string | null): Company[] =>
+  (rows || []).map((row) => ({ ...row, _mergedIds: [String(row.id)] }));
 
 export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
-  const { activeBusiness, businesses } = useAuth();
-  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const { isDemoMode } = useAppContext();
 
   const [activeTab, setActiveTab] = useState<'companies' | 'suppliers'>('companies');
@@ -376,14 +349,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         // ডেমো store-ই সত্যের উৎস — প্রতিবার store থেকে পড়া হয়,
         // পেমেন্ট/এডিট/মুছা store-এ লেখা বলে হারায় না।
         setLoadWarning(null);
-        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({
+        setCompanies(dedupeCompanies(demoForMode(demoCompaniesList, true).map((c: any) => ({
           ...c, phone_2: c.phone_2 || '',
           monthly_fixed_commission: c.monthly_fixed_commission || 0,
           monthly_rent: c.monthly_rent || 0,
           monthly_loading_fee: c.monthly_loading_fee || 0,
           documents: c.documents?.length ? c.documents : [],
         })), activeBusiness?.id));
-        setSuppliers(demoSuppliers.map((x: any) => ({
+        setSuppliers(demoForMode(demoSuppliers, true).map((x: any) => ({
           ...x, phone_2: x.phone_2 || '', notes: x.notes || '',
           image_url: x.image_url || '', documents: x.documents || [],
         })));
@@ -1024,7 +997,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         if (actionModal === 'payment') paymentNewDue = result.newDue;
         const storeCompany = demoCompaniesList.find((c: any) => String(c.id) === String(selectedCompany.id));
         if (storeCompany) setSelectedCompany({ ...selectedCompany, due_balance: result.newDue });
-        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
+        setCompanies(dedupeCompanies(demoForMode(demoCompaniesList, true).map((c: any) => ({ ...c })), activeBusiness?.id));
         setDepotProducts(demoDepotProductRows());
         setDepotDealers(demoDepotDealers.map((d: any) => ({ ...d })));
         setCompanyLedger(demoCompanyLedgerRows(selectedCompany.id));
@@ -1207,11 +1180,11 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         // ডেমো store-এ পরিশোধ (বাকির বেশি দিলে বাড়তি অগ্রিম থাকে);
         // ডিপো ক্যাশবক্সে ওঠে। পেজের তালিকা store থেকেই তাজা হয়।
         if (!demoSuppliers.some((x: any) => String(x.id) === String(selectedSupplier.id))) {
-          demoUpsertSupplier({ ...selectedSupplier });
+          demoUpsertSupplier({ ...selectedSupplier, is_depot: true });
         }
         demoCollectOrPayDue({ kind: 'supplier', partyId: String(selectedSupplier.id), amount: amt, isDepot: true });
         const fresh = demoSuppliers.find((x: any) => String(x.id) === String(selectedSupplier.id));
-        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
+        setSuppliers(demoForMode(demoSuppliers, true).map((x: any) => ({ ...x })));
         if (fresh) setSelectedSupplier({ ...selectedSupplier, due_balance: Math.round(Number(fresh.due_balance || 0)) });
         setSupplierPurchases(demoSupplierPurchases(selectedSupplier.id));
       }
@@ -1328,8 +1301,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         }
         // store-এ লেখা হয় (notifyসহ), যাতে পরে এই কোম্পানির
         // পেমেন্ট/বাকি/ফি store-এর হিসাবেই যায়; তালিকা dedupe করে তাজা।
-        demoUpsertCompany({ ...newC });
-        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
+        demoUpsertCompany({ ...newC, is_depot: true });
+        setCompanies(dedupeCompanies(demoForMode(demoCompaniesList, true).map((c: any) => ({ ...c })), activeBusiness?.id));
       }
       
       showToast((editingCompany ? 'কোম্পানি এডিট সেভ হয়েছে!' : 'কোম্পানি সফলভাবে সেভ হয়েছে!') + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''));
@@ -1395,8 +1368,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           setSuppliers([newS, ...suppliers]);
           setSelectedSupplier(newS);
         }
-        demoUpsertSupplier({ ...newS });
-        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
+        demoUpsertSupplier({ ...newS, is_depot: true });
+        setSuppliers(demoForMode(demoSuppliers, true).map((x: any) => ({ ...x })));
       }
       
       showToast((editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!') + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''));
@@ -1463,7 +1436,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       let soft = true;
       if (isDemoMode) {
         demoDeleteCompany(target.id);
-        setCompanies(dedupeCompanies(demoCompaniesList.map((c: any) => ({ ...c })), activeBusiness?.id));
+        setCompanies(dedupeCompanies(demoForMode(demoCompaniesList, true).map((c: any) => ({ ...c })), activeBusiness?.id));
       } else {
         soft = await softDeleteRow('companies', target.id);
         setCompanies(prev => prev.filter(c => c.id !== target.id));
@@ -1486,7 +1459,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       let soft = true;
       if (isDemoMode) {
         demoDeleteSupplier(target.id);
-        setSuppliers(demoSuppliers.map((x: any) => ({ ...x })));
+        setSuppliers(demoForMode(demoSuppliers, true).map((x: any) => ({ ...x })));
       }
       else {
         soft = await softDeleteRow('suppliers', target.id);
@@ -1880,7 +1853,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                     key={item.id}
                     onClick={() => setSelectedActivity({
                       type: getEntryLabel(item),
-                      date: item.entry_date || item.created_at?.split('T')[0] || '',
+                      date: formatDate(item.entry_date || item.created_at || ''),
                       amount: item.amount || 0,
                       details: item.notes || 'বিস্তারিত তথ্য নেই'
                     })}
@@ -1892,7 +1865,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                       </div>
                       <div className="min-w-0">
                         <p className="font-bold text-[11px] text-da-textDark truncate">{getEntryLabel(item)}</p>
-                        <p className="text-[11px] text-da-textMuted truncate mt-0.5">{item.entry_date || ''} {item.notes ? `• ${String(item.notes).replace(/manager_salary/g, 'ম্যানেজার বেতন').replace(/depot_rent/g, 'ডিপো ভাড়া').replace(/ton_commission/g, 'টন কমিশন').replace(/fixed_commission/g, 'নির্ধারিত মাসিক কমিশন').replace(/damage_return/g, 'ড্যামেজ মাল রিটার্ন')}` : ''}</p>
+                        <p className="text-[11px] text-da-textMuted truncate mt-0.5">{item.entry_date ? formatDate(item.entry_date) : ''} {item.notes ? `• ${String(item.notes).replace(/manager_salary/g, 'ম্যানেজার বেতন').replace(/depot_rent/g, 'ডিপো ভাড়া').replace(/ton_commission/g, 'টন কমিশন').replace(/fixed_commission/g, 'নির্ধারিত মাসিক কমিশন').replace(/damage_return/g, 'ড্যামেজ মাল রিটার্ন')}` : ''}</p>
                       </div>
                     </div>
                     <div className="text-right shrink-0 pl-2 flex items-center gap-1.5">
@@ -1906,7 +1879,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                             companyName: selectedCompany.name,
                             lines: prodName || item.quantity ? [{ name: prodName || 'পণ্য', quantity: Number(item.quantity || 0), rate: Number(item.quantity) > 0 ? Math.round(Number(item.amount || 0) / Number(item.quantity)) : Number(item.amount || 0), total: Number(item.amount || 0) }] : [],
                             total: Number(item.amount || 0),
-                            date: item.entry_date || item.created_at?.split('T')[0] || '',
+                            date: formatDate(item.entry_date || item.created_at || ''),
                             notes: item.notes || undefined,
                           });
                         }}
@@ -2324,7 +2297,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   </div>
                   <div>
                     <label className="text-[11px] font-bold text-da-textMuted mb-1 block">তারিখ</label>
-                    <input type="date" max={new Date().toISOString().split('T')[0]} value={paymentDate} onChange={e => setPaymentDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white" />
+                    <input type="date" lang="bn-BD" max={new Date().toISOString().split('T')[0]} value={paymentDate} onChange={e => setPaymentDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white" />
                   </div>
                   <InfoTip text="পেমেন্টে কোম্পানির বাকি কমবে; বেশি দিলে বাড়তি অগ্রিম থাকবে। ক্যাশবক্সে আলাদা এন্ট্রি হবে না।" />
                 </div>

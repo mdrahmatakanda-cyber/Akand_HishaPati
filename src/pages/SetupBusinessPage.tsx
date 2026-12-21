@@ -11,7 +11,7 @@ export default function SetupBusinessPage() {
   const [shopName, setShopName] = useState('');
   const [ownerName, setOwnerName] = useState(user?.user_metadata?.name || '');
   const [address, setAddress] = useState(user?.user_metadata?.address || '');
-  const [shopType, setShopType] = useState<'shop' | 'depot' | 'general'>('shop');
+  const [shopType, setShopType] = useState<'shop' | 'depot'>('shop');
 
   const handleCreateBusiness = async (e: React.FormEvent) => {
     e.preventDefault();

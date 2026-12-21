@@ -13,6 +13,7 @@ import type { Category, Company, Product } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
 import { ConfirmDialog, PageHeader, ModeBadge, storedAppMode, type AppMode } from '../components/ui';
 import { uploadImageToSupabase } from '../lib/upload'; // ✅ নতুন আপলোড ফাংশন
+import { demoUpsertProduct, demoDeleteProduct, demoAddMasterData, demoDeleteMasterData, demoRenameMasterData } from '../lib/demoData';
 // html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
 // আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
 import type { Html5Qrcode } from 'html5-qrcode';
@@ -26,19 +27,19 @@ interface Props {
 const UNITS = ['কেজি', 'পিস', 'লিটার', 'টি', 'ডজন', 'বস্তা', 'সেট', 'গজ', 'প্যাকেট', 'কার্টন', 'স্কোয়ার মিটার', 'স্কোয়ার ফিট', 'ফুট', 'ইঞ্চি', 'মিটার', 'অন্যান্য'];
 
 export default function ProductListPage({ onBack, onNavigate, currentMode }: Props) {
-  const { activeBusiness, businesses } = useAuth();
-  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
-  // স্টক কলাম বর্তমান মোড অনুযায়ী — activeBusiness.type অনুযায়ী নয়
-  // (মোড বদলালেও ব্যবসা সুইচ দেরি হলে দোকান মোডে ডিপোর পরিমাণ
-  // দেখাত)। সাধারণ মোডে এডিটের লক্ষ্য সক্রিয় ব্যবসার কলাম, তবে
-  // তালিকায় দুই স্টকই আলাদা লেবেলে দেখায় বলে বিভ্রান্তি থাকে না।
-  const mode: AppMode = currentMode ?? storedAppMode();
-  const isDepotBiz = mode === 'depot' || (mode === 'general' && (activeBusiness as any)?.type === 'depot');
-  const shopStockOf = (p: Product) => Number(p.stock_quantity || 0);
-  const depotStockOf = (p: Product) => Number(p.depot_stock_quantity || 0);
-  const stockOf = (p: Product) => isDepotBiz ? depotStockOf(p) : shopStockOf(p);
+  const { activeBusiness } = useAuth();
   const { isDemoMode } = useAppContext();
+  // fix16: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি শুধু সক্রিয় ব্যবসার — দোকান
+  // ও ডিপো সম্পূর্ণ আলাদা তালিকা, আলাদা স্টক।
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : [];
+  // মোডের একটাই উৎস: লাইভে সক্রিয় ব্যবসার ধরন; ডেমোতে চলতি মোড
+  // (ডেমোতে ব্যবসা বদলায় না)।
+  const mode: AppMode = isDemoMode
+    ? (currentMode ?? storedAppMode())
+    : ((activeBusiness as any)?.type === 'depot' ? 'depot' : 'shop');
+  const isDepotBiz = mode === 'depot';
+  // শুধু চলতি মোডের স্টকই দেখানো/এডিট করা হয়।
+  const stockOf = (p: Product) => isDepotBiz ? Number(p.depot_stock_quantity || 0) : Number(p.stock_quantity || 0);
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -97,7 +98,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     }
   };
 
-  useEffect(() => { fetchData(); }, [activeBusiness?.id, isDemoMode]);
+  useEffect(() => { fetchData(); }, [activeBusiness?.id, isDemoMode, mode]);
 
   // ধাপ ২: স্ক্যানার কার্যকর (স্টক পেজের মতোই) — স্ক্যান করা কোড
   // প্রোডাক্টের id বা নামের সাথে মিললে সেই প্রোডাক্ট খোলে, না মিললে
@@ -181,6 +182,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     setIsSaving(true);
     try {
       if (isDemoMode) {
+        demoAddMasterData('category', newCategoryName.trim(), isDepotBiz);
         setCategories([...categories, { id: newCategoryName.trim(), name: newCategoryName.trim() }]);
       } else {
         if (!activeBusiness?.id) return showToast('ব্যবসা লোড হয়নি', 'error');
@@ -208,6 +210,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       setIsSaving(true);
       try {
         if (isDemoMode) {
+          demoDeleteMasterData('category', categories.find(c => c.id === id)?.name || id, isDepotBiz);
           setCategories(categories.filter(c => c.id !== id));
         } else {
           const { error } = await supabase.from('categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null);
@@ -231,6 +234,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     setIsSaving(true);
     try {
       if (isDemoMode) {
+        demoAddMasterData('company', newCompanyName.trim(), isDepotBiz);
         setCompanies([...companies, { id: newCompanyName.trim(), name: newCompanyName.trim() }]);
       } else {
         if (!activeBusiness?.id) return showToast('ব্যবসা লোড হয়নি', 'error');
@@ -258,6 +262,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       setIsSaving(true);
       try {
         if (isDemoMode) {
+          demoDeleteMasterData('company', companies.find(c => c.id === id)?.name || id, isDepotBiz);
           setCompanies(companies.filter(c => c.id !== id));
         } else {
           const { error } = await supabase.from('companies').update({ deleted_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null);
@@ -285,8 +290,9 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        if (masterDetail.type === 'category') setCategories(categories.map(c => c.id === masterDetail.id ? { ...c, name } : c));
-        else setCompanies(companies.map(c => c.id === masterDetail.id ? { ...c, name } : c));
+        demoRenameMasterData(masterDetail.type, masterDetail.name, name, isDepotBiz);
+        if (masterDetail.type === 'category') setCategories(categories.map(c => c.id === masterDetail.id ? { ...c, id: name, name } : c));
+        else setCompanies(companies.map(c => c.id === masterDetail.id ? { ...c, id: name, name } : c));
       } else {
         const { error } = await supabase.from(masterDetail.type === 'category' ? 'categories' : 'companies')
           .update({ name }).eq('id', masterDetail.id);
@@ -339,8 +345,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
     for (const [label, val] of [['খুচরা মূল্য', formData.sale_price], ['ক্রয়মূল্য', formData.purchase_price], ['পাইকারি মূল্য', formData.wholesale_price], ['ডিলার মূল্য', formData.dealer_price], ['ডিসকাউন্ট', formData.discount]] as const) {
       const e = moneyInputError(val, label); if (e) return showToast(e, 'error');
     }
-    // ধাপ ২: একই নাম+কোম্পানির প্রোডাক্ট আগে থাকলে ডুপ্লিকেট নয় —
-    // কমন তালিকায় সেটাই দুই মোডে কাজ করে।
+    // একই নাম+কোম্পানির প্রোডাক্ট এই মোডে আগে থাকলে ডুপ্লিকেট নয়।
     if (!selectedProduct && products.some(p =>
       p.name.trim().toLowerCase() === formData.name.trim().toLowerCase() &&
       String(p.company_id) === String(formData.company_id))) {
@@ -375,13 +380,27 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       };
 
       if (isDemoMode) {
-        if (selectedProduct) setProducts(products.map(p => p.id === selectedProduct.id ? { ...p, ...productData } : p));
-        else setProducts([{ id: Date.now().toString(), stock_quantity: 0, depot_stock_quantity: 0, ...productData } as Product, ...products]);
+        // ডেমো store-এই সেভ — চলতি মোডের তালিকাতেই থাকে, অন্য
+        // মোডে দেখা যায় না (fix16)।
+        const saved = demoUpsertProduct({
+          ...(selectedProduct ? { id: selectedProduct.id } : {}),
+          name: productData.name, category: productData.category_id, company: productData.company_id,
+          unit: productData.unit, stock: Number(formData.stock_quantity) || 0,
+          salePrice: productData.sale_price, purchasePrice: productData.purchase_price,
+          wholesalePrice: productData.wholesale_price, dealerPrice: productData.dealer_price,
+          weight_kg: productData.weight_kg, description: productData.description,
+          image_url: productData.image_url,
+        }, isDepotBiz);
+        const row = {
+          id: String(saved.id), stock_quantity: 0, depot_stock_quantity: 0, ...productData,
+          categories: { name: String(productData.category_id) }, companies: { name: String(productData.company_id) },
+        } as unknown as Product;
+        if (selectedProduct) setProducts(products.map(p => p.id === selectedProduct.id ? row : p));
+        else setProducts([row, ...products]);
       } else {
         if (!activeBusiness?.id) return showToast('ব্যবসা লোড হয়নি', 'error');
-        // ধাপ ২: এডিটে business_id বদলানো হয় না (row যেখানে আছে সেখানেই
-        // থাকে, তালিকা কমন বলে দুই মোডেই দেখা যায়); নতুন প্রোডাক্ট
-        // সক্রিয় ব্যবসায় তৈরি হয়, তবু দুই মোডেই দেখা যাবে।
+        // fix16: নতুন প্রোডাক্ট সক্রিয় ব্যবসায় তৈরি হয় এবং শুধু সেই
+        // মোডেই দেখা যায়; এডিটে business_id বদলানো হয় না।
         const dbProductData = selectedProduct ? productData : { ...productData, business_id: activeBusiness.id };
 
         // আপডেট ২ — weight_kg কলাম না থাকলে (SQL না চললে) স্পষ্ট এরর;
@@ -396,15 +415,6 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
         if (selectedProduct) {
           const { error } = await supabase.from('products').update(dbProductData).eq('id', selectedProduct.id);
           if (error) throw productSaveError(error);
-          const otherIds = (selectedProduct._mergedIds || []).filter(id => id !== selectedProduct.id);
-          if (otherIds.length) {
-            const { error: mergedError } = await supabase.from('products')
-              .update(isDepotBiz ? { depot_stock_quantity: 0 } : { stock_quantity: 0 })
-              .in('id', otherIds);
-            // নীরবে গিলে ফেলা নয়: ডুপ্লিকেটের স্টক শূন্য না হলে মোট
-            // স্টক দ্বিগুণ দেখাত — ব্যবহারকারীকে জানিয়ে আবার সেভ করতে বলা।
-            if (mergedError) throw new Error('মূল পণ্য সেভ হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার সেভ করে দেখুন।');
-          }
         } else {
           const { error } = await supabase.from('products').insert([dbProductData]);
           if (error) throw productSaveError(error);
@@ -429,10 +439,10 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       setIsSaving(true);
       try {
         if (isDemoMode) {
+          demoDeleteProduct(id);
           setProducts(products.filter(p => p.id !== id));
         } else {
-          const mergedIds = products.find(p => p.id === id)?._mergedIds || [id];
-          const { error } = await supabase.from('products').update({ deleted_at: new Date().toISOString() }).in('id', mergedIds).is('deleted_at', null);
+          const { error } = await supabase.from('products').update({ deleted_at: new Date().toISOString() }).eq('id', id).is('deleted_at', null);
           if (error) throw error;
           fetchData();
         }
@@ -451,7 +461,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
       {confirmDlg && <ConfirmDialog message={confirmDlg.message} onCancel={() => setConfirmDlg(null)} onConfirm={() => { const a = confirmDlg.action; setConfirmDlg(null); a(); }} />}
       
 
-      <PageHeader title="প্রোডাক্ট লিস্ট" mode={mode} onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast('প্রোডাক্ট লিস্ট দোকান ও ডিপো দুই মোডেই একই; স্টক মোড অনুযায়ী আলাদা।')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
+      <PageHeader title="প্রোডাক্ট লিস্ট" mode={mode} onBack={onBack} onHelp={() => onNavigate ? onNavigate('help') : showToast('দোকান ও ডিপোর প্রোডাক্ট তালিকা সম্পূর্ণ আলাদা — এই মোডের পণ্য ও স্টকই এখানে দেখা যায়।')} right={<button onClick={() => window.print()} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><FileText size={18} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24">
         <div className="flex flex-col gap-2 shrink-0">
@@ -506,8 +516,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                     </div>
                     <div className="text-right shrink-0">
                       <p className="font-black text-sm text-gray-800">৳{formatMoney(prod.sale_price)}</p>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'shop' ? 'font-black text-da-depotBlue' : 'font-bold text-gray-500'}`}>দোকান স্টক: {toBangla(shopStockOf(prod))} {prod.unit}</p>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'depot' ? 'font-black text-da-depotBlue' : 'font-bold text-gray-500'}`}>ডিপো স্টক: {toBangla(depotStockOf(prod))} {prod.unit}</p>
+                      <p className="text-[11px] mt-0.5 font-black text-da-depotBlue">{isDepotBiz ? 'ডিপো স্টক' : 'দোকান স্টক'}: {toBangla(stockOf(prod))} {prod.unit}</p>
                       {Number(prod.weight_kg) > 0 && <p className="text-[11px] font-bold text-gray-500 mt-0.5">ওজন: {toBangla(prod.weight_kg as number)} কেজি/একক</p>}
                     </div>
                   </div>
@@ -697,8 +706,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
               </div>
               <hr className="border-gray-300"/>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(shopStockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">দোকান স্টক</span></div>
-                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(depotStockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">ডিপো স্টক</span></div>
+                <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-da-depotBlue text-sm">{toBangla(stockOf(selectedProduct))}</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">{isDepotBiz ? 'ডিপো স্টক' : 'দোকান স্টক'}</span></div>
                 <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-gray-700 text-sm">{toBangla(selectedProduct.purchase_price)} ৳</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">ক্রয়মূল্য</span></div>
                 <div className="bg-white border border-gray-200 rounded-xl p-2 flex flex-col items-center justify-center text-center shadow-sm"><span className="font-black text-green-600 text-sm">{toBangla(selectedProduct.sale_price - selectedProduct.purchase_price)} ৳</span><span className="text-[11px] text-gray-600 font-bold mt-0.5">লাভ</span></div>
               </div>

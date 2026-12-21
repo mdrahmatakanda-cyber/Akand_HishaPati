@@ -10,30 +10,25 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, ModeBadge, storedAppMode, InfoTip } from '../components/ui';
+import { demoCustomers, demoSuppliers, demoEmployees, demoDepotDealers, demoCompaniesList, demoForMode } from '../lib/demoData';
 
 interface Props {
   onBack: () => void;
 }
 
-// ডেমু ডাটা
-const dummyContacts = {
-  customer: [
-    { id: 1, name: 'রহিম স্টোর', phone: '01711000001' },
-    { id: 2, name: 'করিম এন্টারপ্রাইজ', phone: '01711000002' },
-    { id: 3, name: 'আল-মদিনা', phone: '01711000003' },
-  ],
-  employee: [
-    { id: 4, name: 'ম্যানেজার (সজীব)', phone: '01911000001' },
-    { id: 5, name: 'এসআর (রফিক)', phone: '01911000002' },
-  ],
-  supplier: [
-    { id: 6, name: 'ভাই ভাই এগ্রো', phone: '01511000001' },
-    { id: 7, name: 'মোল্লা পোল্ট্রি', phone: '01511000002' },
-  ],
-  phonebook: [
-    { id: 8, name: 'অজানা নম্বর ১', phone: '01811000001' },
-    { id: 9, name: 'অজানা নম্বর ২', phone: '01811000002' },
-  ]
+// ডেমো কন্টাক্ট ডেমো store থেকেই, মোড অনুযায়ী (fix16):
+// ডিপোতে ডিলার/কোম্পানি/সাপ্লায়ার/কর্মচারী, দোকানে
+// কাস্টমার/সাপ্লায়ার/কর্মচারী।
+const demoContactsFor = (isDepot: boolean) => {
+  const map = (rows: any[]) => rows.map((c: any) => ({ id: c.id, name: c.name || '', phone: c.phone || '' }));
+  return {
+    customer: isDepot ? [] : map(demoForMode(demoCustomers, false)),
+    dealer: isDepot ? map(demoDepotDealers as any[]) : [],
+    company: isDepot ? map(demoForMode(demoCompaniesList, true)) : [],
+    employee: map(demoForMode(demoEmployees, isDepot)),
+    supplier: map(demoForMode(demoSuppliers, isDepot)),
+    phonebook: [] as any[],
+  };
 };
 
 const templates = [
@@ -45,13 +40,14 @@ const templates = [
 export default function MarketingPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
   const { activeBusiness } = useAuth();
+  const isDepotBiz = isDemoMode ? storedAppMode() === 'depot' : activeBusiness?.type === 'depot';
   const [mobileNumber, setMobileNumber] = useState('');
   const [message, setMessage] = useState('');
   const [selectedContacts, setSelectedContacts] = useState<any[]>([]);
 
   // আসল মোডে Supabase থেকে কন্টাক্ট (ডেমু মোডে শুধু ডেমু ডাটা)
-  const [realContacts, setRealContacts] = useState<Record<'customer' | 'employee' | 'supplier' | 'phonebook', any[]>>({
-    customer: [], employee: [], supplier: [], phonebook: [],
+  const [realContacts, setRealContacts] = useState<Record<'customer' | 'dealer' | 'company' | 'employee' | 'supplier' | 'phonebook', any[]>>({
+    customer: [], dealer: [], company: [], employee: [], supplier: [], phonebook: [],
   });
 
   const [contactsLoading, setContactsLoading] = useState(false);
@@ -67,16 +63,23 @@ export default function MarketingPage({ onBack }: Props) {
     setContactsLoading(true);
     setContactsError(null);
     try {
-      const [customers, suppliers, employees] = await Promise.all([
-        supabase.from('customers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
+      // fix16: ডিপোতে ডিলার/কোম্পানি/সাপ্লায়ার/কর্মচারী; দোকানে
+      // কাস্টমার/সাপ্লায়ার/কর্মচারী — সবই সক্রিয় ব্যবসার।
+      const empty = Promise.resolve({ data: [] as any[], error: null });
+      const [customers, dealers, companies, suppliers, employees] = await Promise.all([
+        isDepotBiz ? empty : supabase.from('customers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
+        isDepotBiz ? supabase.from('dealers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }) : empty,
+        isDepotBiz ? supabase.from('companies').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }) : empty,
         supabase.from('suppliers').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
         supabase.from('employees').select('*').eq('business_id', activeBusiness.id).is('deleted_at', null).order('created_at', { ascending: false }),
       ]);
-      const firstErr = [customers, suppliers, employees].find(r => r.error)?.error;
+      const firstErr = [customers, dealers, companies, suppliers, employees].find((r: any) => r.error)?.error;
       if (firstErr) throw firstErr;
       const mapContact = (c: any) => ({ id: c.id, name: c.name || '', phone: c.phone || '' });
       setRealContacts({
-        customer: (customers.data || []).map(mapContact),
+        customer: ((customers as any).data || []).map(mapContact),
+        dealer: ((dealers as any).data || []).map(mapContact),
+        company: ((companies as any).data || []).map(mapContact),
         supplier: (suppliers.data || []).map(mapContact),
         employee: (employees.data || []).map(mapContact),
         phonebook: [], // ফোনবুকের কোনো আসল সোর্স নেই
@@ -97,7 +100,7 @@ export default function MarketingPage({ onBack }: Props) {
   // মডাল স্টেট
   const [isContactModalOpen, setIsContactModalOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
-  const [contactType, setContactType] = useState<'customer' | 'employee' | 'supplier' | 'phonebook'>('customer');
+  const [contactType, setContactType] = useState<'customer' | 'dealer' | 'company' | 'employee' | 'supplier' | 'phonebook'>('customer');
   const [searchQuery, setSearchQuery] = useState('');
 
   const showError = (message: string) => showAppToast(message, 'error'); // ধাপ ৫: global toast
@@ -166,7 +169,7 @@ export default function MarketingPage({ onBack }: Props) {
   };
 
   // ডেমু মোডে ডেমু কন্টাক্ট, আসল মোডে Supabase থেকে আসা কন্টাক্ট
-  const contactSource = isDemoMode ? dummyContacts : realContacts;
+  const contactSource = isDemoMode ? demoContactsFor(isDepotBiz) : realContacts;
   const filteredContacts = contactSource[contactType].filter(c => 
     c.name.includes(searchQuery) || c.phone.includes(searchQuery)
   );
@@ -198,10 +201,17 @@ export default function MarketingPage({ onBack }: Props) {
         <div>
           <p className="text-xs font-bold text-gray-700 mb-1.5">নম্বর নির্বাচন করুন</p>
           <div className="grid grid-cols-4 gap-2">
+            {isDepotBiz ? (<>
+            <ContactButton icon={User} label="ডিলার" onClick={() => openContactModal('dealer')} />
+            <ContactButton icon={Users} label="কোম্পানি" onClick={() => openContactModal('company')} />
+            <ContactButton icon={Truck} label="সাপ্লায়ার" onClick={() => openContactModal('supplier')} />
+            <ContactButton icon={Contact} label="কর্মচারী" onClick={() => openContactModal('employee')} />
+            </>) : (<>
             <ContactButton icon={User} label="কাস্টমার" onClick={() => openContactModal('customer')} />
             <ContactButton icon={Users} label="কর্মচারী" onClick={() => openContactModal('employee')} />
             <ContactButton icon={Truck} label="সাপ্লায়ার" onClick={() => openContactModal('supplier')} />
             <ContactButton icon={Contact} label="ফোনবুক" onClick={() => openContactModal('phonebook')} />
+            </>)}
           </div>
         </div>
 

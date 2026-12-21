@@ -238,7 +238,7 @@ export default function ExpenseKhataPage({ onBack, onNavigate }: Props) {
                 </div>
                 <div>
                   <label className="text-xs font-bold text-gray-600 mb-1 block">তারিখ</label>
-                  <input type="date" value={newExpenseForm.date} onChange={e => setNewExpenseForm({...newExpenseForm, date: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                  <input type="date" lang="bn-BD" value={newExpenseForm.date} onChange={e => setNewExpenseForm({...newExpenseForm, date: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
               </div>
               <div>

@@ -9,7 +9,7 @@ import { formatMoney, formatDate, inPeriod, periodRangeLabel, dueAdvanceTotals, 
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
 import { ModeBadge } from '../../components/ui';
 import { fetchPayableTotals, queryWithFallbacks, fetchPartyNameMaps, purchasePartyName as resolvePartyName, parseCompanyMarker, type PayableTotals, type PartyNameMaps } from '../../lib/db';
-import { demoPurchases, demoSuppliers, demoCompaniesList } from '../../lib/demoData';
+import { demoPurchases, demoSuppliers, demoCompaniesList, demoForMode } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
 
@@ -20,8 +20,8 @@ const purchasePartyName = (p: any): string => resolvePartyName(p, partyMaps);
 
 export default function DepotPurchaseKhataPage({ onBack }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const [activeTab, setActiveTab] = useState<'new' | 'history'>('history');
   
   const [purchases, setPurchases] = useState<any[]>([]);
@@ -49,9 +49,9 @@ export default function DepotPurchaseKhataPage({ onBack }: Props) {
           .slice()
           .sort((a: any, b: any) => b.rawDate - a.rawDate)
           .map((p: any) => ({ ...p })));
-        const sup = dueAdvanceTotals(demoSuppliers as any[]);
-        const comp = dueAdvanceTotals(demoCompaniesList as any[]);
-        setPartyTotals({ supplierDue: sup.due, companyDue: comp.due, goodsDue: 0, due: sup.due + comp.due, advance: sup.advance + comp.advance, supplierIdsWithBalance: (demoSuppliers as any[]).filter((x: any) => Number(x.due_balance || 0) !== 0).map((x: any) => String(x.id)) });
+        const sup = dueAdvanceTotals(demoForMode(demoSuppliers, true) as any[]);
+        const comp = dueAdvanceTotals(demoForMode(demoCompaniesList, true) as any[]);
+        setPartyTotals({ supplierDue: sup.due, companyDue: comp.due, goodsDue: 0, due: sup.due + comp.due, advance: sup.advance + comp.advance, supplierIdsWithBalance: (demoForMode(demoSuppliers, true) as any[]).filter((x: any) => Number(x.due_balance || 0) !== 0).map((x: any) => String(x.id)) });
         setIsLoading(false);
         return;
       }

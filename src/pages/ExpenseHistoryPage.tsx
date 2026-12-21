@@ -239,11 +239,11 @@ export default function ExpenseHistoryPage({ onBack }: Props) {
             <div className="p-4 flex flex-col gap-3">
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শুরুর তারিখ</label>
-                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শেষ তারিখ</label>
-                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">

@@ -11,7 +11,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { fetchProductListData, queryWithFallbacks, fetchPartyNameMaps, purchasePartyName } from '../../lib/db';
-import { demoProducts, demoDepotStockHistory } from '../../lib/demoData';
+import { demoProducts, demoDepotStockHistory, demoForMode, demoUpsertProduct } from '../../lib/demoData';
 import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
@@ -26,9 +26,9 @@ type ViewMode = 'list' | 'category' | 'company';
 
 export default function DepotStockPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
@@ -63,7 +63,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
     setHistoryWarning(null);
     try {
       if (isDemoMode) {
-        setProducts(demoProducts.map(p => ({
+        setProducts(demoForMode(demoProducts, true).map(p => ({
           ...p,
           category: p.category,
           company: p.company,
@@ -75,14 +75,14 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
           wholesale_price: p.salePrice - 50,
           dealer_price: p.salePrice - 100,
           low_stock_alert: 10,
-          warranty: 'N/A',
+          warranty: '—',
           discount: 0,
           is_vat: false,
           description: 'উন্নতমানের গ্রোয়ার ফিড।'
         })));
         setHistoryData(demoDepotStockHistory || []);
-        setCategories(Array.from(new Set(demoProducts.map(p => p.category))).map(c => ({ id: c, name: c })));
-        setCompanies(Array.from(new Set(demoProducts.map(p => p.company))).map(c => ({ id: c, name: c })));
+        setCategories(Array.from(new Set(demoForMode(demoProducts, true).map(p => p.category))).map(c => ({ id: c, name: c })));
+        setCompanies(Array.from(new Set(demoForMode(demoProducts, true).map(p => p.company))).map(c => ({ id: c, name: c })));
         setIsLoading(false);
         return;
       }
@@ -291,17 +291,12 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
     try {
       const qtyNum = Number(newQty);
       if (isDemoMode) {
+        demoUpsertProduct({ id, stock: qtyNum }, true);
         setProducts(products.map(p => p.id === id ? { ...p, depot_stock_quantity: qtyNum } : p));
         setSelectedProductDetails((prev: any) => ({ ...prev, depot_stock_quantity: qtyNum }));
       } else {
         const { error } = await supabase.from('products').update({ depot_stock_quantity: qtyNum }).eq('id', id);
         if (error) throw error;
-        const merged = products.find((p: any) => p.id === id)?._mergedIds || [];
-        const otherIds = merged.filter((mid: string) => mid !== id);
-        if (otherIds.length) {
-          const { error: mergedError } = await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherIds);
-          if (mergedError) throw new Error('মূল স্টক আপডেট হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার আপডেট করে দেখুন।');
-        }
         fetchData();
         setSelectedProductDetails((prev: any) => ({ ...prev, depot_stock_quantity: qtyNum }));
       }
@@ -360,12 +355,6 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
       } else {
         const { error } = await supabase.from('products').update(payload).eq('id', editForm.id);
         if (error) throw error;
-        const mergedIds = products.find((p: any) => p.id === editForm.id)?._mergedIds || [];
-        const otherMerged = mergedIds.filter((mid: string) => mid !== editForm.id);
-        if (otherMerged.length) {
-          const { error: mergedError } = await supabase.from('products').update({ depot_stock_quantity: 0 }).in('id', otherMerged);
-          if (mergedError) throw new Error('মূল পণ্য সেভ হয়েছে, কিন্তু ডুপ্লিকেট পণ্যের স্টক শূন্য করা যায়নি — আবার সেভ করে দেখুন।');
-        }
         fetchData();
       }
       setSelectedProductDetails((prev: any) => (prev && prev.id === editForm.id ? { ...prev, ...payload } : prev));
@@ -626,7 +615,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               </div>
               <div className="flex justify-between p-2 text-sm">
                 <span className="text-gray-600 flex items-center gap-1"><ShieldCheck size={14}/> ওয়ারেন্টি</span>
-                <span className="font-bold">{selectedProductDetails.warranty || 'N/A'}</span>
+                <span className="font-bold">{selectedProductDetails.warranty || '—'}</span>
               </div>
               <div className="flex justify-between p-2 text-sm">
                 <span className="text-gray-600">ভ্যাট প্রযোজ্য</span>

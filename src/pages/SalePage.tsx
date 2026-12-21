@@ -4,7 +4,7 @@ import TransactionEngine, { fetchEngineData, type EngineProduct, type EnginePart
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoProducts, demoCustomers, demoDepotDealers, demoRecordSale, demoRecordExpense } from '../lib/demoData';
+import { demoProducts, demoCustomers, demoDepotDealers, demoRecordSale, demoRecordExpense, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { toMoney, toSignedMoney, clampQty, toBangla, formatMoney, localDateStr } from '../lib/utils';
 
@@ -16,7 +16,7 @@ interface SaleProps {
 
 export default function SalePage({ onBack, onNavigate, isDepot = false }: SaleProps) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
 
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [products, setProducts] = useState<EngineProduct[]>([]);
@@ -30,7 +30,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
 
       try {
         if (isDemoMode) {
-          setProducts(demoProducts.map(p => ({
+          setProducts(demoForMode(demoProducts, isDepot).map(p => ({
             id: p.id.toString(),
             name: p.name,
             category: p.category,
@@ -44,7 +44,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
           // তালিকাই দেখানো হয় (demoDepotDealers)।
           setCustomers(isDepot
             ? demoDepotDealers.map((d: any) => ({ id: d.id, name: d.name, phone: d.phone || '', address: d.area || '' }))
-            : demoCustomers.map((c: any) => ({
+            : demoForMode(demoCustomers, false).map((c: any) => ({
               id: c.id,
               name: c.name,
               phone: c.phone || '',
@@ -56,7 +56,6 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
             // ডিপো বিক্রি ডিলারের কাছে যায় — পার্টি dealers টেবিল।
             isDepot ? 'dealers' : 'customers',
             'sale_price',
-            businesses.map(b => b.id),
             isDepot
           );
           setProducts(res.products);
@@ -69,7 +68,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
       }
     };
     fetchData();
-  }, [isDemoMode, activeBusiness?.id, businesses.length, isDepot]);
+  }, [isDemoMode, activeBusiness?.id, isDepot]);
 
   // Wave 3 (11) — ডিপো বিক্রি: create_sale RPC নয়। ডিপো বিক্রি ডিলারের
   // কাছে যায়, তাই বাকি customers.due_balance-এ নয়, dealers.due_balance

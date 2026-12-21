@@ -8,7 +8,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed, fetchPartyNameMaps, purchasePartyName, purchaseMatchesCompany, fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts, fetchDealerLedgerForProfit, fetchPurchasePriceMap } from '../../lib/db';
-import { demoCompaniesList, demoCategories, demoDepotReportFor } from '../../lib/demoData';
+import { demoCompaniesList, demoCategories, demoDepotReportFor, demoForMode } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import TransactionDetailsPage from '../TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
@@ -20,7 +20,7 @@ interface Props {
 
 export default function DepotReportsPage({ onBack }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadWarning, setLoadWarning] = useState('');
@@ -74,7 +74,7 @@ export default function DepotReportsPage({ onBack }: Props) {
     return { start, end };
   };
   // 10e — লেবেল সংজ্ঞার সাথে সৎ: WEEK = গত ৭ দিন, MONTH = চলতি মাস।
-  const periodLabel = selectedPeriod === 'TODAY' ? 'আজ' : selectedPeriod === 'WEEK' ? 'গত ৭ দিন' : selectedPeriod === 'MONTH' ? 'চলতি মাস' : `${tempStartDate} - ${tempEndDate}`;
+  const periodLabel = selectedPeriod === 'TODAY' ? 'আজ' : selectedPeriod === 'WEEK' ? 'গত ৭ দিন' : selectedPeriod === 'MONTH' ? 'চলতি মাস' : `${formatDate(tempStartDate)} - ${formatDate(tempEndDate)}`;
 
   const openExpenseReceipt = (item: any) => {
     const d = item.date || item.created_at || new Date().toISOString();
@@ -91,17 +91,17 @@ export default function DepotReportsPage({ onBack }: Props) {
       shopPhone: (activeBusiness as any)?.phone || '',
       shopEmail: (activeBusiness as any)?.email || '',
       customerName: item.for_whom || item.title || 'ডিপো খরচ',
-      proprietor: 'N/A',
-      customerPhone: 'N/A',
-      customerAddress: 'N/A',
-      marketName: 'N/A',
+      proprietor: '—',
+      customerPhone: '—',
+      customerAddress: '—',
+      marketName: '—',
       officerName: item.employee_name || 'ম্যানেজার',
-      officerPhone: 'N/A',
-      officerEmail: 'N/A',
+      officerPhone: '—',
+      officerEmail: '—',
       receiptTime: formattedDate,
-      vehicleNo: 'N/A',
-      driverName: 'N/A',
-      driverPhone: 'N/A',
+      vehicleNo: '—',
+      driverName: '—',
+      driverPhone: '—',
       transportRent: 0,
       items: [{
         id: '1',
@@ -125,7 +125,7 @@ export default function DepotReportsPage({ onBack }: Props) {
     setSelectedExpenseReceipt(rData);
   };
 
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   // বিস্তারিত মডাল ডাটা লোড
   useEffect(() => {
@@ -143,9 +143,11 @@ export default function DepotReportsPage({ onBack }: Props) {
             { id: 'pr3', label: (selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট ডিপো খরচ (অনির্বাচিত মোট — খরচে কোম্পানি/ক্যাটাগরি ফিল্টার প্রযোজ্য নয়) (-)' : 'মোট ডিপো খরচ (-)', value: -reportData.totalExpenses },
             { id: 'pr5', label: 'নিট লাভ (ডিপো পরিধি, নির্বাচিত সময়)', value: reportData.totalProfit },
             { id: 'pr4', label: 'গাড়ি ভাড়া উদ্বৃত্ত (আলাদা হিসাব — লাভে যোগ হয় না)', value: reportData.transportSurplus },
-            ...((bd.missingCostLines > 0 || bd.noItemSales > 0) ? [{
+            ...((bd.missingCostLines > 0 || bd.noItemSales > 0 || bd.priceFallbackError
+              || (((reportData.totalSales || 0) > 0 || (bd.dispatchValue || 0) > 0)
+                && (bd.salesMargin || 0) === 0 && (bd.dispatchMargin || 0) === 0)) ? [{
               id: 'pr8',
-              label: `সতর্কতা: ${bd.missingCostLines > 0 ? `${bd.missingCostLines}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}${bd.missingCostLines > 0 && bd.noItemSales > 0 ? ' এবং ' : ''}${bd.noItemSales > 0 ? `${bd.noItemSales}টি বিক্রিতে আইটেমের তথ্য নেই` : ''} — সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।`,
+              label: `সতর্কতা: ${bd.missingCostLines > 0 ? `${bd.missingCostLines}টি লাইনের কেনা দাম পাওয়া যায়নি। ` : ''}${bd.noItemSales > 0 ? `${bd.noItemSales}টি বিক্রিতে আইটেমের তথ্য নেই। ` : ''}${bd.priceFallbackError ? `ক্রয়ের দলিল থেকে কেনা দাম খোঁজা যায়নি (${bd.priceFallbackError})। ` : ''}লাভ কম দেখাতে পারে — পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।`,
               value: 0,
             }] : []),
           ]);
@@ -178,7 +180,8 @@ export default function DepotReportsPage({ onBack }: Props) {
         const endDay = localDateStr(end);
 
         if (detailType.key === 'investment') {
-          const { data, error } = await supabase.from('partners').select('id, name, initial_capital, created_at').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false });
+          const { data: allPartnerRows, error } = await supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false });
+          const data = (allPartnerRows || []).filter((x: any) => x.is_depot !== false);
           if (error) throw error;
           const ids = (data || []).map((x: any) => x.id);
           const txRes: any = ids.length
@@ -256,8 +259,8 @@ export default function DepotReportsPage({ onBack }: Props) {
   useEffect(() => {
     const fetchFilters = async () => {
       if (isDemoMode) {
-        setCompanies(demoCompaniesList || []);
-        setCategories(demoCategories || []);
+        setCompanies(demoForMode(demoCompaniesList, true) || []);
+        setCategories(demoForMode(demoCategories, true) || []);
       } else if (activeBusiness?.id) {
         const [compRes, catRes] = await Promise.all([
           supabase.from('companies').select('id, name, business_id').in('business_id', allBizIds).is('deleted_at', null),
@@ -303,17 +306,13 @@ export default function DepotReportsPage({ onBack }: Props) {
         const startDay = localDateStr(start);
         const endDay = localDateStr(end);
 
-        const [rpcRes, invRes, saleRes, purRes, expRes, transInRes] = await Promise.all([
-          supabase.rpc('get_depot_report_stats', {
-            p_business_id: activeBusiness.id,
-            p_start_date: startIso,
-            p_end_date: endIso,
-            p_company_id: selectedCompany === 'All' ? null : selectedCompany,
-            p_category_id: selectedCategory === 'All' ? null : selectedCategory
-          }),
-          supabase.from('partners').select('id, initial_capital').in('business_id', allBizIds).is('deleted_at', null),
-          // ফলব্যাক হিসাবের জন্য আইটেমের কোম্পানি/ক্যাটাগরিও আনা হয় —
-          // RPC ফেল করলে ক্লায়েন্টেই একই ফিল্টার প্রয়োগ করা যায় (10a)।
+        // fix16: কার্ডের অঙ্কও লাভের একই ছাঁকা query থেকে ক্লায়েন্টেই
+        // হিসাব হয় — RPC-র অঙ্কের সঙ্গে লাভের ইনপুট না মিললে নীরবে
+        // লাভ ০ দেখাত, সেই পথ বন্ধ।
+        const [invRes, saleRes, purRes, expRes, transInRes] = await Promise.all([
+          supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null),
+          // আইটেমের কোম্পানি/ক্যাটাগরিও আনা হয় — ক্লায়েন্টেই
+          // কোম্পানি/ক্যাটাগরি ফিল্টার প্রয়োগের জন্য।
           // fix round 8: embed sale_items/purchase_items নয় — plain
           // row, আইটেম ও পণ্যের নাম আলাদা query/ম্যাপে নিচে বসানো হয়।
           supabase.from('sales').select('id, receipt_no, total_amount, discount, sale_date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startIso).lte('sale_date', endIso).order('sale_date', { ascending: false }),
@@ -322,8 +321,7 @@ export default function DepotReportsPage({ onBack }: Props) {
           supabase.from('cashbox_transactions').select('amount').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('tx_type', 'transport_in').is('deleted_at', null).gte('tx_date', startDay).lte('tx_date', endDay)
         ]);
 
-        // সব মূল query-র error চেক (RPC ব্যতিক্রম — না থাকলে নিচের
-        // ক্লায়েন্ট হিসাবই চলে, সেটা নীরব ০ নয়)। ব্যর্থ হলে toast-এ
+        // সব মূল query-র error চেক। ব্যর্থ হলে toast-এ
         // বাংলা বার্তা, আগের অঙ্ক নতুন বলে দেখানো হয় না।
         for (const res of [invRes, saleRes, purRes, expRes, transInRes]) {
           if ((res as any).error) throw (res as any).error;
@@ -331,12 +329,13 @@ export default function DepotReportsPage({ onBack }: Props) {
 
         // মোট ইনভেস্ট = প্রারম্ভিক মূলধন + পরের বিনিয়োগ (ধনাত্মক
         // partner_transactions) — পার্টনার পেজের একই সংজ্ঞা।
-        const invPartnerIds = (invRes.data || []).map((c: any) => c.id);
+        const depotPartners = (invRes.data || []).filter((c: any) => c.is_depot !== false);
+        const invPartnerIds = depotPartners.map((c: any) => c.id);
         const invTxRes: any = invPartnerIds.length
           ? await supabase.from('partner_transactions').select('amount').in('partner_id', invPartnerIds).is('deleted_at', null)
           : { data: [] as any[], error: null };
         if (invTxRes.error) throw invTxRes.error;
-        const totalInv = (invRes.data?.reduce((a, c) => a + Number(c.initial_capital || 0), 0) || 0)
+        const totalInv = (depotPartners.reduce((a: number, c: any) => a + Number(c.initial_capital || 0), 0) || 0)
           + ((invTxRes.data || []).filter((t: any) => Number(t.amount) > 0).reduce((a: number, t: any) => a + Number(t.amount || 0), 0));
         // Wave 3 (10a) — RPC না থাকলে/ফেল করলে ফলব্যাক হিসাবেও
         // কোম্পানি/ক্যাটাগরি ফিল্টার প্রযোজ্য হয়: বিক্রি/ক্রয়ের কোনো
@@ -344,17 +343,23 @@ export default function DepotReportsPage({ onBack }: Props) {
         // ধরা হয়। খরচের রো-তে কোম্পানি/ক্যাটাগরি কলাম নেই, তাই খরচে
         // এই দুই ফিল্টার প্রযোজ্য হয় না (শুধু সময়ের ফিল্টার)।
         const selComp = selectedCompany === 'All' ? null : companies.find(c => String(c.id) === String(selectedCompany));
-        const [partyMaps, relationMaps, saleItemsByParent, purchaseItemsByParent, dealerLedgerRows, purchasePriceMap] = await Promise.all([
+        const [partyMaps, relationMaps, saleItemsByParent, purchaseItemsByParent, dealerLedgerRows] = await Promise.all([
           fetchPartyNameMaps(allBizIds.length ? allBizIds : [activeBusiness.id]),
           fetchProductRelationMaps(allBizIds.length ? allBizIds : [activeBusiness.id]),
           fetchItemsByParentIds('sale_items', 'sale_id', (saleRes.data || []).map((s: any) => s.id), 'sale_id, product_id, quantity, rate, total'),
           fetchItemsByParentIds('purchase_items', 'purchase_id', (purRes.data || []).map((p: any) => p.id), 'purchase_id, product_id'),
-          // লাভের জন্য ডিলারে পাঠানো/রিটার্নের ledger (নির্বাচিত সময়) ও
-          // পণ্যের বর্তমান কেনা দাম। ব্যর্থ হলে পুরো লোডই এরর দেখায় —
-          // নীরব ০ লাভ নয়।
+          // লাভের জন্য ডিলারে পাঠানো/রিটার্নের ledger (নির্বাচিত সময়)।
+          // ব্যর্থ হলে পুরো লোডই এরর দেখায় — নীরব ০ লাভ নয়।
           fetchDealerLedgerForProfit(activeBusiness.id, startDay, endDay),
-          fetchPurchasePriceMap(allBizIds.length ? allBizIds : [activeBusiness.id]),
         ]);
+        // দরকারি product_id জানার পর কেনা দামের ম্যাপ — ম্যাপে নেই
+        // এমন আইডিরও (মোছা/পুরনো পণ্য) দাম ক্রয়ের দলিল থেকে খোঁজা
+        // হয়; fallback ব্যর্থ হলে কারণ সতর্কবার্তায় দেখায় (fix16)।
+        const neededProductIds = [
+          ...(saleRes.data || []).flatMap((x: any) => (saleItemsByParent.get(String(x.id)) || []).map((i: any) => i.product_id)),
+          ...(dealerLedgerRows || []).map((r: any) => r.product_id),
+        ];
+        const purchasePriceMap = await fetchPurchasePriceMap(activeBusiness.id, neededProductIds);
         // পার্টি-নামের সতর্কতা সফল লোডে মুছে যায়; ফিল্টার-তালিকার
         // সতর্কতা (আলাদা effect) এখানে মোছা হয় না।
         setLoadWarning(prev => partyMaps.warning || (prev.includes('পার্টির নাম') ? '' : prev));
@@ -382,26 +387,19 @@ export default function DepotReportsPage({ onBack }: Props) {
         const transOut = expRes.data?.filter((e: any) => e.expense_type === 'পরিবহন খরচ').reduce((a, c) => a + Number(c.amount || 0), 0) || 0;
         const transportSurplus = transIn - transOut;
 
-        const rpcData = (!rpcRes.error && rpcRes.data) ? rpcRes.data : {};
-        // কোম্পানি/ক্যাটাগরি filter থাকলে RPC-র অঙ্ক নয় — RPC শুধু
-        // purchases.company_id ধরে, অথচ এন্ট্রিতে কোম্পানি supplier_id/
-        // মার্কার/পণ্যের কোম্পানি দিয়েও থাকতে পারে (filter-এ মোট ০ হতো)।
         const filterActive = selectedCompany !== 'All' || selectedCategory !== 'All';
-        const totalSales = filterActive ? calcSales : Number(rpcData.totalSales ?? calcSales);
-        const totalPurchases = filterActive ? calcPurchases : Number(rpcData.totalPurchases ?? calcPurchases);
+        // কার্ড ও লাভ একই ছাঁকা ডাটা থেকে — অঙ্কে অমিলের সুযোগ নেই।
+        const totalSales = calcSales;
+        const totalPurchases = calcPurchases;
         // খরচের রো-তে কোম্পানি/ক্যাটাগরির তথ্য নেই — ফিল্টার চালু
         // থাকলেও খরচ অনির্বাচিত (সব) মোটই ধরা হয়, লেবেলে তা স্পষ্ট
-        // লেখা থাকে (কার্ড/নোট/প্রিন্ট)। RPC-র খরচ-অঙ্ক ফিল্টারে
-        // কী ধরে তা যাচাই করা যায় না বলে ফিল্টারে calcExpenses-ই নেওয়া হয়।
-        const totalExpenses = filterActive ? calcExpenses : Number(rpcData.totalExpenses ?? calcExpenses);
+        // লেখা থাকে (কার্ড/নোট/প্রিন্ট)।
+        const totalExpenses = calcExpenses;
         // লাভের একটাই সংজ্ঞা (দোকান রিপোর্টের মতো): বিক্রিমূল্য −
         // কেনা দাম − খরচ। ডিপো বিক্রির margin + ডিলারে পাঠানোর
         // margin − ডিলার রিটার্নের margin − খরচ। কোম্পানি থেকে
         // সরাসরি ডেলিভারি ও ডিপো বিক্রির ledger row বাদ (utils)।
-        // RPC-র totalProfit ব্যবহার করা হয় না — রিপোতে RPC-র SQL নেই,
-        // তাই এর সংজ্ঞা যাচাই করা যায় না। পরিবহন উদ্বৃত্ত লাভে যোগ
-        // হয় না — এটি আলাদা লাইন হিসেবে দেখানো হয়। মোট বিক্রি/মোট
-        // ক্রয় কার্ডের অঙ্ক আগের মতোই থাকে।
+        // পরিবহন উদ্বৃত্ত লাভে যোগ হয় না — আলাদা লাইন হিসেবে দেখানো হয়।
         // কোম্পানি/ক্যাটাগরি ফিল্টারে ledger লাইন পণ্যের কোম্পানি/
         // ক্যাটাগরি দিয়ে মেলানো হয়; পণ্য চেনা না গেলে ওই লাইন
         // ফিল্টার করা লাভে আসে না।
@@ -428,6 +426,7 @@ export default function DepotReportsPage({ onBack }: Props) {
           discount: salesMargin.discount,
           missingCostLines: salesMargin.missingCostLines + ledgerMargin.missingCostLines,
           noItemSales: salesMargin.noItemSales,
+          priceFallbackError: purchasePriceMap.fallbackError || '',
         };
 
         setReportData({
@@ -518,15 +517,23 @@ export default function DepotReportsPage({ onBack }: Props) {
           <SummaryCard title="মোট লাভ (বিক্রিমূল্য−কেনা দাম−খরচ)" value={reportData.totalProfit} icon={Target} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'profit', title: 'লাভ-ক্ষতির হিসাব' }); setIsDetailModalOpen(true); }} />
         </div>
 
+        {(() => {
+          const b = reportData.profitBreakdown;
+          if (!b) return null;
+          const marginEmpty = (b.salesMargin || 0) === 0 && (b.dispatchMargin || 0) === 0 && (b.returnMargin || 0) === 0;
+          const hasSales = (reportData.totalSales || 0) > 0 || (b.dispatchValue || 0) > 0;
+          if (!(b.missingCostLines > 0 || b.noItemSales > 0 || b.priceFallbackError || (hasSales && marginEmpty))) return null;
+          return (
+            <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 shrink-0">
+              সতর্কতা: {b.missingCostLines > 0 ? `${formatMoney(b.missingCostLines)}টি লাইনের কেনা দাম পাওয়া যায়নি। ` : ''}
+              {b.noItemSales > 0 ? `${formatMoney(b.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই। ` : ''}
+              {hasSales && marginEmpty ? 'বিক্রি/ডিলারে পাঠানো আছে কিন্তু লাভের হিসাবের ইনপুট (কেনা দাম/আইটেম) পাওয়া যায়নি — লাভ কম দেখাতে পারে। ' : ''}
+              {b.priceFallbackError ? `ক্রয়ের দলিল থেকে কেনা দাম খোঁজা যায়নি (${b.priceFallbackError})। ` : ''}
+              পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
+            </p>
+          );
+        })()}
         <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − খরচ। ডিপো থেকে ডিলারে পাঠানো মালের লাভ ধরা হয়; কোম্পানি থেকে সরাসরি ডিলারে পাঠানো মালে লাভ ধরা হয় না। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
-        {(reportData.profitBreakdown?.missingCostLines > 0 || reportData.profitBreakdown?.noItemSales > 0) && (
-          <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 shrink-0">
-            সতর্কতা: {reportData.profitBreakdown.missingCostLines > 0 ? `${formatMoney(reportData.profitBreakdown.missingCostLines)}টি লাইনের কেনা দাম পাওয়া যায়নি` : ''}
-            {reportData.profitBreakdown.missingCostLines > 0 && reportData.profitBreakdown.noItemSales > 0 ? ' এবং ' : ''}
-            {reportData.profitBreakdown.noItemSales > 0 ? `${formatMoney(reportData.profitBreakdown.noItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
-            {' '}— সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
-          </p>
-        )}
 
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-3 shrink-0 mt-1">
           <h3 className="font-bold text-sm text-da-depotNavy mb-2 border-b border-da-cardBorder pb-2">সাম্প্রতিক ডিপো লেনদেন</h3>
@@ -617,8 +624,8 @@ export default function DepotReportsPage({ onBack }: Props) {
               <button onClick={() => setIsCustomDateOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <div><label className="text-xs font-bold text-da-textMuted mb-1 block">শুরুর তারিখ</label><input type="date" value={tempStartDate} onChange={e => setTempStartDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
-              <div><label className="text-xs font-bold text-da-textMuted mb-1 block">শেষ তারিখ</label><input type="date" value={tempEndDate} onChange={e => setTempEndDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-xs font-bold text-da-textMuted mb-1 block">শুরুর তারিখ</label><input type="date" lang="bn-BD" value={tempStartDate} onChange={e => setTempStartDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-xs font-bold text-da-textMuted mb-1 block">শেষ তারিখ</label><input type="date" lang="bn-BD" value={tempEndDate} onChange={e => setTempEndDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
               <button onClick={() => setIsCustomDateOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>

@@ -45,10 +45,10 @@ function shade(hex: string, amount: number): string {
 
 export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) {
   const { isDemoMode, demoVersion, t } = useAppContext();
-  const { activeBusiness, businesses, canAccessAppAccess } = useAuth();
+  const { activeBusiness, canAccessAppAccess } = useAuth();
   const showAppAccess = isDemoMode || canAccessAppAccess;
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const [isLoading, setIsLoading] = useState(true);
   const [sectionErrors, setSectionErrors] = useState<string[]>([]);
   const [retryTick, setRetryTick] = useState(0);
@@ -224,20 +224,11 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
               return { stockValue: stockValueOf(canonical, 'depot'), negativeStock: hasNegativeStock(canonical, 'depot') };
             }),
             settle('পাওনা', async () => {
-              const [dealRes, custRes, unlinkedSaleRes] = await Promise.all([
-                supabase.from('dealers').select('due_balance, deleted_at').eq('business_id', bizId),
-                supabase.from('customers').select('id, due_balance, deleted_at').eq('business_id', bizId),
-                supabase.from('sales').select('id, customer_id, due_amount, is_depot').eq('business_id', bizId).is('deleted_at', null).gt('due_amount', 0),
-              ]);
-              const dealers = must(dealRes); const customers = must(custRes); const unlinked = must(unlinkedSaleRes);
-              const dealerTotals = dueAdvanceTotals(dealers);
-              const customerTotals = dueAdvanceTotals(customers);
-              const customerIds = new Set(customers.filter((c: any) => !c.deleted_at && Number(c.due_balance || 0) !== 0).map((c: any) => c.id));
-              // মালিকহীন দলিল — বাকির খাতার একই নিয়ম (ডিপো বিক্রির বাকি ডিলার ব্যালেন্সে)।
-              const unlinkedReceivable = unlinked
-                .filter((x: any) => !x.is_depot && (!x.customer_id || !customerIds.has(x.customer_id)))
-                .reduce((a: number, x: any) => a + Number(x.due_amount || 0), 0);
-              return { due: dealerTotals.due + customerTotals.due + unlinkedReceivable, advance: dealerTotals.advance + customerTotals.advance };
+              // fix16: ডিপোর পাওনা শুধু ডিলারের — কাস্টমার দোকানের।
+              // ডিপো বিক্রির বাকি ডিলারের ব্যালেন্সেই থাকে, আলাদা নয়।
+              const dealRes = await supabase.from('dealers').select('due_balance, deleted_at').eq('business_id', bizId);
+              const dealerTotals = dueAdvanceTotals(must(dealRes));
+              return { due: dealerTotals.due, advance: dealerTotals.advance };
             }),
             // দেনা: ক্রয়ের খাতার সঙ্গে একই নিয়ম (db.fetchPayableTotals)।
             settle('দেনা', () => fetchPayableTotals(bizId, allBizIds)),

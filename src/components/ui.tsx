@@ -2,30 +2,30 @@
 // Modal / ModeBadge। এক থিম (ডিপো থিম) সব পেজে একই রকম রাখার ভিত্তি;
 // ধাপ ৫-এ আরও পেজ এখানে আসবে।
 import { useState, type ReactNode } from 'react';
-import { ArrowLeft, HelpCircle, Info, Layers, Store, Warehouse, X } from 'lucide-react';
+import { ArrowLeft, HelpCircle, Info, Store, Warehouse, X } from 'lucide-react';
 
-export type AppMode = 'shop' | 'depot' | 'general';
+// fix16: দোকান ও ডিপো সম্পূর্ণ আলাদা — 'general' (সাধারণ) মোড নেই;
+// পুরনো সেভে general থাকলে দোকান মোড ধরা হয়।
+export type AppMode = 'shop' | 'depot';
 
 // App.tsx বর্তমান মোড localStorage 'appMode'-এ রাখে — PageHeader সেখান
 // থেকে পড়লে mode prop না দেওয়া সব সাবপেজেই সঠিক ব্যাজ আসে।
 export function storedAppMode(): AppMode {
   try {
     const saved = localStorage.getItem('appMode');
-    if (saved === 'shop' || saved === 'depot' || saved === 'general') return saved;
+    if (saved === 'depot') return 'depot';
   } catch { /* ignore */ }
-  return 'general';
+  return 'shop';
 }
 
 export function ModeBadge({ mode }: { mode: AppMode }) {
   const style = mode === 'depot'
     ? 'bg-da-depotAmber text-da-depotNavy'
-    : mode === 'shop'
-      ? 'bg-da-green text-white'
-      : 'bg-white text-da-depotNavy';
+    : 'bg-da-green text-white';
   return (
     <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${style}`}>
-      {mode === 'depot' ? <Warehouse size={12} /> : mode === 'shop' ? <Store size={12} /> : <Layers size={12} />}
-      {mode === 'depot' ? 'ডিপো মোড' : mode === 'shop' ? 'দোকান মোড' : 'সাধারণ মোড'}
+      {mode === 'depot' ? <Warehouse size={12} /> : <Store size={12} />}
+      {mode === 'depot' ? 'ডিপো মোড' : 'দোকান মোড'}
     </span>
   );
 }

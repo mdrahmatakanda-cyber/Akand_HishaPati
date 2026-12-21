@@ -49,6 +49,43 @@ alter table public.partner_transactions add column if not exists date date;
 alter table public.partner_transactions add column if not exists created_at timestamptz default now();
 alter table public.partner_transactions add column if not exists deleted_at timestamptz;
 
+-- ১খ) type / payment_method enum (যেমন transaction_type) হলে text-এ রূপান্তর।
+-- লাইভ টেবিলে type enum থাকায় btrim(type) এরর দিয়েছিল (42883) এবং
+-- অ্যাপের মান (investment/withdrawal) enum লেবেলের সঙ্গে না মিললে
+-- insert-ও আটকাত। মানগুলো হুবহু text হয়ে থাকে, ডাটা হারায় না।
+-- আগে ওই দুই কলামের check constraint সরানো হয় (ধাপ ৪-এ সঠিক
+-- মানসহ আবার বসবে)।
+do $$
+declare
+  r record;
+  c text;
+  udt text;
+begin
+  for r in
+    select con.conname
+      from pg_constraint con
+      join pg_class rel on rel.oid = con.conrelid
+      join pg_namespace nsp on nsp.oid = rel.relnamespace
+     where nsp.nspname = 'public'
+       and rel.relname = 'partner_transactions'
+       and con.contype = 'c'
+       and pg_get_constraintdef(con.oid) ~* '(payment_method|type)'
+  loop
+    execute format('alter table public.partner_transactions drop constraint if exists %I', r.conname);
+  end loop;
+  foreach c in array array['type', 'payment_method'] loop
+    select udt_name into udt
+      from information_schema.columns
+     where table_schema = 'public' and table_name = 'partner_transactions'
+       and column_name = c;
+    if udt is not null and udt <> 'text' then
+      execute format('alter table public.partner_transactions alter column %I drop default', c);
+      execute format('alter table public.partner_transactions alter column %I type text using %I::text', c, c);
+      raise notice 'partner_transactions.% % থেকে text-এ রূপান্তর হলো।', c, udt;
+    end if;
+  end loop;
+end $$;
+
 -- ২) backfill (শুধু খালি ঘর; বিদ্যমান মান ছোঁয়া হয় না) ----------------------
 do $$
 begin
@@ -67,7 +104,7 @@ end $$;
 
 update public.partner_transactions
    set type = case when coalesce(amount, 0) < 0 then 'withdrawal' else 'investment' end
- where type is null or btrim(type) = '';
+ where type is null or btrim(type::text) = '';
 
 update public.partner_transactions
    set transaction_date = date
@@ -81,7 +118,7 @@ update public.partner_transactions
 -- মাধ্যমের পরিচিত রূপগুলো অ্যাপের মানে আনা হয়; অচেনা মান NULL করা হয়
 -- (লেনদেনের অঙ্ক/নোট অক্ষত থাকে, শুধু মাধ্যমের ঘর খালি হয়)।
 update public.partner_transactions
-   set payment_method = case lower(btrim(payment_method))
+   set payment_method = case lower(btrim(payment_method::text))
      when 'cash' then 'cash'
      when 'bkash' then 'bkash'
      when 'b-kash' then 'bkash'
@@ -92,17 +129,17 @@ update public.partner_transactions
      else null
    end
  where payment_method is not null
-   and payment_method not in ('cash', 'bkash', 'nagad', 'bank');
+   and payment_method::text not in ('cash', 'bkash', 'nagad', 'bank');
 
 update public.partner_transactions
-   set type = case lower(btrim(type))
+   set type = case lower(btrim(type::text))
      when 'investment' then 'investment'
      when 'deposit' then 'investment'
      when 'withdrawal' then 'withdrawal'
      when 'withdraw' then 'withdrawal'
      else case when coalesce(amount, 0) < 0 then 'withdrawal' else 'investment' end
    end
- where type not in ('investment', 'withdrawal');
+ where type::text not in ('investment', 'withdrawal');
 
 -- ৩) NOT NULL শিথিল + default (যাতে কোনো আকারের insert-ই না আটকায়) --------
 do $$
@@ -218,14 +255,36 @@ begin
                      and column_name = 'payment_method') then
       continue;
     end if;
+    -- payment_method enum হলে আগে text (btrim এরর এড়াতে);
+    -- আগে ওই কলামের check constraint সরানো হয় (নিচে আবার বসবে)
+    for r in
+      select con.conname
+        from pg_constraint con
+        join pg_class rel on rel.oid = con.conrelid
+        join pg_namespace nsp on nsp.oid = rel.relnamespace
+       where nsp.nspname = 'public'
+         and rel.relname = t
+         and con.contype = 'c'
+         and pg_get_constraintdef(con.oid) ~* 'payment_method'
+    loop
+      execute format('alter table public.%I drop constraint if exists %I', t, r.conname);
+    end loop;
+    begin
+      if exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = t
+                   and column_name = 'payment_method' and udt_name <> 'text') then
+        execute format('alter table public.%I alter column payment_method drop default', t);
+        execute format('alter table public.%I alter column payment_method type text using payment_method::text', t);
+      end if;
+    end;
     execute format(
-      'update public.%I set payment_method = case lower(btrim(payment_method)) '
+      'update public.%I set payment_method = case lower(btrim(payment_method::text)) '
       'when ''cash'' then ''cash'' when ''bkash'' then ''bkash'' '
       'when ''b-kash'' then ''bkash'' when ''nagad'' then ''nagad'' '
       'when ''bank'' then ''bank'' when ''bank_transfer'' then ''bank'' '
       'when ''bank transfer'' then ''bank'' else null end '
       'where payment_method is not null '
-      'and payment_method not in (''cash'', ''bkash'', ''nagad'', ''bank'')', t);
+      'and payment_method::text not in (''cash'', ''bkash'', ''nagad'', ''bank'')', t);
     for r in
       select con.conname
         from pg_constraint con

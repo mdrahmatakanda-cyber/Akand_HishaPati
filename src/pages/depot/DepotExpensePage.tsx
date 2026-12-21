@@ -258,17 +258,17 @@ export default function DepotExpensePage({ onBack }: Props) {
       shopPhone: (activeBusiness as any)?.phone || '',
       shopEmail: (activeBusiness as any)?.email || '',
       customerName: expense.for_whom || 'সাধারণ খরচ',
-      proprietor: 'N/A',
-      customerPhone: 'N/A',
-      customerAddress: 'N/A',
-      marketName: 'N/A',
+      proprietor: '—',
+      customerPhone: '—',
+      customerAddress: '—',
+      marketName: '—',
       officerName: expense.employee_name || preparedByName,
-      officerPhone: user?.user_metadata?.phone || 'N/A',
-      officerEmail: user?.email || 'N/A',
+      officerPhone: user?.user_metadata?.phone || '—',
+      officerEmail: user?.email || '—',
       receiptTime: expense.date,
-      vehicleNo: 'N/A',
-      driverName: 'N/A',
-      driverPhone: 'N/A',
+      vehicleNo: '—',
+      driverName: '—',
+      driverPhone: '—',
       transportRent: 0,
       items: [{
         id: '1', name: expense.expense_type, category: 'ডিপো খরচ',
@@ -441,7 +441,7 @@ export default function DepotExpensePage({ onBack }: Props) {
                 </div>
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">তারিখ</label>
-                  <input type="date" value={formData.date} onChange={e => setFormData({ ...formData, date: e.target.value })} className="w-full border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+                  <input type="date" lang="bn-BD" value={formData.date} onChange={e => setFormData({ ...formData, date: e.target.value })} className="w-full border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
               </div>
               <div>
@@ -496,8 +496,8 @@ export default function DepotExpensePage({ onBack }: Props) {
               <button onClick={() => setIsCustomDateOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">শুরুর তারিখ</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
-              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">শেষ তারিখ</label><input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">শুরুর তারিখ</label><input type="date" lang="bn-BD" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">শেষ তারিখ</label><input type="date" lang="bn-BD" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm" /></div>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
               <button onClick={() => setIsCustomDateOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>

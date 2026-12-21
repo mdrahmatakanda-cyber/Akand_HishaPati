@@ -2,7 +2,7 @@ import { useState, useRef } from 'react';
 import { 
   Globe, Calculator, HelpCircle, Share2, Star, LogOut, 
   ChevronRight, ShieldCheck, Trash2, Printer, AlertTriangle, Bell, 
-  Sun, Moon, Lock, Store, Building2, Layers, Settings, Check, X,
+  Sun, Moon, Lock, Store, Building2, Settings, Check, X,
   Database, Edit2, Loader2, Plus, User, Camera, Mail, HandCoins } from 'lucide-react';
 import { toBangla, formatPhoneBn, cleanBusinessName } from '../lib/utils';
 import { Modal, PageHeader, InfoTip } from '../components/ui';
@@ -69,7 +69,7 @@ export default function MenuPage({
   });
 
   const [newShopForm, setNewShopForm] = useState({
-    name: '', ownerName: '', address: '', type: 'shop' as 'shop' | 'depot' | 'general', logo_url: ''
+    name: '', ownerName: '', address: '', type: 'shop' as 'shop' | 'depot', logo_url: ''
   });
 
   const userName = user?.user_metadata?.name || 'ইউজার';
@@ -101,7 +101,6 @@ export default function MenuPage({
     // business_id লিখে আসল DB বদলে দিত; ডেমোতে শুধু local মোড বদলায়।
     if (mode === 'shop' && currentShop) { if (!isDemoMode) await switchBusiness(currentShop.id); showToast('দোকান মোড সচল!'); }
     else if (mode === 'depot' && currentDepot) { if (!isDemoMode) await switchBusiness(currentDepot.id); showToast('ডিপো মোড সচল!'); }
-    else if (mode === 'general') showToast('সাধারণ মোড সচল!');
   };
 
   // 📸 ইমেজ আপলোড হেল্পার
@@ -370,16 +369,14 @@ export default function MenuPage({
 
           {/* মোড অনুযায়ী অ্যাক্টিভ কার্ড */}
           <div className="flex flex-col gap-2 mt-1">
-            {(currentMode === 'general'
-              ? [currentShop, currentDepot]
-              : currentMode === 'shop'
+            {(currentMode === 'shop'
                 ? [currentShop || currentDepot]
                 : [currentDepot || currentShop]
             ).filter(Boolean).map((biz: any) => (
               <ActiveCard
                 key={biz.id}
                 business={biz}
-                isActive={activeBusiness?.id === biz.id && (currentMode === 'general' || currentMode === biz.type)}
+                isActive={activeBusiness?.id === biz.id && currentMode === biz.type}
                 onManage={() => setIsShopModalOpen(true)}
               />
             ))}
@@ -398,7 +395,6 @@ export default function MenuPage({
         <div className="p-1.5 flex gap-1 border-b border-gray-100">
           <button onClick={() => handleModeChange('shop')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'shop' ? 'bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Store size={16}/> দোকান</button>
           <button onClick={() => handleModeChange('depot')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'depot' ? 'bg-da-depotBg text-da-depotBlue border border-da-depotBlue/30 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Building2 size={16}/> ডিপো</button>
-          <button onClick={() => handleModeChange('general')} className={`flex-1 py-2 rounded-xl text-xs font-bold flex flex-col items-center gap-1 transition ${currentMode === 'general' ? 'bg-gray-100 text-gray-800 border border-gray-300 shadow-sm' : 'text-gray-500 hover:bg-gray-50'}`}><Layers size={16}/> সাধারণ</button>
         </div>
           <MenuItem icon={Settings} color="text-da-depotNavy" bg="bg-da-depotBg" label="মোড কাস্টমাইজেশন" onClick={() => { setTempConfig(modeConfig); setIsCustomizeModalOpen(true); }} />
           <MenuItem icon={Store} color="text-da-depotBlue" bg="bg-da-depotBg" label="দোকান/ডিপো ম্যানেজ" onClick={() => setIsShopModalOpen(true)} />
@@ -510,7 +506,7 @@ export default function MenuPage({
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {businesses.map((biz) => { const bizActive = activeBusiness?.id === biz.id && (currentMode === 'general' || currentMode === biz.type); return (
+              {businesses.map((biz) => { const bizActive = activeBusiness?.id === biz.id && currentMode === biz.type; return (
                 <div key={biz.id} className={`bg-white border rounded-xl p-3 shadow-sm flex items-center justify-between transition ${bizActive ? 'border-2 border-da-depotBlue' : 'border-gray-200'}`}>
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 bg-gray-100 rounded-xl flex items-center justify-center shrink-0 overflow-hidden border">
@@ -518,7 +514,7 @@ export default function MenuPage({
                     </div>
                     <div className="min-w-0">
                       <h3 className="font-bold text-sm text-gray-800 truncate">{cleanBusinessName(biz.name)}</h3>
-                      <p className="text-[11px] text-gray-500 mt-0.5 font-bold">{biz.type === 'shop' ? 'রিটেইল দোকান' : biz.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'সাধারণ'}</p>
+                      <p className="text-[11px] text-gray-500 mt-0.5 font-bold">{biz.type === 'depot' ? 'ডিস্ট্রিবিউশন ডিপো' : 'রিটেইল দোকান'}</p>
                       {bizActive && <span className="text-[11px] text-green-600 font-bold bg-green-50 px-1.5 py-0.5 rounded mt-1 inline-block">✓ অ্যাক্টিভ</span>}
                     </div>
                   </div>
@@ -529,7 +525,7 @@ export default function MenuPage({
                     )}
                     {(isDemoMode || ownedBusinessIds.includes(biz.id)) && (
                     <div className="flex gap-1">
-                      <button onClick={() => { setEditShopForm({ id: biz.id, name: biz.name, ownerName: biz.owner_name || '', address: biz.address || '', type: biz.type, logo_url: biz.logo_url || '' }); setIsEditShopModalOpen(true); }} className="p-1.5 border border-gray-200 text-gray-600 bg-gray-50 rounded-lg shadow-sm active:scale-90"><Edit2 size={14}/></button>
+                      <button onClick={() => { setEditShopForm({ id: biz.id, name: biz.name, ownerName: biz.owner_name || '', address: biz.address || '', type: biz.type === 'depot' ? 'depot' : 'shop', logo_url: biz.logo_url || '' }); setIsEditShopModalOpen(true); }} className="p-1.5 border border-gray-200 text-gray-600 bg-gray-50 rounded-lg shadow-sm active:scale-90"><Edit2 size={14}/></button>
                     </div>
                     )}
                   </div>
@@ -568,7 +564,7 @@ export default function MenuPage({
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" value={editShopForm.name} onChange={e => setEditShopForm({...editShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={editShopForm.ownerName} onChange={e => setEditShopForm({...editShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={editShopForm.address} onChange={e => setEditShopForm({...editShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={editShopForm.type} onChange={e => setEditShopForm({...editShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={editShopForm.type} onChange={e => setEditShopForm({...editShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option></select></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => confirmDeleteShop(editShopForm.id, editShopForm.name)} disabled={isSaving} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition">{isSaving ? <Loader2 size={14} className="animate-spin"/> : <Trash2 size={14}/>} ডিলিট</button>
@@ -599,7 +595,7 @@ export default function MenuPage({
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">দোকানের নাম <span className="text-red-500">*</span></label><input type="text" placeholder="যেমন: আমার দোকান" value={newShopForm.name} onChange={e => setNewShopForm({...newShopForm, name: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">মালিকের নাম</label><input type="text" value={newShopForm.ownerName} onChange={e => setNewShopForm({...newShopForm, ownerName: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-xs font-bold text-gray-600 mb-1 block">ঠিকানা</label><input type="text" value={newShopForm.address} onChange={e => setNewShopForm({...newShopForm, address: e.target.value})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={newShopForm.type} onChange={e => setNewShopForm({...newShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option><option value="general">সাধারণ ব্যবসা</option></select></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">ধরন</label><select value={newShopForm.type} onChange={e => setNewShopForm({...newShopForm, type: e.target.value as any})} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue"><option value="shop">রিটেইল দোকান</option><option value="depot">ডিস্ট্রিবিউশন ডিপো</option></select></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsAddShopModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2.5 rounded-xl font-bold">বাতিল</button>
@@ -624,7 +620,6 @@ export default function MenuPage({
                   <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">
                     <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.shop || false} onChange={() => handleConfigToggle(section.key, 'shop')} className="w-4 h-4 mb-1 accent-da-depotBlue" /><span className="text-[11px] font-bold text-gray-600">দোকান</span></label>
                     <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.depot || false} onChange={() => handleConfigToggle(section.key, 'depot')} className="w-4 h-4 mb-1 accent-da-depotBlue" /><span className="text-[11px] font-bold text-gray-600">ডিপো</span></label>
-                    <label className="flex flex-col items-center justify-center p-2 border rounded-lg cursor-pointer hover:bg-gray-50 transition"><input type="checkbox" checked={tempConfig[section.key]?.general || false} onChange={() => handleConfigToggle(section.key, 'general')} className="w-4 h-4 mb-1 accent-gray-600" /><span className="text-[11px] font-bold text-gray-600">সাধারণ</span></label>
                   </div>
                 </div>
               ))}

@@ -3,7 +3,7 @@ import { WifiOff, LogOut, X, AlertTriangle, Loader2, MessageCircle, Mail,
   Home, BookOpenText, Boxes, LayoutGrid, Store, Warehouse, ReceiptText, PackagePlus,
   HandCoins, Banknote, Contact, PackageSearch, ClipboardList, TrendingUp, Truck,
   Building2, WalletCards, Handshake, Megaphone, KeyRound, Hourglass, ShieldCheck,
-  Printer, Recycle, Calculator, HelpCircle, Inbox, ArrowRightLeft, Gift, Repeat, Layers } from 'lucide-react';
+  Printer, Recycle, Calculator, HelpCircle, Inbox, ArrowRightLeft, Gift, Repeat } from 'lucide-react';
 
 // পাতাগুলো lazy-load করা: প্রতিটি পাতা আলাদা chunk হিসেবে লোড হয়, প্রথম
 // লোডে শুধু দরকারি কোড আসে। barrel ('./pages') দিয়ে import করা হয়নি —
@@ -168,7 +168,8 @@ export type ScreenKey =
   | 'expired' | 'warranty' | 'printer' | 'recycle_bin'
   | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata' | 'loans';
 
-export type BusinessMode = 'shop' | 'depot' | 'general';
+// fix16: দোকান ও ডিপো সম্পূর্ণ আলাদা — 'general' মোড নেই (পুরনো সেভ দোকান ধরা হয়)।
+export type BusinessMode = 'shop' | 'depot';
 
 export interface ModeConfig {
   [key: string]: { shop: boolean; depot: boolean; general: boolean; }
@@ -329,8 +330,9 @@ function AppContent() {
   const [showExitModal, setShowExitModal] = useState<boolean>(false);
 
   const [currentMode, setCurrentMode] = useState<BusinessMode>(() => {
-    const savedMode = localStorage.getItem('appMode');
-    return (savedMode as BusinessMode) || 'general';
+    // পুরনো 'general' সেভ থাকলে দোকান মোড — দোকানের ডাটা ডিপো
+    // ব্যবসার নিচে লেখা আর হবে না (নিচের effect ব্যবসাও বদলে দেয়)।
+    return localStorage.getItem('appMode') === 'depot' ? 'depot' : 'shop';
   });
 
   useEffect(() => {
@@ -740,7 +742,7 @@ function AppContent() {
       return <DepotTransferPage onBack={goBack} onNavigate={navigateTo} />;
     }
 
-    if (currentScreen === 'bonus') return <DepotBonusPage onBack={goBack} />;
+    if (currentScreen === 'bonus') return currentMode === 'depot' ? <DepotBonusPage onBack={goBack} /> : <DashboardPage onNavigate={navigateTo} currentMode={currentMode} modeConfig={modeConfig} onToggleMode={handleToggleMode} />;
     if (currentScreen === 'sr') {
       return currentMode === 'depot'
         ? <DepotOfficerPage onBack={goBack} onNavigate={navigateTo} />
@@ -859,7 +861,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
     { screen: 'loans', label: 'ঋণ', icon: HandCoins },
     { screen: 'partners', label: t('partners'), icon: Handshake },
-    { screen: 'bonus', label: t('bonus'), icon: Gift },
+    ...(isDepot ? [{ screen: 'bonus' as ScreenKey, label: t('bonus'), icon: Gift }] : []),
     { screen: 'marketing', label: t('marketing'), icon: Megaphone },
     { screen: 'expired', label: t('expired'), icon: Hourglass },
     { screen: 'warranty', label: t('warranty'), icon: ShieldCheck },
@@ -886,8 +888,8 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
           onClick={onToggleMode}
           className="mt-3 w-full flex items-center justify-center gap-2 bg-white/10 hover:bg-white/20 rounded-xl py-2 text-sm font-bold transition"
         >
-          {isDepot ? <Warehouse size={16} /> : currentMode === 'general' ? <Layers size={16} /> : <Store size={16} />}
-          {isDepot ? t('depot') : currentMode === 'general' ? 'সাধারণ' : t('shop')}
+          {isDepot ? <Warehouse size={16} /> : <Store size={16} />}
+          {isDepot ? t('depot') : t('shop')}
           <Repeat size={14} className="opacity-70" />
         </button>
       </div>

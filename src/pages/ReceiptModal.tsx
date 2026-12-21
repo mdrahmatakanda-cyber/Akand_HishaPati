@@ -423,16 +423,16 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
                   <SectionTitle>খরচের তথ্য</SectionTitle>
                   <p className="font-bold text-[12px] leading-tight mb-0.5">{data.customerName}</p>
                   <p><span style={{ color: mutedColor }}>খরচের ধরন: </span>{data.items[0]?.name || 'সাধারণ'}</p>
-                  <p className="truncate"><span style={{ color: mutedColor }}>নোট: </span>{data.note || 'N/A'}</p>
+                  <p className="truncate"><span style={{ color: mutedColor }}>নোট: </span>{data.note || '—'}</p>
                 </div>
               ) : (
                 <div className="rounded-md px-2 py-1.5" style={{ border: `1px solid ${borderSoft}`, backgroundColor: bgSoft }}>
                   <SectionTitle>{partyHeading}</SectionTitle>
                   <p className="font-bold text-[12px] leading-tight mb-0.5">{data.customerName}</p>
-                  {data.proprietor && data.proprietor !== 'N/A' && <p><span style={{ color: mutedColor }}>প্রোপ্রাইটর: </span>{data.proprietor}</p>}
-                  <p><span style={{ color: mutedColor }}>ফোন: </span>{data.customerPhone || 'N/A'}</p>
-                  <p className="truncate"><span style={{ color: mutedColor }}>ঠিকানা: </span>{data.customerAddress || 'N/A'}</p>
-                  {data.marketName && data.marketName !== 'N/A' && <p className="truncate"><span style={{ color: mutedColor }}>বাজার: </span>{data.marketName}</p>}
+                  {data.proprietor && data.proprietor !== '—' && <p><span style={{ color: mutedColor }}>প্রোপ্রাইটর: </span>{data.proprietor}</p>}
+                  <p><span style={{ color: mutedColor }}>ফোন: </span>{data.customerPhone || '—'}</p>
+                  <p className="truncate"><span style={{ color: mutedColor }}>ঠিকানা: </span>{data.customerAddress || '—'}</p>
+                  {data.marketName && data.marketName !== '—' && <p className="truncate"><span style={{ color: mutedColor }}>বাজার: </span>{data.marketName}</p>}
                   {isPurchase && (data.batch || data.challan) && (
                     <p className="truncate mt-0.5">{data.batch ? `ব্যাচ: ${data.batch} ` : ''}{data.challan ? `• চালান: ${data.challan}` : ''}</p>
                   )}
@@ -445,7 +445,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
                 <SectionTitle>{isExpense ? 'অফিসার তথ্য' : 'অফিসার ও সময়'}</SectionTitle>
                 <p className="font-bold text-[12px] leading-tight mb-0.5">{data.officerName}</p>
                 <p><span style={{ color: mutedColor }}>ফোন: </span>{data.officerPhone}</p>
-                {data.officerEmail && data.officerEmail !== 'N/A' && <p className="break-all"><span style={{ color: mutedColor }}>ইমেইল: </span>{data.officerEmail}</p>}
+                {data.officerEmail && data.officerEmail !== '—' && <p className="break-all"><span style={{ color: mutedColor }}>ইমেইল: </span>{data.officerEmail}</p>}
                 <p className="mt-0.5"><span style={{ color: mutedColor }}>সময়:</span> <span className="font-semibold">{data.receiptTime}</span></p>
               </div>
             )}
@@ -453,9 +453,9 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
             {cfg.showTransport && !isExpense && (
               <div className="rounded-md px-2 py-1.5" style={{ border: `1px solid ${borderSoft}`, backgroundColor: bgSoft }}>
                 <SectionTitle>পরিবহন ও গাড়ির তথ্য</SectionTitle>
-                <p><span style={{ color: mutedColor }}>গাড়ি নাম্বার: </span><span className="font-semibold">{data.vehicleNo || 'N/A'}</span></p>
-                <p><span style={{ color: mutedColor }}>ড্রাইভার: </span>{data.driverName || 'N/A'}</p>
-                <p><span style={{ color: mutedColor }}>ড্রাইভার ফোন: </span>{data.driverPhone || 'N/A'}</p>
+                <p><span style={{ color: mutedColor }}>গাড়ি নাম্বার: </span><span className="font-semibold">{data.vehicleNo || '—'}</span></p>
+                <p><span style={{ color: mutedColor }}>ড্রাইভার: </span>{data.driverName || '—'}</p>
+                <p><span style={{ color: mutedColor }}>ড্রাইভার ফোন: </span>{data.driverPhone || '—'}</p>
                 {Number(data.transportRent) > 0 && (
                   <p className="mt-0.5"><span style={{ color: mutedColor }}>গাড়ি ভাড়া: </span><span className="font-bold" style={{ color: accent }}>{formatTaka(data.transportRent)}</span></p>
                 )}
@@ -581,7 +581,7 @@ export const ReceiptPaper: React.FC<{ data: ReceiptData; settings?: ReceiptSetti
                   <p className="font-bold">{sigLabels[0]}</p><p className="text-[11px]" style={{ color: mutedColor }}>{data.customerName}</p>
                 </div>
                 <div className="pt-1.5" style={{ borderTop: `1.5px solid ${borderSoft}` }}>
-                  <p className="font-bold">{sigLabels[1]}</p><p className="text-[11px]" style={{ color: mutedColor }}>{data.driverName && data.driverName !== 'N/A' ? data.driverName : '\u00A0'}{data.vehicleNo && data.vehicleNo !== 'N/A' ? ` (${data.vehicleNo})` : ''}</p>
+                  <p className="font-bold">{sigLabels[1]}</p><p className="text-[11px]" style={{ color: mutedColor }}>{data.driverName && data.driverName !== '—' ? data.driverName : '\u00A0'}{data.vehicleNo && data.vehicleNo !== '—' ? ` (${data.vehicleNo})` : ''}</p>
                 </div>
                 <div className="pt-1.5" style={{ borderTop: `1.5px solid ${accent}` }}>
                   <p className="font-bold">{sigLabels[2]}</p><p className="text-[11px]" style={{ color: accent }}>{shopName}</p>

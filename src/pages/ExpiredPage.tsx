@@ -9,7 +9,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
-import { demoExpiredItems } from '../lib/demoData';
+import { demoExpiredItems, demoProducts, demoForMode } from '../lib/demoData';
 import { PageHeader } from '../components/ui';
 
 interface Props { onBack: () => void; }
@@ -29,10 +29,11 @@ const SQL_HINT = 'ডাটাবেসে expired_items টেবিল এখ�
 
 export default function ExpiredPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
-  const isDepot = activeBusiness?.type === 'depot';
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
+  const isDepot = isDemoMode
+    ? (() => { try { return localStorage.getItem('appMode') === 'depot'; } catch { return false; } })()
+    : activeBusiness?.type === 'depot';
   const stockColumn = isDepot ? 'depot_stock_quantity' : 'stock_quantity';
 
   const [items, setItems] = useState<ExpiredItem[]>([]);
@@ -50,11 +51,18 @@ export default function ExpiredPage({ onBack }: Props) {
     setIsLoading(true); setLoadError('');
     try {
       if (isDemoMode) {
-        setItems(demoExpiredItems.map((d: any) => ({
-          id: d.id, product_id: d.product_id, productName: d.product_name, batchNo: d.batch_no || '',
-          quantity: d.quantity, expiryDate: d.expiry_date || '', stockColumn: d.stock_column,
+        // fix16: মেয়াদোত্তীর্ণও মোড অনুযায়ী — stock_column মিলিয়ে।
+        setItems(demoForMode(demoExpiredItems, isDepot)
+          .filter((d: any) => (d.stock_column || stockColumn) === stockColumn)
+          .map((d: any) => ({
+            id: d.id, product_id: d.product_id, productName: d.product_name, batchNo: d.batch_no || '',
+            quantity: d.quantity, expiryDate: d.expiry_date || '', stockColumn: d.stock_column,
+          })));
+        setProducts(demoForMode(demoProducts, isDepot).map((pr: any) => ({
+          id: String(pr.id), name: pr.name,
+          stock_quantity: pr.is_depot ? 0 : pr.stock,
+          depot_stock_quantity: pr.is_depot ? pr.stock : 0,
         })));
-        setProducts([]);
         return;
       }
       if (!activeBusiness?.id) { setLoadError('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।'); return; }
@@ -62,7 +70,7 @@ export default function ExpiredPage({ onBack }: Props) {
       // embed join নয় — plain product + category/company আইডি-ম্যাপ;
       // products query ব্যর্থ হলেও নীরব খালি নয়, loadError।
       const [expRes, prodRes, catRes, compRes] = await Promise.all([
-        supabase.from('expired_items').select('*').eq('business_id', activeBusiness.id).eq('status', 'pending').is('deleted_at', null).order('expiry_date'),
+        supabase.from('expired_items').select('*').eq('business_id', activeBusiness.id).eq('stock_column', stockColumn).eq('status', 'pending').is('deleted_at', null).order('expiry_date'),
         supabase.from('products').select('*').in('business_id', allBizIds).order('name'),
         supabase.from('categories').select('id, name').in('business_id', allBizIds),
         supabase.from('companies').select('id, name').in('business_id', allBizIds),
@@ -117,7 +125,9 @@ export default function ExpiredPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        setItems(prev => [{ id: Date.now().toString(), product_id: prod?.id || null, productName: name, batchNo: form.batchNo, quantity: qty, expiryDate: form.expiryDate, stockColumn }, ...prev]);
+        const row = { id: Date.now().toString(), is_depot: isDepot, product_id: prod?.id || null, product_name: name, batch_no: form.batchNo, quantity: qty, expiry_date: form.expiryDate, stock_column: stockColumn };
+        demoExpiredItems.unshift(row as any);
+        setItems(prev => [{ id: row.id, product_id: row.product_id, productName: name, batchNo: form.batchNo, quantity: qty, expiryDate: form.expiryDate, stockColumn }, ...prev]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
         const { error } = await supabase.from('expired_items').insert([{
@@ -320,7 +330,7 @@ export default function ExpiredPage({ onBack }: Props) {
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-700 mb-1 block">মেয়াদ শেষের তারিখ</label>
-                <input type="date" value={form.expiryDate} onChange={e => setForm({ ...form, expiryDate: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={form.expiryDate} onChange={e => setForm({ ...form, expiryDate: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
               </div>
             </div>
             <div className="p-3 bg-gray-50 border-t flex gap-2 shrink-0">

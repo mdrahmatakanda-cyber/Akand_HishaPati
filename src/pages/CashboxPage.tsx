@@ -33,8 +33,8 @@ interface CashTx {
 
 export default function CashboxPage({ onBack, isDepot = false }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  const allBizIds = businesses.length ? businesses.map((b) => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শুধু সক্রিয় ব্যবসা
 
   const [transactions, setTransactions] = useState<CashTx[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -244,9 +244,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       // (partners.business_id) হলেই এই ক্যাশবক্সে — দোকান/ডিপোতে
       // দ্বিগুণ গোনা নয়। কোম্পানি পেমেন্ট আগের মতোই ক্যাশবক্সে নয়।
       const { data: partnerRows, error: partnerErr } = await supabase
-        .from('partners').select('id, name').eq('business_id', bizId).is('deleted_at', null);
+        .from('partners').select('*').eq('business_id', bizId).is('deleted_at', null);
       if (partnerErr) throw partnerErr;
-      const partnerNameById = new Map((partnerRows || []).map((r: any) => [String(r.id), r.name || 'পার্টনার']));
+      const partnerNameById = new Map((partnerRows || []).filter((r: any) => (r.is_depot !== false) === isDepot).map((r: any) => [String(r.id), r.name || 'পার্টনার']));
       if (partnerNameById.size > 0) {
         const { data: partnerTxs, error: partnerTxErr } = await supabase
           .from('partner_transactions')
@@ -434,17 +434,17 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         shopPhone: (activeBusiness as any)?.phone || '',
         shopEmail: (activeBusiness as any)?.email || '',
         customerName: tx.title || 'খরচ',
-        proprietor: 'N/A',
-        customerPhone: 'N/A',
-        customerAddress: 'N/A',
-        marketName: 'N/A',
+        proprietor: '—',
+        customerPhone: '—',
+        customerAddress: '—',
+        marketName: '—',
         officerName: 'ম্যানেজার / ক্যাশিয়ার',
-        officerPhone: 'N/A',
-        officerEmail: 'N/A',
+        officerPhone: '—',
+        officerEmail: '—',
         receiptTime: tx.date,
-        vehicleNo: 'N/A',
-        driverName: 'N/A',
-        driverPhone: 'N/A',
+        vehicleNo: '—',
+        driverName: '—',
+        driverPhone: '—',
         transportRent: 0,
         items: [{
           id: '1',
@@ -633,8 +633,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
               <button onClick={() => setIsCustomDateOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-3">
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">শুরুর তারিখ</label><input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border rounded-lg p-2 text-sm" /></div>
-              <div><label className="text-xs font-bold text-gray-600 mb-1 block">শেষ তারিখ</label><input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">শুরুর তারিখ</label><input type="date" lang="bn-BD" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border rounded-lg p-2 text-sm" /></div>
+              <div><label className="text-xs font-bold text-gray-600 mb-1 block">শেষ তারিখ</label><input type="date" lang="bn-BD" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border rounded-lg p-2 text-sm" /></div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsCustomDateOpen(false)} className="flex-1 bg-white border py-2 rounded-xl font-bold text-xs">বাতিল</button>

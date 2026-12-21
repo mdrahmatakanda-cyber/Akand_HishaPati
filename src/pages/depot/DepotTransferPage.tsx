@@ -7,7 +7,7 @@ import { useAppContext } from '../../context/AppContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, dedupeNamed, buildProductRelationMaps, attachProductRelations } from '../../lib/db';
 import { toMoney, toSignedMoney, toBangla, formatMoney, friendlyErrorMessage } from '../../lib/utils';
-import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer, demoTransferHistory, demoDeleteDealerTransferLine, demoDeleteDepotTransfer } from '../../lib/demoData';
+import { demoProducts, demoDepotDealers, demoDepots, demoCompaniesList, demoRecordDealerTransfer, demoRecordDepotTransfer, demoTransferHistory, demoDeleteDealerTransferLine, demoDeleteDepotTransfer, demoForMode } from '../../lib/demoData';
 import { fetchTransferHistory, deleteDealerTransferLine, deleteDepotTransfer, type TransferHistoryEntry } from '../../lib/transferDelete';
 import { showAppToast } from '../../components/PremiumToast';
 import { ModeBadge } from '../../components/ui';
@@ -55,9 +55,9 @@ function Avatar({ imageUrl, name, icon }: { imageUrl?: string; name: string; ico
 }
 
 export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const { isDemoMode } = useAppContext();
 
   const [isLoading, setIsLoading] = useState(true);
@@ -82,10 +82,10 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
 
   // ইঞ্জিনের পার্টি-তালিকা কার্ড-ডেটা থেকেই তৈরি (আলাদা fetch নয়)।
   const dealers: EngineParty[] = dealerCards.map(d => ({
-    id: d.id, name: d.name, phone: d.phone || 'N/A', address: d.address || d.area || 'N/A',
+    id: d.id, name: d.name, phone: d.phone || '—', address: d.address || d.area || '—',
   }));
   const depots: EngineParty[] = depotCards.map(d => ({
-    id: d.id, name: d.name, phone: d.phone || 'N/A', address: d.address || 'N/A',
+    id: d.id, name: d.name, phone: d.phone || '—', address: d.address || '—',
   }));
 
   // হার্ডওয়্যার/ব্রাউজার back: ইঞ্জিন → প্রোফাইল → কার্ড; কার্ডে থাকলে মূল back আগের মতো।
@@ -128,11 +128,11 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
 
       try {
         if (isDemoMode) {
-          setProducts(demoProducts.map(p => ({
+          setProducts(demoForMode(demoProducts, true).map(p => ({
             id: p.id, name: p.name, category: p.category, company: p.company,
             stockQty: p.stock, rate: p.salePrice, unit: 'পিস'
           })));
-          setCompanies(demoCompaniesList.map((c: any) => ({
+          setCompanies(demoForMode(demoCompaniesList, true).map((c: any) => ({
             id: String(c.id), name: c.name, phone: c.phone, address: c.address,
             contact_person: c.contact_person, image_url: c.image_url,
             due_balance: c.due_balance === null || c.due_balance === undefined ? null : Number(c.due_balance),
@@ -267,7 +267,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
         });
       }
       // এই পেজের কার্ড/প্রোফাইল/ইঞ্জিন স্টক তাজা থাকে (পেজ বদল ছাড়াই)।
-      setProducts(demoProducts.map(p2 => ({
+      setProducts(demoForMode(demoProducts, true).map(p2 => ({
         id: p2.id, name: p2.name, category: p2.category, company: p2.company,
         stockQty: p2.stock, rate: p2.salePrice, unit: 'পিস',
       })));
@@ -476,7 +476,7 @@ export default function DepotTransferPage({ onBack, onNavigate }: PageProps) {
       if (isDemoMode) {
         if (deleteTarget.kind === 'depot_out') demoDeleteDepotTransfer(deleteTarget.id);
         else demoDeleteDealerTransferLine(deleteTarget.id);
-        setProducts(demoProducts.map(p2 => ({
+        setProducts(demoForMode(demoProducts, true).map(p2 => ({
           id: p2.id, name: p2.name, category: p2.category, company: p2.company,
           stockQty: p2.stock, rate: p2.salePrice, unit: 'পিস',
         })));

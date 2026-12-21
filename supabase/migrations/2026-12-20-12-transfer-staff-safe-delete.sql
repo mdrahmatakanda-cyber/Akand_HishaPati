@@ -47,10 +47,10 @@ begin
       select business_id from public.staff_members
       where business_id is not null
         and deleted_at is null
-        and coalesce(lower(trim(status)), '') in ('active', 'approved', '')
+        and coalesce(lower(trim(status::text)), '') in ('active', 'approved', '')
         and (
           user_id = auth.uid()
-          or (email is not null and lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')))
+          or (email is not null and lower(email::text) = lower(coalesce(auth.jwt() ->> 'email', '')))
         )
     $body$
   $fn$;
@@ -69,7 +69,7 @@ begin
   end if;
   begin
     execute 'create unique index if not exists staff_members_business_email_active_unique_idx
-             on public.staff_members (business_id, lower(email))
+             on public.staff_members (business_id, lower(email::text))
              where email is not null and email <> '''' and deleted_at is null';
     execute 'drop index if exists public.staff_members_business_email_unique_idx';
   exception when others then
@@ -86,7 +86,7 @@ begin
   end if;
   begin
     execute 'create unique index if not exists custom_roles_business_name_active_unique_idx
-             on public.custom_roles (business_id, upper(name))
+             on public.custom_roles (business_id, upper(name::text))
              where name is not null and deleted_at is null';
   exception when others then
     raise notice 'পদবীর partial unique index তৈরি হয়নি (সম্ভবত একই নামে দুটি সক্রিয় পদবী আছে): %', sqlerrm;

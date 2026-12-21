@@ -8,7 +8,7 @@ import { toBangla } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoWarrantyRecords } from '../lib/demoData';
+import { demoWarrantyRecords, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader } from '../components/ui';
 
@@ -30,6 +30,9 @@ interface WarrantyItem {
 export default function WarrantyPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
   const { activeBusiness } = useAuth();
+  const isDepotBiz = isDemoMode
+    ? (() => { try { return localStorage.getItem('appMode') === 'depot'; } catch { return false; } })()
+    : activeBusiness?.type === 'depot';
   const [items, setItems] = useState<WarrantyItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -46,7 +49,7 @@ export default function WarrantyPage({ onBack }: Props) {
         phone: r.phone || '', purchaseDate: r.purchase_date, expiryDate: r.expiry_date,
         status: new Date(r.expiry_date) >= new Date(new Date().toISOString().split('T')[0]) ? 'Active' : 'Expired',
       });
-      if (isDemoMode) { setItems(demoWarrantyRecords.map(mapRow)); return; }
+      if (isDemoMode) { setItems(demoForMode(demoWarrantyRecords, isDepotBiz).map(mapRow)); return; }
       if (!activeBusiness?.id) { setLoadError('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।'); return; }
       const { data, error } = await supabase.from('warranty_records').select('*')
         .eq('business_id', activeBusiness.id).order('expiry_date', { ascending: true });
@@ -95,6 +98,10 @@ export default function WarrantyPage({ onBack }: Props) {
           phone: form.phone, purchaseDate: form.purchaseDate, expiryDate,
           status: eDate >= new Date(new Date().toISOString().split('T')[0]) ? 'Active' : 'Expired',
         };
+        const storeRow: any = { id: row.id, is_depot: isDepotBiz, product_name: row.productName, customer_name: row.customerName, phone: row.phone, purchase_date: row.purchaseDate, expiry_date: row.expiryDate };
+        const idx = demoWarrantyRecords.findIndex((x: any) => String(x.id) === String(row.id));
+        if (idx >= 0) demoWarrantyRecords[idx] = { ...demoWarrantyRecords[idx], ...storeRow };
+        else demoWarrantyRecords.unshift(storeRow);
         setItems(prev => editingItem ? prev.map(x => x.id === editingItem.id ? row : x) : [row, ...prev]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
@@ -128,6 +135,8 @@ export default function WarrantyPage({ onBack }: Props) {
     try {
       let soft = true;
       if (isDemoMode) {
+        const idx = demoWarrantyRecords.findIndex((x: any) => String(x.id) === String(target.id));
+        if (idx >= 0) demoWarrantyRecords.splice(idx, 1);
         setItems(prev => prev.filter(x => x.id !== target.id));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — মোছা যাবে না।');
@@ -264,7 +273,7 @@ export default function WarrantyPage({ onBack }: Props) {
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">ক্রয়ের তারিখ <span className="text-red-500">*</span></label>
-                  <input type="date" value={form.purchaseDate} onChange={e => setForm({...form, purchaseDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+                  <input type="date" lang="bn-BD" value={form.purchaseDate} onChange={e => setForm({...form, purchaseDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
                 </div>
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">ওয়ারেন্টি সময় (মাস)</label>

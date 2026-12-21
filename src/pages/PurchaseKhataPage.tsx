@@ -19,10 +19,10 @@ interface PurchaseKhataProps {
 
 export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataProps) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা
   // (আইডি-ম্যাপে নাম মেলাতে)।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [activeFilter, setActiveFilter] = useState('month');
   const [searchQuery, setSearchQuery] = useState('');

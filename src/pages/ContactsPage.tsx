@@ -11,6 +11,7 @@ import { friendlyErrorMessage } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { PageHeader, ConfirmDialog, ModeBadge, storedAppMode } from '../components/ui';
+import { demoCustomers, demoSuppliers, demoEmployees, demoDepotDealers } from '../lib/demoData';
 
 interface Props {
   onBack: () => void;
@@ -19,8 +20,11 @@ interface Props {
 export default function ContactsPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
   const { activeBusiness } = useAuth();
+  // fix16: ডিপোর যোগাযোগে ডিলার — কাস্টমার দোকানের।
+  const isDepotBiz = isDemoMode ? storedAppMode() === 'depot' : activeBusiness?.type === 'depot';
+  const firstTab = isDepotBiz ? 'dealer' : 'customer';
 
-  const [activeTab, setActiveTab] = useState<'customer' | 'supplier' | 'employee'>('customer');
+  const [activeTab, setActiveTab] = useState<'customer' | 'dealer' | 'supplier' | 'employee'>(firstTab);
   const [searchQuery, setSearchQuery] = useState('');
   
   const [contacts, setContacts] = useState<any[]>([]);
@@ -39,9 +43,13 @@ export default function ContactsPage({ onBack }: Props) {
 
   const getTabTitle = () => {
     if (activeTab === 'customer') return 'কাস্টমার';
+    if (activeTab === 'dealer') return 'ডিলার';
     if (activeTab === 'supplier') return 'সাপ্লায়ার';
     return 'কর্মচারী';
   };
+  const tableForTab = () => activeTab === 'customer' ? 'customers'
+    : activeTab === 'dealer' ? 'dealers'
+    : activeTab === 'supplier' ? 'suppliers' : 'employees';
 
   const fetchContacts = async () => {
     setIsLoading(true);
@@ -77,17 +85,24 @@ export default function ContactsPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        const newItem = {
+        const newItem: any = {
           id: Date.now().toString(),
+          is_depot: isDepotBiz,
           name: formData.name,
           phone: formData.mobile,
-          address: formData.address
+          address: formData.address,
+          area: formData.address,
+          due_balance: 0,
         };
+        const store = activeTab === 'customer' ? demoCustomers
+          : activeTab === 'dealer' ? demoDepotDealers
+          : activeTab === 'supplier' ? demoSuppliers : demoEmployees;
+        (store as any[]).unshift(newItem);
         setContacts([newItem, ...contacts]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
         
-        let tableName = activeTab === 'customer' ? 'customers' : activeTab === 'supplier' ? 'suppliers' : 'employees';
+        const tableName = tableForTab();
         
         const insertData: any = {
           business_id: activeBusiness.id,
@@ -124,10 +139,15 @@ export default function ContactsPage({ onBack }: Props) {
     try {
       if (isDemoMode) {
         if (!contacts.some(c => String(c.id) === String(id))) throw new Error('তথ্যটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+        const store = activeTab === 'customer' ? demoCustomers
+          : activeTab === 'dealer' ? demoDepotDealers
+          : activeTab === 'supplier' ? demoSuppliers : demoEmployees;
+        const idx = (store as any[]).findIndex((c: any) => String(c.id) === String(id));
+        if (idx >= 0) (store as any[]).splice(idx, 1);
         setContacts(contacts.filter(c => c.id !== id));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ডিলিট করা যাবে না।');
-        let tableName = activeTab === 'customer' ? 'customers' : activeTab === 'supplier' ? 'suppliers' : 'employees';
+        const tableName = tableForTab();
         // স্থায়ী মুছা নয় — soft-delete, যাতে বাকি/ইতিহাস না হারায়
         // আর রিসাইকেল বিন থেকে ফেরানো যায়। affected row যাচাইসহ।
         const { data: delRows, error } = await supabase.from(tableName)
@@ -151,13 +171,13 @@ export default function ContactsPage({ onBack }: Props) {
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
       {confirmDlg && <ConfirmDialog message={confirmDlg.message} onCancel={() => setConfirmDlg(null)} onConfirm={() => { const a = confirmDlg.action; setConfirmDlg(null); a(); }} />}
       
-      <PageHeader title="যোগাযোগ" onBack={onBack} onHelp={() => showAppToast('কাস্টমার, সাপ্লায়ার ও কর্মচারীর যোগাযোগ এখানে রাখুন; বাকি থাকলে তা বাকির খাতায়ও দেখাবে।', 'success')} />
+      <PageHeader title="যোগাযোগ" onBack={onBack} onHelp={() => showAppToast(isDepotBiz ? 'ডিলার, সাপ্লায়ার ও কর্মচারীর যোগাযোগ এখানে রাখুন; বাকি থাকলে তা বাকির খাতায়ও দেখাবে।' : 'কাস্টমার, সাপ্লায়ার ও কর্মচারীর যোগাযোগ এখানে রাখুন; বাকি থাকলে তা বাকির খাতায়ও দেখাবে।', 'success')} />
 
       <main className="flex-1 overflow-y-auto flex flex-col pb-24">
         
         <div className="bg-white shadow-sm border-b border-gray-200 shrink-0">
           <div className="flex text-sm font-bold text-gray-500">
-            <button onClick={() => setActiveTab('customer')} className={`flex-1 py-3 border-b-2 transition ${activeTab === 'customer' ? 'border-da-depotBlue text-da-depotBlue' : 'border-transparent'}`}>কাস্টমার</button>
+            <button onClick={() => setActiveTab(firstTab)} className={`flex-1 py-3 border-b-2 transition ${activeTab === firstTab ? 'border-da-depotBlue text-da-depotBlue' : 'border-transparent'}`}>{isDepotBiz ? 'ডিলার' : 'কাস্টমার'}</button>
             <button onClick={() => setActiveTab('supplier')} className={`flex-1 py-3 border-b-2 transition ${activeTab === 'supplier' ? 'border-da-depotBlue text-da-depotBlue' : 'border-transparent'}`}>সাপ্লায়ার</button>
             <button onClick={() => setActiveTab('employee')} className={`flex-1 py-3 border-b-2 transition ${activeTab === 'employee' ? 'border-da-depotBlue text-da-depotBlue' : 'border-transparent'}`}>কর্মচারী</button>
           </div>
@@ -200,7 +220,7 @@ export default function ContactsPage({ onBack }: Props) {
           </>
         ) : (
           <EmptyState
-            icon={activeTab === 'customer' ? <User size={40} /> : <UserPlus size={40} />}
+            icon={activeTab === firstTab ? <User size={40} /> : <UserPlus size={40} />}
             title={`কোন ${getTabTitle()} পাওয়া যায়নি`}
             hint={`নিচের বাটনে ক্লিক করে নতুন ${getTabTitle()} যুক্ত করুন।`}
           />

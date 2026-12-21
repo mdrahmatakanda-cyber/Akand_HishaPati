@@ -8,7 +8,7 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed } from '../../lib/db';
 import { toBangla, toMoney, toSignedMoney, clampQty, formatMoney, qtyInputError } from '../../lib/utils';
-import { demoProducts, demoCompaniesList, demoRecordPurchase, demoRecordBonus, demoCompanyPawnaNet } from '../../lib/demoData';
+import { demoProducts, demoCompaniesList, demoRecordPurchase, demoRecordBonus, demoCompanyPawnaNet, demoForMode } from '../../lib/demoData';
 
 interface Props { onBack: () => void; }
 
@@ -66,9 +66,9 @@ const columnMissingError = (error: any): string => {
 
 export default function DepotStockInPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [noBusiness, setNoBusiness] = useState(false);
@@ -105,12 +105,12 @@ export default function DepotStockInPage({ onBack }: Props) {
       setNoBusiness(false);
       try {
         if (isDemoMode) {
-          setProducts(demoProducts.map(p => ({ id: p.id.toString(), name: p.name, category: p.category, company: p.company, stockQty: p.stock, rate: p.purchasePrice, unit: 'পিস', image_url: p.image_url, weightKg: Number((p as any).weight_kg || 0) })));
-          setSuppliers(demoCompaniesList.map(c => ({ id: c.id, name: c.name, phone: c.phone || '', address: c.address || '' })));
-          setCompanies(demoCompaniesList as any[]);
+          setProducts(demoForMode(demoProducts, true).map(p => ({ id: p.id.toString(), name: p.name, category: p.category, company: p.company, stockQty: p.stock, rate: p.purchasePrice, unit: 'পিস', image_url: p.image_url, weightKg: Number((p as any).weight_kg || 0) })));
+          setSuppliers(demoForMode(demoCompaniesList, true).map(c => ({ id: c.id, name: c.name, phone: c.phone || '', address: c.address || '' })));
+          setCompanies(demoForMode(demoCompaniesList, true) as any[]);
         } else if (activeBusiness?.id) {
           const [res, compRes] = await Promise.all([
-            fetchEngineData(activeBusiness.id, 'suppliers', 'purchase_price', allBizIds, true),
+            fetchEngineData(activeBusiness.id, 'suppliers', 'purchase_price', true),
             supabase.from('companies').select('*').in('business_id', allBizIds).is('deleted_at', null).order('name'),
           ]);
           setProducts(res.products);
@@ -217,8 +217,8 @@ export default function DepotStockInPage({ onBack }: Props) {
         totalTon,
       });
       // বোনাস ধাপের পণ্য-তালিকা ও কোম্পানি ব্যালান্স তাজা থাকে।
-      setProducts(demoProducts.map(p2 => ({ id: p2.id.toString(), name: p2.name, category: p2.category, company: p2.company, stockQty: p2.stock, rate: p2.purchasePrice, unit: 'পিস', image_url: p2.image_url, weightKg: Number((p2 as any).weight_kg || 0) })));
-      setCompanies([...(demoCompaniesList as any[])]);
+      setProducts(demoForMode(demoProducts, true).map(p2 => ({ id: p2.id.toString(), name: p2.name, category: p2.category, company: p2.company, stockQty: p2.stock, rate: p2.purchasePrice, unit: 'পিস', image_url: p2.image_url, weightKg: Number((p2 as any).weight_kg || 0) })));
+      setCompanies([...(demoForMode(demoCompaniesList, true) as any[])]);
       if (effectiveCompany) setCompanyPawnaNet(demoCompanyPawnaNet(String(effectiveCompany.id)));
       showAppToast(
         selectedCompany

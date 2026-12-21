@@ -9,7 +9,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeProducts, dedupeNamed, buildProductRelationMaps, attachProductRelations, fetchItemsByParentIds } from '../../lib/db';
-import { demoBonusEntries, demoProducts, demoCompaniesList, demoDepotDealers, demoRecordBonus, demoDeleteBonus } from '../../lib/demoData';
+import { demoBonusEntries, demoProducts, demoCompaniesList, demoDepotDealers, demoRecordBonus, demoDeleteBonus, demoForMode } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, LoadErrorState, usePagination } from '../../components/ListHelpers';
 
@@ -19,7 +19,7 @@ interface Props {
 
 export default function DepotBonusPage({ onBack }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'inward' | 'outward'>('inward');
   const [entries, setEntries] = useState<any[]>([]);
@@ -58,17 +58,17 @@ export default function DepotBonusPage({ onBack }: Props) {
           entry_type: e.entry_type || 'inward',
           party_name: e.party_name || e.company_name || 'কোম্পানি',
         })));
-        setProducts(demoProducts.map((p: any) => ({
+        setProducts(demoForMode(demoProducts, true).map((p: any) => ({
           ...p,
           company: p.company || 'সাধারণ',
           stockQty: p.stock || 50
         })));
-        setCompanies(demoCompaniesList || []);
+        setCompanies(demoForMode(demoCompaniesList, true) || []);
         setDealers(demoDepotDealers.map((d: any) => ({ id: d.id, name: d.name })));
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — আবার লগইন করে চেষ্টা করুন।');
         const bizId = activeBusiness.id;
-        const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : [bizId];
+        const allBizIds = [bizId]; // fix16: শুধু সক্রিয় (ডিপো) ব্যবসা
 
         // ✅ সব বিজনেস থেকে সেন্ট্রাল পণ্য ও কোম্পানি এবং বর্তমান ডিপোর বোনাস ও ডিলার লোড
         // fix round 8: embed bonus_items/products/categories/companies
@@ -145,7 +145,7 @@ export default function DepotBonusPage({ onBack }: Props) {
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, ]);
 
   const handleAddToCart = (product: any) => {
     const existing = cart.find(item => item.id === product.id);
@@ -509,7 +509,7 @@ export default function DepotBonusPage({ onBack }: Props) {
               )}
               <div>
                 <label className="text-[11px] font-bold text-da-textMuted mb-1 block">তারিখ</label>
-                <input type="date" value={bonusDate} onChange={e => setBonusDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white" />
+                <input type="date" lang="bn-BD" value={bonusDate} onChange={e => setBonusDate(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white" />
               </div>
             </div>
 

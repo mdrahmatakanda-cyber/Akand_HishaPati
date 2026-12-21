@@ -29,7 +29,7 @@ type TimePeriod = 'TODAY' | 'WEEK' | 'MONTH';
 
 interface DashboardProps {
   onNavigate: (screen: string) => void;
-  currentMode: 'shop' | 'depot' | 'general';
+  currentMode: 'shop' | 'depot';
   modeConfig: any;
   onToggleMode: () => void;
 }

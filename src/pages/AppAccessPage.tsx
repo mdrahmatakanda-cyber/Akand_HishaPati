@@ -6,11 +6,11 @@ import {
   ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw, Trash2, X
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
-import { toBangla, friendlyErrorMessage } from '../lib/utils';
+import { toBangla, friendlyErrorMessage, roleLabelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole } from '../lib/demoData';
+import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { MIN_PASSWORD_LENGTH } from './AuthPage';
 
@@ -54,6 +54,7 @@ const statusLabel = (s: any) => {
 export default function AppAccessPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
   const { user, activeBusiness, businesses, ownedBusinessIds, canAccessAppAccess } = useAuth();
+  const isDepotBiz = isDemoMode ? storedAppMode() === 'depot' : activeBusiness?.type === 'depot';
 
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
@@ -96,16 +97,17 @@ export default function AppAccessPage({ onBack }: Props) {
     setLoadError('');
     try {
       if (isDemoMode) {
-        setUsers(demoStaffMembers.filter((u: any) => !u.deleted_at));
-        setRoles(demoRoles.filter((r: any) => !r.deleted_at));
+        const demoStaff = demoForMode(demoStaffMembers, isDepotBiz).filter((u: any) => !u.deleted_at);
+        const demoRoleRows = demoForMode(demoRoles, isDepotBiz).filter((r: any) => !r.deleted_at);
+        setUsers(demoStaff);
+        setRoles(demoRoleRows);
         setPendingUsers([]);
-        applyRoleData(demoRoles, 'OWNER');
+        applyRoleData(demoRoleRows, 'OWNER');
       } else {
         if (!activeBusiness?.id) { setIsLoading(false); return; }
-        const ownedIds = ownedBusinessIds.length > 0 ? ownedBusinessIds : [activeBusiness.id];
-
+        // fix16: স্টাফ শুধু সক্রিয় ব্যবসার — অন্য মোডের স্টাফ নয়।
         const [userRes, roleRes] = await Promise.all([
-          supabase.from('staff_members').select('*').in('business_id', ownedIds),
+          supabase.from('staff_members').select('*').eq('business_id', activeBusiness.id),
           supabase.from('custom_roles').select('*').eq('business_id', activeBusiness.id),
         ]);
         if (userRes.error) throw new Error('স্টাফ তালিকা আনা যায়নি: ' + userRes.error.message);
@@ -118,10 +120,10 @@ export default function AppAccessPage({ onBack }: Props) {
         applyRoleData(roleRows, 'OWNER');
         setActiveRoleTab('OWNER');
 
-        // ধাপ ৪ (C-9): pending তালিকা শুধু নিজের পরিধিতে —
-        // (ক) প্রোফাইলের business_id নিজের কোনো ব্যবসা, অথবা
-        // (খ) প্রোফাইলের id নিজের স্টাফ তালিকার user_id, অথবা
-        // (গ) প্রোফাইলের ইমেইল নিজের স্টাফ তালিকার ইমেইল (আমন্ত্রিত স্টাফ)।
+        // ধাপ ৪ (C-9) + fix16: pending তালিকা শুধু সক্রিয় ব্যবসার পরিধিতে —
+        // (ক) প্রোফাইলের business_id সক্রিয় ব্যবসা, অথবা
+        // (খ) প্রোফাইলের id এই ব্যবসার স্টাফ তালিকার user_id, অথবা
+        // (গ) প্রোফাইলের ইমেইল এই ব্যবসার স্টাফ তালিকার ইমেইল (আমন্ত্রিত স্টাফ)।
         // profiles.email কলাম না থাকলে (04 SQL-এর আগে) ইমেইল-মিল বাদ যাবে,
         // বাকি দুই পথে তালিকা আসবে — সব ব্যবসার pending আর দেখাবে না।
         let pending: any[] = [];
@@ -143,7 +145,7 @@ export default function AppAccessPage({ onBack }: Props) {
         const staffEmails = new Set(staffRows.map(r => normEmail(r.email)).filter(Boolean));
         const scoped = pending.filter(p =>
           p.id !== user?.id && (
-            (p.business_id && ownedIds.includes(p.business_id)) ||
+            (p.business_id && p.business_id === activeBusiness.id) ||
             staffUserIds.has(p.id) ||
             (p.email && staffEmails.has(normEmail(p.email)))
           )
@@ -215,14 +217,16 @@ export default function AppAccessPage({ onBack }: Props) {
       if (isDemoMode) {
         const userObj = {
           id: Date.now().toString(),
+          is_depot: isDepotBiz,
           name: newUser.name.trim(),
           phone: newUser.phone.trim(),
           email: finalEmail,
           status: addMode === 'invite' ? 'Invited' : 'Pending',
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
-          business_id: activeBusiness?.id
+          business_id: isDepotBiz ? 'demo-depot' : 'demo-shop'
         };
+        demoStaffMembers.unshift(userObj as any);
         setUsers([...users, userObj]);
         showToast(addMode === 'invite'
           ? 'আমন্ত্রণ তৈরি হয়েছে (ডেমো) — স্টাফ নিজে রেজিস্টার করলে অনুমোদনের তালিকায় আসবে।'
@@ -561,7 +565,8 @@ export default function AppAccessPage({ onBack }: Props) {
         business_id: activeBusiness?.id
       };
       if (isDemoMode) {
-        const demoRole = { id: Date.now().toString(), ...newRole };
+        const demoRole = { id: Date.now().toString(), ...newRole, is_depot: isDepotBiz, business_id: isDepotBiz ? 'demo-depot' : 'demo-shop' };
+        demoRoles.unshift(demoRole as any);
         setRoles([...roles, demoRole]);
         setActiveRoleTab(upperName);
         showToast('নতুন পদবী তৈরি হয়েছে! (ডেমো)', 'success');
@@ -734,7 +739,7 @@ export default function AppAccessPage({ onBack }: Props) {
                                   onChange={e => setPendingRole(prev => ({ ...prev, [p.id]: e.target.value }))}
                                   className="w-full bg-white border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"
                                 >
-                                  {assignableRoles.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
+                                  {assignableRoles.map(r => <option key={r.id} value={r.name}>{roleLabelBn(r.name)}</option>)}
                                 </select>
                               )}
                               <div className="flex gap-2">
@@ -762,7 +767,7 @@ export default function AppAccessPage({ onBack }: Props) {
                     <div className="flex flex-wrap gap-1.5 mt-2">
                       {roles.map(r => (
                         <button key={r.id} onClick={() => openResponsibility(r.name)} className="px-2.5 py-1 rounded-full bg-da-depotBg border border-gray-200 text-xs font-bold text-gray-700 active:scale-95 transition">
-                          {r.name}
+                          {roleLabelBn(r.name)}
                         </button>
                       ))}
                     </div>
@@ -792,7 +797,7 @@ export default function AppAccessPage({ onBack }: Props) {
                         </div>
                         <div className="flex-1 min-w-0">
                           <h3 className="font-bold text-sm text-gray-800 truncate">{u.name || 'নাম নেই'}{isOwner ? ' (মালিক)' : ''}</h3>
-                          <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role || 'পদবী নেই'}</p>
+                          <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role ? roleLabelBn(u.role) : 'পদবী নেই'}</p>
                           {u.phone && (
                             <div className="flex items-center gap-1 text-[11px] text-gray-600 mt-1">
                               <Phone size={12} /> {toBangla(String(u.phone))}
@@ -914,7 +919,7 @@ export default function AppAccessPage({ onBack }: Props) {
                     {assignableRoles.length === 0 ? (
                       <option value="MANAGER">MANAGER (পদবী তৈরি হলে বদলানো যাবে)</option>
                     ) : (
-                      assignableRoles.map(r => <option key={r.id} value={r.name}>{r.name}</option>)
+                      assignableRoles.map(r => <option key={r.id} value={r.name}>{roleLabelBn(r.name)}</option>)
                     )}
                   </select>
                   <p className="text-[11px] text-gray-500 mt-1">OWNER পদবী দেওয়া যায় না — ব্যবসার মালিকই OWNER।</p>
@@ -923,7 +928,7 @@ export default function AppAccessPage({ onBack }: Props) {
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">যোগদানের তারিখ</label>
                   <div className="relative">
-                    <input type="date" value={newUser.joinDate} onChange={e => setNewUser({...newUser, joinDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue appearance-none" />
+                    <input type="date" lang="bn-BD" value={newUser.joinDate} onChange={e => setNewUser({...newUser, joinDate: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue appearance-none" />
                     <Calendar size={18} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
                   </div>
                 </div>
@@ -963,14 +968,14 @@ export default function AppAccessPage({ onBack }: Props) {
                           onClick={() => handleRoleTabChange(role.name)}
                           className={`px-4 py-2 rounded-lg font-bold text-sm whitespace-nowrap border transition ${activeRoleTab === role.name ? 'bg-da-depotBlue text-white border-da-depotBlue shadow-md' : 'bg-white text-gray-600 border-gray-300'}`}
                         >
-                          {role.name}
+                          {roleLabelBn(role.name)}
                         </button>
                       ))}
                     </div>
 
                     {activeRoleTab === 'OWNER' && (
                       <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
-                        OWNER (মালিক)-এর সব অনুমতি সবসময় চালু থাকে — এখানে বদলানো যায় না। অন্য পদবীর ট্যাবে গিয়ে দায়িত্ব ঠিক করুন।
+                        মালিকের সব অনুমতি সবসময় চালু থাকে — এখানে বদলানো যায় না। অন্য পদবীর ট্যাবে গিয়ে দায়িত্ব ঠিক করুন।
                       </p>
                     )}
 
@@ -1121,7 +1126,7 @@ export default function AppAccessPage({ onBack }: Props) {
                     </div>
                     <div className="min-w-0">
                       <h3 className="font-bold text-base text-gray-800 truncate">{u.name || 'নাম নেই'}{isOwner ? ' (মালিক)' : ''}</h3>
-                      <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role || 'পদবী নেই'}</p>
+                      <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role ? roleLabelBn(u.role) : 'পদবী নেই'}</p>
                       <p className={`text-[11px] font-bold mt-0.5 ${isBlocked ? 'text-red-600' : 'text-green-600'}`}>{statusLabel(u.status)}</p>
                     </div>
                   </div>

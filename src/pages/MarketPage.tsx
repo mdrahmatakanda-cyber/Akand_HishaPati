@@ -8,7 +8,7 @@ import { toBangla, toMoney, toSignedMoney, moneyInputError, friendlyErrorMessage
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoMarkets, demoMarketShops } from '../lib/demoData';
+import { demoMarkets, demoMarketShops, demoForMode } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 
 interface Props {
@@ -79,8 +79,8 @@ export default function MarketPage({ onBack }: Props) {
     setIsLoading(true); setLoadError('');
     try {
       if (isDemoMode) {
-        setMarkets(demoMarkets.map((m: any) => ({ id: m.id, name: m.name, address: m.address || '' })));
-        setShops(demoMarketShops.map((s: any) => ({
+        setMarkets(demoForMode(demoMarkets, false).map((m: any) => ({ id: m.id, name: m.name, address: m.address || '' })));
+        setShops(demoForMode(demoMarketShops, false).map((s: any) => ({
           id: s.id, name: s.name, marketId: s.market_id, ownerName: s.owner_name || '',
           phone: s.phone || '', dueLimit: String(s.due_limit ?? ''), previousDue: String(s.previous_due ?? ''),
           address: s.address || '', notes: s.notes || '',
@@ -124,6 +124,9 @@ export default function MarketPage({ onBack }: Props) {
       requireBusiness();
       if (isDemoMode) {
         const row = { id: editingMarket ? editingMarket.id : Date.now().toString(), name: marketForm.name.trim(), address: marketForm.address };
+        const idx = demoMarkets.findIndex((m: any) => String(m.id) === String(row.id));
+        if (idx >= 0) demoMarkets[idx] = { ...demoMarkets[idx], ...row, is_depot: false };
+        else demoMarkets.unshift({ ...row, is_depot: false } as any);
         setMarkets(prev => editingMarket ? prev.map(m => m.id === editingMarket.id ? row : m) : [row, ...prev]);
       } else if (editingMarket) {
         const { data, error } = await supabase.from('markets')
@@ -162,6 +165,10 @@ export default function MarketPage({ onBack }: Props) {
       };
       if (isDemoMode) {
         const shopRow = { id: editingShop ? editingShop.id : Date.now().toString(), ...row };
+        const storeRow: any = { id: shopRow.id, is_depot: false, name: row.name, market_id: row.marketId, owner_name: row.ownerName, phone: row.phone, due_limit: Number(row.dueLimit) || 0, previous_due: Number(row.previousDue) || 0, address: row.address, notes: row.notes };
+        const idx = demoMarketShops.findIndex((x: any) => String(x.id) === String(shopRow.id));
+        if (idx >= 0) demoMarketShops[idx] = { ...demoMarketShops[idx], ...storeRow };
+        else demoMarketShops.unshift(storeRow);
         setShops(prev => editingShop ? prev.map(x => x.id === editingShop.id ? shopRow : x) : [shopRow, ...prev]);
       } else {
         const payload = {
@@ -195,10 +202,12 @@ export default function MarketPage({ onBack }: Props) {
     try {
       requireBusiness();
       if (isDemoMode) {
-        setShops(prev => [...validRows.map((r, idx) => ({
+        const newRows = validRows.map((r, idx) => ({
           id: `${Date.now()}-${idx}`, name: r.name, marketId: r.marketId,
           ownerName: '', phone: '', dueLimit: '0', previousDue: '0', address: '', notes: '',
-        })), ...prev]);
+        }));
+        newRows.forEach((r) => demoMarketShops.unshift({ id: r.id, is_depot: false, name: r.name, market_id: r.marketId, owner_name: '', phone: '', due_limit: 0, previous_due: 0, address: '', notes: '' } as any));
+        setShops(prev => [...newRows, ...prev]);
       } else {
         const { error } = await supabase.from('market_shops').insert(validRows.map(r => ({
           business_id: activeBusiness!.id, market_id: r.marketId, name: r.name,
@@ -237,11 +246,18 @@ export default function MarketPage({ onBack }: Props) {
       requireBusiness();
       let soft = true;
       if (target.type === 'shop') {
-        if (isDemoMode) setShops(prev => prev.filter(x => x.id !== target.id));
+        if (isDemoMode) {
+          const idx = demoMarketShops.findIndex((x: any) => String(x.id) === String(target.id));
+          if (idx >= 0) demoMarketShops.splice(idx, 1);
+          setShops(prev => prev.filter(x => x.id !== target.id));
+        }
         else { soft = await softDeleteRow('market_shops', target.id); setShops(prev => prev.filter(x => x.id !== target.id)); }
       } else {
         const childShops = shops.filter(x => x.marketId === target.id);
         if (isDemoMode) {
+          for (let i = demoMarketShops.length - 1; i >= 0; i--) if (String((demoMarketShops[i] as any).market_id) === String(target.id)) demoMarketShops.splice(i, 1);
+          const mi = demoMarkets.findIndex((m: any) => String(m.id) === String(target.id));
+          if (mi >= 0) demoMarkets.splice(mi, 1);
           setShops(prev => prev.filter(x => x.marketId !== target.id));
           setMarkets(prev => prev.filter(m => m.id !== target.id));
         } else {

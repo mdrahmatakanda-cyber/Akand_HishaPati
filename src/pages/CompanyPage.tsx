@@ -8,7 +8,7 @@ import {
 import { toBangla, toSignedMoney, normalizeWaNumber } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
-import { demoCompaniesList, demoSuppliers } from '../lib/demoData';
+import { demoCompaniesList, demoSuppliers, demoForMode } from '../lib/demoData';
 import { supabase } from '../lib/supabase'; // Supabase ইমপোর্ট
 import { fetchBusinessRows } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
@@ -94,9 +94,9 @@ const saveRowWithPhone2 = async (table: string, payload: any, editingId: string 
 
 export default function CompanyPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const [activeTab, setActiveTab] = useState<'companies' | 'suppliers'>('companies');
   
   // ডাটাবেস ডাটা স্টেট
@@ -131,13 +131,13 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
     setIsLoading(true);
     try {
       if (isDemoMode) {
-        setCompanies(demoCompaniesList.map((c: any) => ({
+        setCompanies(demoForMode(demoCompaniesList, false).map((c: any) => ({
           id: c.id, name: c.name, commission: Number(c.commission || 0),
           max_discount: Number(c.max_discount || 0), contact_person: c.contact_person || '',
           phone: c.phone || '', phone_2: c.phone_2 || '', address: c.address || '', notes: c.notes || '',
           image_url: c.image_url || '', documents: c.documents || [],
         })));
-        setSuppliers(demoSuppliers.map((s: any) => ({
+        setSuppliers(demoForMode(demoSuppliers, false).map((s: any) => ({
           id: s.id, name: s.name, phone: s.phone || '', phone_2: s.phone_2 || '', address: s.address || '',
           due_balance: Number((s as any).due_balance || 0), notes: '',
         })));
@@ -224,7 +224,7 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
         // হিসাব সব পেজে একই থাকে। বাকি (due_balance) এডিটে বদলায় না।
         const storeCompany: any = demoCompaniesList.find((c: any) => String(c.id) === String(row.id));
         if (storeCompany) Object.assign(storeCompany, row);
-        else demoCompaniesList.unshift({ ...row, due_balance: 0 } as any);
+        else demoCompaniesList.unshift({ ...row, is_depot: false, due_balance: 0 } as any);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
         const saved = await saveRowWithPhone2('companies', payload, editingCompany?.id || null, activeBusiness.id);
@@ -264,7 +264,7 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
         // সাপ্লায়ারের বাকি বাকির খাতা/ক্যাশবক্সের হিসাবের সঙ্গে মেলে।
         const storeSupplier: any = demoSuppliers.find((s: any) => String(s.id) === String(row.id));
         if (storeSupplier) Object.assign(storeSupplier, row);
-        else demoSuppliers.unshift({ ...row } as any);
+        else demoSuppliers.unshift({ ...row, is_depot: false } as any);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
         const saved = await saveRowWithPhone2('suppliers', payload, editingSupplier?.id || null, activeBusiness.id);

@@ -9,7 +9,7 @@ import { toBangla, formatMoney, inPeriod, periodRangeLabel, stockValueOf, dueAdv
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts, buildProductRelationMaps, attachProductRelations, attachItemsWithProducts, fetchItemsByParentIds, fetchPartyNameMaps, purchasePartyName } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations, attachItemsWithProducts, fetchItemsByParentIds, fetchPartyNameMaps, purchasePartyName, fetchPurchasePriceMap } from '../lib/db';
 import { demoShopReportRaw } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
@@ -21,9 +21,8 @@ interface Props {
 
 export default function ReportsPage({ onBack, onNavigate }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [activeFilter, setActiveFilter] = useState('month');
   const [isCustomDateOpen, setIsCustomDateOpen] = useState(false);
@@ -86,7 +85,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price').in('business_id', allBizIds),
             supabase.from('customers').select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id),
             supabase.from('suppliers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
-            supabase.from('partners').select('id, initial_capital').in('business_id', allBizIds).is('deleted_at', null),
+            supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null),
             supabase.from('categories').select('id, name').in('business_id', allBizIds),
             supabase.from('companies').select('id, name').in('business_id', allBizIds),
             fetchPartyNameMaps(allBizIds),
@@ -97,7 +96,8 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           }
           if (partyMaps.warning) setLoadWarning(partyMaps.warning);
 
-          const partnerIds = (partnerRes.data || []).map((x: any) => x.id);
+          const shopPartners = (partnerRes.data || []).filter((x: any) => x.is_depot === false);
+          const partnerIds = shopPartners.map((x: any) => x.id);
           const partnerTxRes: any = partnerIds.length
             ? await supabase.from('partner_transactions').select('amount').in('partner_id', partnerIds).is('deleted_at', null)
             : { data: [] as any[], error: null };
@@ -105,7 +105,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           // মোট ইনভেস্ট = পার্টনার মূলধন (প্রারম্ভিক + পরের বিনিয়োগ) —
           // ডিপো রিপোর্ট/পার্টনার পেজের একই সংজ্ঞা; ক্রয়+স্টক নয়
           // (অবিক্রীত স্টক দুইবার গোনা হতো)।
-          const partnerCapital = (partnerRes.data || []).reduce((a: number, x: any) => a + Number(x.initial_capital || 0), 0)
+          const partnerCapital = shopPartners.reduce((a: number, x: any) => a + Number(x.initial_capital || 0), 0)
             + (partnerTxRes.data || []).filter((t: any) => Number(t.amount) > 0).reduce((a: number, t: any) => a + Number(t.amount || 0), 0);
 
           // আইটেম আলাদা plain query-তে, পণ্যের ক্যাটাগরি/কোম্পানি
@@ -126,6 +126,12 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           const purchases = attachItemsWithProducts(purchasesRes.data || [], purchaseItemsByParent, 'purchase_items', relationMaps)
             .map((p: any) => ({ ...p, suppliers: { name: purchasePartyName(p, partyMaps, 'অজানা') } }));
 
+          // fix16: কেনা দামের ম্যাপ দরকারি product_id ধরে — ম্যাপে
+          // নেই এমন আইডিরও (মোছা/পুরনো পণ্য) দাম ক্রয়ের দলিল থেকে
+          // খোঁজা হয়; fallback ব্যর্থ হলে কারণ সতর্কবার্তায় দেখায়।
+          const neededProductIds = (salesRes.data || []).flatMap((x: any) =>
+            (saleItemsByParent.get(String(x.id)) || []).map((i: any) => i.product_id));
+          const priceMap = await fetchPurchasePriceMap(activeBusiness.id, neededProductIds);
           setRawData({
             sales,
             purchases,
@@ -134,12 +140,8 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             customers: (custRes.data || []).filter((c: any) => !c.deleted_at),
             suppliers: (supRes.data || []).filter((c: any) => !c.deleted_at),
             partnerCapital,
-            // লাভের জন্য সব product row-র বর্তমান কেনা দাম (dedupe-এর
-            // আগের তালিকা — আইটেমের product_id যে row-ই হোক মিলবে)।
-            purchasePriceById: Object.fromEntries((productsRes.data || []).map((p: any) => [
-              String(p.id),
-              p.purchase_price === null || p.purchase_price === undefined ? null : Number(p.purchase_price),
-            ])),
+            purchasePriceById: Object.fromEntries(priceMap.entries()),
+            priceFallbackError: priceMap.fallbackError || '',
           });
         }
       } catch (error) {
@@ -150,7 +152,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       }
     };
     fetchReportData();
-  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length, retryTick]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, retryTick]);
 
   // ধাপ ৩ (M-15/M-16): তারিখ ফিল্টার সত্যিই কাজ করে — বিক্রি/ক্রয়/খরচ/
   // লাভ/ক্যাশ নির্বাচিত পরিধির; স্টক ও বাকি বর্তমান অবস্থা (পরিধি নয়)।
@@ -199,6 +201,8 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       customerAdvance: custTotals.advance, supplierAdvance: supTotals.advance,
       profitMissingCostLines: salesMargin.missingCostLines,
       profitNoItemSales: salesMargin.noItemSales,
+      profitMargin: salesMargin.margin,
+      priceFallbackError: rawData.priceFallbackError || '',
     };
   }, [rawData, periodSales, periodPurchases, periodExpenses, purchasePriceMap]);
 
@@ -345,15 +349,18 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                   <p className="text-[11px] font-bold text-gray-500">অগ্রিম (বাকিতে মেশানো নয়): কাস্টমার ৳{formatMoney(summaryData.customerAdvance)} • সাপ্লায়ার ৳{formatMoney(summaryData.supplierAdvance)}</p>
                 )}
 
-                <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − ছাড় − খরচ। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো বিক্রির ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
-                {(summaryData.profitMissingCostLines > 0 || summaryData.profitNoItemSales > 0) && (
+                {(summaryData.profitMissingCostLines > 0 || summaryData.profitNoItemSales > 0
+                  || summaryData.priceFallbackError
+                  || (summaryData.totalSales > 0 && summaryData.profitMargin === 0)) && (
                   <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                    সতর্কতা: {summaryData.profitMissingCostLines > 0 ? `${formatMoney(summaryData.profitMissingCostLines)}টি আইটেমের কেনা দাম পাওয়া যায়নি` : ''}
-                    {summaryData.profitMissingCostLines > 0 && summaryData.profitNoItemSales > 0 ? ' এবং ' : ''}
-                    {summaryData.profitNoItemSales > 0 ? `${formatMoney(summaryData.profitNoItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই` : ''}
-                    {' '}— সেগুলো লাভে ধরা হয়নি। পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
+                    সতর্কতা: {summaryData.profitMissingCostLines > 0 ? `${formatMoney(summaryData.profitMissingCostLines)}টি আইটেমের কেনা দাম পাওয়া যায়নি। ` : ''}
+                    {summaryData.profitNoItemSales > 0 ? `${formatMoney(summaryData.profitNoItemSales)}টি বিক্রিতে আইটেমের তথ্য নেই। ` : ''}
+                    {summaryData.totalSales > 0 && summaryData.profitMargin === 0 ? 'বিক্রি আছে কিন্তু লাভের হিসাবের ইনপুট (কেনা দাম/আইটেম) পাওয়া যায়নি — লাভ কম দেখাতে পারে। ' : ''}
+                    {summaryData.priceFallbackError ? `ক্রয়ের দলিল থেকে কেনা দাম খোঁজা যায়নি (${summaryData.priceFallbackError})। ` : ''}
+                    পণ্য তালিকা থেকে ওই পণ্যের কেনা দাম বসিয়ে দিলে লাভে ধরা হবে।
                   </p>
                 )}
+                <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − ছাড় − খরচ। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো বিক্রির ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
 
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 shrink-0 mt-1">
                   <button onClick={() => onNavigate('cashbox')} className="border border-green-500 text-green-600 bg-green-50 py-2 rounded-lg font-bold text-sm flex items-center justify-center gap-1 active:scale-95 transition">
@@ -635,11 +642,11 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
             <div className="p-4 flex flex-col gap-3">
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শুরুর তারিখ</label>
-                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শেষ তারিখ</label>
-                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">

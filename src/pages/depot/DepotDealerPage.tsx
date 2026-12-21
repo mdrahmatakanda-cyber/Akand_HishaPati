@@ -7,7 +7,7 @@ import {
   Image as ImageIcon, FileText, Truck, Edit3, Store, Building2, Trash2, ExternalLink,
   RotateCcw, LayoutGrid, List, Hash
 } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, clampQty, moneyInputError, qtyInputError, formatMoney, dueAdvanceTotals } from '../../lib/utils';
+import { toBangla, toMoney, toSignedMoney, clampQty, moneyInputError, qtyInputError, formatMoney, dueAdvanceTotals, formatDate } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -28,9 +28,9 @@ interface Props {
 
 export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [activeTab, setActiveTab] = useState<'dealer' | 'depot'>('dealer');
   // আপডেট ৪ — ডিলার তালিকা/কার্ড ভিউ টগল (একই search/pagination/data)।
@@ -1109,7 +1109,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                           <p className="font-bold text-[11px] text-da-textDark truncate">
                             {item.entry_type === 'transfer' ? 'মাল ট্রান্সফার / বিক্রি' : item.entry_type === 'return' ? 'মাল রিটার্ন' : item.entry_type === 'adjustment' ? 'পূর্বের বাকি সমন্বয়' : 'পেমেন্ট জমা'}
                           </p>
-                          <p className="text-[11px] text-da-textMuted truncate">{item.entry_date} {item.notes ? `• ${item.notes}` : ''}</p>
+                          <p className="text-[11px] text-da-textMuted truncate">{formatDate(item.entry_date)} {item.notes ? `• ${item.notes}` : ''}</p>
                         </div>
                       </div>
                       <div className="text-right shrink-0 pl-2">
@@ -1211,7 +1211,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                       <div key={t.id} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center">
                         <div className="min-w-0">
                           <p className="font-bold text-[11px] text-da-textDark">{isOut ? 'পাঠানো হয়েছে' : 'পাওয়া গেছে'}</p>
-                          <p className="text-[11px] text-da-textMuted">{t.created_at ? String(t.created_at).split('T')[0] : ''}</p>
+                          <p className="text-[11px] text-da-textMuted">{t.created_at ? formatDate(t.created_at) : ''}</p>
                         </div>
                         <p className={`font-black text-[11px] shrink-0 ${isOut ? 'text-da-depotBlue' : 'text-da-green'}`}>৳{formatMoney(t.total_amount || 0)}</p>
                       </div>

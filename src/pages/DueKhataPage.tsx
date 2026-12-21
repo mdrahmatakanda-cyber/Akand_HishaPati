@@ -5,7 +5,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue, demoRecordCash } from '../lib/demoData';
+import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue, demoRecordCash, demoForMode } from '../lib/demoData';
 import { fetchCompaniesWithDue, isMissingColumnError, insertDuePayment } from '../lib/db';
 import { PageHeader, InfoTip } from '../components/ui';
 
@@ -16,9 +16,8 @@ interface Props {
 
 export default function DueKhataPage({ onBack, onNavigate }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   
   const [searchQuery, setSearchQuery] = useState('');
   const [dueList, setDueList] = useState<any[]>([]);
@@ -46,10 +45,12 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   const [payAmount, setPayAmount] = useState('');
   const [isPaying, setIsPaying] = useState(false);
 
-  // ডিপো মোডে ডিলার/কোম্পানির বাকিও এখানে দেখা যায়
-  // (dealers/companies.due_balance) — ডিপো বিক্রির বাকি ডিলারের
-  // হিসাবেই জমা হয় (SalePage, Wave 3)।
-  const isDepotBiz = activeBusiness?.type === 'depot';
+  // fix16: ডিপোর বাকি ডিলার/কোম্পানি/সাপ্লায়ারের — কাস্টমার নয়;
+  // দোকানের বাকি কাস্টমার/সাপ্লায়ারের। মোড লাইভে সক্রিয় ব্যবসা
+  // থেকে, ডেমোতে সংরক্ষিত মোড থেকে।
+  const isDepotBiz = isDemoMode
+    ? (() => { try { return localStorage.getItem('appMode') === 'depot'; } catch { return false; } })()
+    : activeBusiness?.type === 'depot';
 
   const fetchDues = async () => {
     setIsLoading(true);
@@ -69,13 +70,13 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           type, date: todayStr, rawDate: Date.now(),
         });
         setDueList([
-          ...demoCustomers.filter((c: any) => toSignedMoney(c.due_balance) !== 0)
-            .map((c: any) => partyRow('customer', c, 'receivable')),
-          ...demoSuppliers.filter((s: any) => toSignedMoney(s.due_balance) !== 0)
+          ...(!isDepotBiz ? demoForMode(demoCustomers, false).filter((c: any) => toSignedMoney(c.due_balance) !== 0)
+            .map((c: any) => partyRow('customer', c, 'receivable')) : []),
+          ...demoForMode(demoSuppliers, isDepotBiz).filter((s: any) => toSignedMoney(s.due_balance) !== 0)
             .map((s: any) => partyRow('supplier', s, 'payable')),
           ...(isDepotBiz ? demoDepotDealers.filter((d: any) => toSignedMoney(d.due_balance) !== 0)
             .map((d: any) => partyRow('dealer', d, 'receivable')) : []),
-          ...(isDepotBiz ? demoCompaniesList.filter((c: any) => toSignedMoney(c.due_balance) !== 0)
+          ...(isDepotBiz ? demoForMode(demoCompaniesList, true).filter((c: any) => toSignedMoney(c.due_balance) !== 0)
             .map((c: any) => partyRow('company', c, 'payable', ' (কোম্পানি)')) : []),
         ]);
       } else {
@@ -83,7 +84,10 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         const [salesRes, purchasesRes, customersRes, suppliersRes, dealersRes, companiesRes] = await Promise.all([
           supabase.from('sales').select('id, customer_id, due_amount, paid_amount, sale_date, is_depot').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0),
           supabase.from('purchases').select('id, supplier_id, due_amount, paid_amount, purchase_date, note').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0),
-          supabase.from('customers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0),
+          // fix16: ডিপোতে কাস্টমার আনা হয় না — ডিলারই পাওনার পার্টি।
+          isDepotBiz
+            ? Promise.resolve({ data: [] as any[] })
+            : supabase.from('customers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0),
           supabase.from('suppliers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0),
           isDepotBiz
             ? supabase.from('dealers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0)
@@ -216,8 +220,8 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         if (salesRes.data) {
           combined.push(...salesRes.data
             // ডিপো বিক্রির বাকি ডিলারের due_balance-এ থাকে — sales রো-টি
-            // এখানে আলাদা "সাধারণ কাস্টমার" হিসাবে দেখালে দুইবার গোনা হতো।
-            .filter((s: any) => !(isDepotBiz && s.is_depot))
+            // আলাদা দেখালে দুইবার গোনা হতো। দোকানে শুধু দোকানের বিক্রি।
+            .filter((s: any) => !isDepotBiz && !s.is_depot)
             .filter((s: any) => !s.customer_id || !customerIds.has(s.customer_id))
             .map((s: any) => {
               const d = new Date(s.sale_date);
@@ -309,15 +313,16 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         // store-এর পার্টি ব্যালেন্সে যোগ (নাম মিললে বিদ্যমান পার্টি,
         // না মিললে নতুন) — তারপর তালিকা store থেকেই আবার পড়া হয়।
         demoAddManualDue({
-          kind: newDueForm.type === 'receivable' ? 'customer' : 'supplier',
-          name: newDueForm.name, phone: newDueForm.phone, amount: amountNum,
+          // ডিপোতে পাওনা ডিলারের, দোকানে কাস্টমারের।
+          kind: newDueForm.type === 'receivable' ? (isDepotBiz ? 'dealer' : 'customer') : 'supplier',
+          name: newDueForm.name, phone: newDueForm.phone, amount: amountNum, isDepot: isDepotBiz,
         });
         await fetchDues();
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — বাকি যোগ করা যাবে না।');
         // Minor 8: একই পার্টি বারবার নতুন row হলে বাকি ছড়িয়ে যায় —
         // ফোন (অঙ্ক মিলিয়ে) বা নাম মিললে বিদ্যমান পার্টির ব্যালেন্সেই যোগ।
-        const table = newDueForm.type === 'receivable' ? 'customers' : 'suppliers';
+        const table = newDueForm.type === 'receivable' ? (isDepotBiz ? 'dealers' : 'customers') : 'suppliers';
         const { data: existingRows, error: existErr } = await supabase.from(table)
           .select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id);
         if (existErr) throw existErr;
@@ -399,7 +404,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           // দিকে যায় (+), আরও ঋণাত্মক নয়। ক্যাশও উল্টো দিকে
           // (কাস্টমার/ডিলারের অগ্রিম ফেরত = ক্যাশ আউট, সাপ্লায়ারের
           // অগ্রিম ফেরত পাওয়া = ক্যাশ ইন); কোম্পানি ক্যাশবক্সে নয়।
-          demoAddManualDue({ kind: payItem.partyKind, partyId: String(payItem.recordId), amount: payNum });
+          demoAddManualDue({ kind: payItem.partyKind, partyId: String(payItem.recordId), amount: payNum, isDepot: isDepotBiz });
           if (payItem.partyKind !== 'company') {
             demoRecordCash({
               isDepot: isDepotBiz || payItem.partyKind === 'dealer',
@@ -815,7 +820,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
               <div key={pay.id} onClick={() => setSelectedPayment(pay)} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center gap-2 cursor-pointer active:scale-[0.98] transition">
                 <div className="min-w-0">
                   <h3 className="font-bold text-sm text-gray-800 truncate">{pay.party_name || 'অজানা'}</h3>
-                  <p className="text-[11px] text-gray-500 mt-0.5">{pay.direction === 'in' ? 'আদায়' : 'পরিশোধ'} | {pay.payment_date}</p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">{pay.direction === 'in' ? 'আদায়' : 'পরিশোধ'} | {formatDate(pay.payment_date)}</p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <p className={`font-black ${pay.direction === 'in' ? 'text-green-600' : 'text-red-500'}`}>{formatMoney(pay.amount)} ৳</p>
@@ -844,11 +849,11 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             <div className="p-4 flex flex-col gap-3">
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শুরুর তারিখ</label>
-                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={startDate} onChange={e => setStartDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
               <div>
                 <label className="text-xs font-bold text-gray-600 mb-1 block">শেষ তারিখ</label>
-                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                <input type="date" lang="bn-BD" value={endDate} onChange={e => setEndDate(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
@@ -913,7 +918,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 </div>
                 <div className="flex justify-between gap-2 border-b pb-1.5">
                   <span className="text-gray-500 font-bold shrink-0">তারিখ:</span>
-                  <span className="font-bold text-gray-800 text-right">{selectedPayment.payment_date}</span>
+                  <span className="font-bold text-gray-800 text-right">{formatDate(selectedPayment.payment_date)}</span>
                 </div>
                 <div className="flex justify-between gap-2">
                   <span className="text-gray-500 font-bold shrink-0">নোট:</span>

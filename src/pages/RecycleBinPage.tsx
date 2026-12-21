@@ -9,7 +9,7 @@ import { toBangla, formatMoney, toMoney, toSignedMoney, friendlyErrorMessage, lo
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments, demoRestoreDealerTransferLine, demoRestoreDepotTransfer, demoRestoreOfficerTx, demoRestoreStaffMember, demoRestoreRole, demoPermanentDelete, demoStaffMembers } from '../lib/demoData';
+import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments, demoRestoreDealerTransferLine, demoRestoreDepotTransfer, demoRestoreOfficerTx, demoRestoreStaffMember, demoRestoreRole, demoPermanentDelete, demoStaffMembers, demoForMode } from '../lib/demoData';
 import { restoreDealerTransferLine, restoreDepotTransfer } from '../lib/transferDelete';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
@@ -116,8 +116,11 @@ const TRANSFER_TABLES: Record<string, TransferCfg> = {
 
 export default function RecycleBinPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const { activeBusiness } = useAuth();
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
+  const isDepotBiz = isDemoMode
+    ? (() => { try { return localStorage.getItem('appMode') === 'depot'; } catch { return false; } })()
+    : activeBusiness?.type === 'depot';
 
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
@@ -139,7 +142,7 @@ export default function RecycleBinPage({ onBack }: Props) {
     try {
       if (isDemoMode) {
         setItems(
-          demoDeletedItems.map((it: any) => ({
+          demoForMode(demoDeletedItems, isDepotBiz).map((it: any) => ({
             ...it,
             rawDeletedAt: new Date(it.deletedAt).getTime(),
           }))
@@ -152,14 +155,14 @@ export default function RecycleBinPage({ onBack }: Props) {
         const results = await Promise.all([
           ...simpleTypes.map(async ([type, cfg]) => {
             try {
-              let res: any = await supabase
+              // fix16: শুধু সক্রিয় ব্যবসা — business_id কলাম না থাকলে
+              // ওই ধরন খালি থাকবে, ছাঁকনি ছাড়া সব ব্যবসার মোছা
+              // ডাটা কখনো আনা হবে না।
+              const res: any = await supabase
                 .from(cfg.table)
                 .select('*')
                 .in('business_id', allBizIds.length ? allBizIds : [bizId])
                 .not('deleted_at', 'is', null);
-              if (res.error && /business_id/.test(String(res.error.message || ''))) {
-                res = await supabase.from(cfg.table).select('*').not('deleted_at', 'is', null);
-              }
               const { data, error } = res;
               if (error) return [];
               return (data || []).map((row: any) => ({
@@ -746,8 +749,13 @@ export default function RecycleBinPage({ onBack }: Props) {
         }
       }
       if (isDemoMode) {
+        // শুধু চলতি মোডের আইটেম মুছবে — অন্য মোডের বিন অক্ষত।
         items.forEach((it) => demoPermanentDelete(it.type, it.id));
-        demoDeletedItems.splice(0, demoDeletedItems.length);
+        const clearIds = new Set(items.map((it) => `${it.type}:${it.id}`));
+        for (let i = demoDeletedItems.length - 1; i >= 0; i--) {
+          const d: any = demoDeletedItems[i];
+          if (clearIds.has(`${d.type}:${d.id}`)) demoDeletedItems.splice(i, 1);
+        }
       }
       setItems([]);
       showToast('রিসাইকেল বিন খালি করা হয়েছে!', 'success');

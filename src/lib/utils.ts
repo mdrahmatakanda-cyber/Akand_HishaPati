@@ -577,3 +577,48 @@ export function localDateStr(d: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+// পরিচিত ইংরেজি পদবী/রোলের বাংলা লেবেল (fix16) — ডাটাবেজে পুরনো
+// ইংরেজি মান থাকলেও পর্দায় বাংলা দেখায়; অজানা নাম যেমন আছে তেমনই।
+const ROLE_LABELS_BN: Record<string, string> = {
+  'owner': 'মালিক',
+  'manager': 'ম্যানেজার',
+  'general manager': 'মহাব্যবস্থাপক',
+  'managing director': 'ব্যবস্থাপনা পরিচালক',
+  'marketing director': 'মার্কেটিং পরিচালক',
+  'marketing manager': 'মার্কেটিং ম্যানেজার',
+  'sales officer': 'সেলস অফিসার',
+  'sales representative': 'বিক্রয় প্রতিনিধি',
+  'sr': 'এসআর',
+  'area manager': 'এরিয়া ম্যানেজার',
+  'regional manager': 'আঞ্চলিক ম্যানেজার',
+  'store manager': 'স্টোর ম্যানেজার',
+  'default officer': 'ডিফল্ট অফিসার',
+  'officer': 'অফিসার',
+  'admin': 'অ্যাডমিন',
+  'accountant': 'হিসাবরক্ষক',
+  'cashier': 'ক্যাশিয়ার',
+  'supervisor': 'সুপারভাইজার',
+  'proprietor': 'প্রোপ্রাইটর',
+  'partner': 'পার্টনার',
+  'employee': 'কর্মচারী',
+  'staff': 'স্টাফ',
+  'driver': 'ড্রাইভার',
+  'delivery man': 'ডেলিভারি কর্মী',
+};
+export function roleLabelBn(role: string | null | undefined): string {
+  const raw = String(role || '').trim();
+  if (!raw) return '—';
+  return ROLE_LABELS_BN[raw.toLowerCase()] || raw;
+}
+export function commissionTypeLabelBn(type: string | null | undefined): string {
+  const raw = String(type || '').trim();
+  if (!raw) return '—';
+  const map: Record<string, string> = {
+    'officer commission': 'অফিসার কমিশন',
+    'fixed': 'নির্দিষ্ট পরিমাণ',
+    'percentage': 'শতকরা হার',
+    'percent': 'শতকরা হার',
+  };
+  return map[raw.toLowerCase()] || raw;
+}

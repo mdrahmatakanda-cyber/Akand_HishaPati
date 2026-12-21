@@ -4,7 +4,7 @@ import {
   Map, Table, Users, Shield, X, 
   ChevronDown, CheckSquare, Square, Navigation, UserPlus
 } from 'lucide-react';
-import { toBangla, toMoney, moneyInputError, friendlyErrorMessage } from '../lib/utils';
+import { toBangla, toMoney, moneyInputError, friendlyErrorMessage, roleLabelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -265,7 +265,7 @@ export default function OfficerPage({ onBack }: Props) {
                       </div>
                       <div>
                         <h3 className="font-bold text-xs text-da-textDark">{officer.name}</h3>
-                        <p className="text-[11px] text-da-textMuted mt-0.5">{officer.phone} | {officer.role === 'Default Officer' ? 'ডিফল্ট অফিসার' : officer.role}</p>
+                        <p className="text-[11px] text-da-textMuted mt-0.5">{officer.phone} | {roleLabelBn(officer.role)}</p>
                       </div>
                     </div>
                     <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded ${officer.status === 'Active' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>{officer.status === 'Active' ? 'সক্রিয়' : officer.status === 'Inactive' ? 'নিষ্ক্রিয়' : officer.status}</span>
@@ -399,7 +399,7 @@ export default function OfficerPage({ onBack }: Props) {
                 <label className="text-[11px] font-bold text-da-textDark mb-1 block">রোল</label>
                 <select value={officerForm.role} onChange={e => setOfficerForm({...officerForm, role: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green">
                   <option value="Default Officer">ডিফল্ট অফিসার</option>
-                  {rolesList.map(r => <option key={r.id} value={r.name}>{r.name}</option>)}
+                  {rolesList.map(r => <option key={r.id} value={r.name}>{roleLabelBn(r.name)}</option>)}
                 </select>
                 <InfoTip text="এই অফিসারের জন্য ডিলার-মালিকানাধীন রোল অ্যাসাইন করুন।" />
               </div>

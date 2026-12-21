@@ -21,14 +21,13 @@ export async function fetchEngineData(
   businessId: string,
   partyTable: 'customers' | 'companies' | 'suppliers' | 'dealers',
   priceField: 'sale_price' | 'purchase_price' = 'sale_price',
-  allBusinessIds?: string[],
   isDepot: boolean = false
 ): Promise<{ products: EngineProduct[]; parties: EngineParty[] }> {
-  const prodBizIds = allBusinessIds && allBusinessIds.length > 0 ? allBusinessIds : [businessId];
+  // fix16: পণ্য/ক্যাটাগরি/কোম্পানি শুধু সক্রিয় ব্যবসার — দোকান ও
+  // ডিপো সম্পূর্ণ আলাদা, অন্য মোডের কিছুই আসে না।
+  const prodBizIds = [businessId];
   const [prodRes, catRes, compRes, partyRes] = await Promise.all([
     supabase.from('products').select('*').in('business_id', prodBizIds),
-    // ধাপ ২: ক্যাটাগরিও কমন (সব ব্যবসা) — নাম দিয়ে মেলানো হয়,
-    // তাই ফিল্টার গুলায় না।
     supabase.from('categories').select('*').in('business_id', prodBizIds),
     supabase.from('companies').select('*').in('business_id', prodBizIds),
     partyTable === 'companies' ? Promise.resolve({ data: null, error: null }) : supabase.from(partyTable).select('*').eq('business_id', businessId),
@@ -46,7 +45,6 @@ export async function fetchEngineData(
     ? dedupeNamed(comps, businessId)
     : (partyRes.data || []);
 
-  // ধাপ ২: একই প্রোডাক্ট দুই ব্যবসায় থাকলে একবার (স্টক মোডের কলামে যোগ)।
   const deduped = dedupeProducts((prodRes.data || []).map((p: any) => ({
     ...p,
     categories: { name: cats.find((c: any) => c.id === p.category_id)?.name || 'সাধারণ' },
@@ -67,8 +65,8 @@ export async function fetchEngineData(
     parties: rawParties.map((c: any) => ({
       id: c.id,
       name: c.name,
-      phone: c.phone || 'N/A',
-      address: c.address || c.area || 'N/A',
+      phone: c.phone || '—',
+      address: c.address || c.area || '—',
     })),
   };
 }
@@ -340,14 +338,14 @@ export default function TransactionEngine({
       shopAddress: activeBusiness?.address || '',
       shopPhone: (activeBusiness as { phone?: string } | null)?.phone || '',
       shopEmail: (activeBusiness as { email?: string } | null)?.email || '',
-      customerName: partyName || 'N/A',
-      proprietor: 'N/A',
-      customerPhone: partyPhone || 'N/A',
-      customerAddress: partyAddress || 'N/A',
-      marketName: 'N/A',
+      customerName: partyName || '—',
+      proprietor: '—',
+      customerPhone: partyPhone || '—',
+      customerAddress: partyAddress || '—',
+      marketName: '—',
       officerName: user?.user_metadata?.name || user?.email || 'অফিসার',
-      officerPhone: user?.user_metadata?.phone || 'N/A',
-      officerEmail: user?.email || 'N/A',
+      officerPhone: user?.user_metadata?.phone || '—',
+      officerEmail: user?.email || '—',
       vehicleNo: depotGoodsReceipt ? '' : vehicleNo,
       driverName: depotGoodsReceipt ? '' : vDriverName,
       driverPhone: depotGoodsReceipt ? '' : vDriverPhone,

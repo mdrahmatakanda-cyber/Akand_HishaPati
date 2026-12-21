@@ -19,9 +19,9 @@ interface SaleKhataProps {
 
 export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, businesses } = useAuth();
+  const { activeBusiness } = useAuth();
   // প্রোডাক্ট কমন — মালিকের সব ব্যবসা (নামের ম্যাপের জন্য)।
-  const allBizIds = businesses.length > 0 ? businesses.map(b => b.id) : (activeBusiness?.id ? [activeBusiness.id] : []);
+  const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
 
   const [activeFilter, setActiveFilter] = useState('month');
   const [searchQuery, setSearchQuery] = useState('');
@@ -119,7 +119,7 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
 
   useEffect(() => {
     fetchData();
-  }, [isDemoMode, demoVersion, activeBusiness?.id, businesses.length]);
+  }, [isDemoMode, demoVersion, activeBusiness?.id, ]);
 
   const filteredData = useMemo(() => {
     return sales.filter(item => {

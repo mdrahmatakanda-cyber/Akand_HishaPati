@@ -381,8 +381,7 @@ function PartnerIdCard({ partner, businessName, design, docRef }: {
             </ul>
           </div>
         </div>
-        <div className="mt-auto px-5 pb-5 flex justify-between items-end gap-4">
-          <p className="text-[11px] text-slate-500">এই কার্ডটি অ্যাপ থেকে তৈরি</p>
+        <div className="mt-auto px-5 pb-5 flex justify-end items-end gap-4">
           <div className="text-center shrink-0">
             <div className="border-t border-slate-400 pt-1 text-[11px] font-bold text-slate-600 px-2">ব্যবসার পক্ষে স্বাক্ষর</div>
           </div>

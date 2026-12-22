@@ -33,7 +33,7 @@ function loadHiddenCards(): string[] {
     const raw = localStorage.getItem(DEPOT_DASHBOARD_HIDDEN_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     // পুরনো 'operations.sr' পছন্দ থাকলে অফিসার key-তে বদলে নেওয়া হয়।
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').map(k => k === 'operations.sr' ? 'operations.officer' : k) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && !['operations', 'operations.officer', 'operations.sr'].includes(x)) : []; // অফিসার মডিউল কখনো লুকানো থাকবে না
   } catch { return []; }
 }
 
@@ -104,10 +104,8 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
     {
       title: 'ডিপো অপারেশনস',
       items: [
-        { key: 'operations', label: 'পুরো বিভাগ' },
         { key: 'operations.stock', label: 'স্টক' },
         { key: 'operations.market', label: 'ডিলার' },
-        { key: 'operations.officer', label: 'অফিসার' },
         { key: 'operations.depot', label: 'ট্রান্সফার' },
         { key: 'operations.sale', label: 'বিক্রি' },
         { key: 'operations.expense_khata', label: 'খরচ' },

@@ -8,10 +8,8 @@ import {
   PackagePlus, ReceiptText,
   // খাতা সমূহ
   BadgeDollarSign, HandCoins, Banknote,
-  // আপনার ব্যবসার জন্য
+  // ব্যবসার জন্য
   Contact, PackageSearch, ClipboardList, TrendingUp,
-  // মার্কেট ও কোম্পানি (দোকানের নিজের বিভাগ)
-  Store, Building2,
   // অন্যান্য ফিচার
   WalletCards, Handshake, Megaphone, Hourglass, ShieldCheck, // কুইক অ্যাকশন ও নেভিগেশন
   Calculator, X, Home, BookOpenText, Boxes, LayoutGrid, Plus,
@@ -99,23 +97,14 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       ],
     },
     {
-      title: 'আপনার ব্যবসার জন্য',
+      title: 'ব্যবসার জন্য',
       items: [
         { key: 'business', label: 'পুরো বিভাগ' },
         { key: 'business.contacts', label: 'যোগাযোগ' },
         { key: 'business.product_list', label: 'প্রোডাক্ট লিস্ট' },
         { key: 'business.stock', label: 'স্টকের হিসাব' },
         { key: 'business.reports', label: 'দোকান রিপোর্ট' },
-      ],
-    },
-    {
-      // দোকান মোডে ডিপোর অপশন (ডিপো/অফিসার/ট্রান্সফার) নয় —
-      // শুধু দোকানের মার্কেট ও কোম্পানি।
-      title: 'মার্কেট ও কোম্পানি',
-      items: [
-        { key: 'depot', label: 'পুরো বিভাগ' },
-        { key: 'depot.market', label: 'মার্কেট' },
-        { key: 'depot.company', label: 'কোম্পানি' },
+        { key: 'business.partners', label: 'পার্টনার' },
       ],
     },
     {
@@ -124,7 +113,6 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
         { key: 'others', label: 'পুরো বিভাগ' },
         { key: 'others.cashbox', label: 'ক্যাশবক্স' },
         { key: 'others.loans', label: 'ঋণ' },
-        { key: 'others.partners', label: 'পার্টনার' },
         { key: 'others.marketing', label: 'মার্কেটিং' },
         ...(showAppAccess ? [{ key: 'others.app_access', label: 'অ্যাপ অ্যাক্সেস' }] : []),
         { key: 'others.expired', label: 'মেয়াদোত্তীর্ণ' },
@@ -384,21 +372,14 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           </DepartmentSection>
         )}
 
-        {/* ================= ৬. বিভাগ ২: আপনার ব্যবসার জন্য ================= */}
-        {isSectionVisible('business') && isShown('business') && ['business.contacts', 'business.product_list', 'business.stock', 'business.reports'].some(isShown) && (
-          <DepartmentSection title="আপনার ব্যবসার জন্য">
+        {/* ================= ৬. বিভাগ ২: ব্যবসার জন্য ================= */}
+        {isSectionVisible('business') && isShown('business') && ['business.contacts', 'business.product_list', 'business.stock', 'business.reports', 'business.partners'].some(isShown) && (
+          <DepartmentSection title="ব্যবসার জন্য">
             {isShown('business.contacts') && <GridFeatureButton title="যোগাযোগ" icon={Contact} color="#1565C0" onClick={() => onNavigate('contacts')} />}
             {isShown('business.product_list') && <GridFeatureButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />}
             {isShown('business.stock') && <GridFeatureButton title="স্টকের হিসাব" icon={ClipboardList} color="#0A2540" onClick={() => onNavigate('stock')} />}
             {isShown('business.reports') && <GridFeatureButton title="দোকান রিপোর্ট" icon={TrendingUp} color="#1E88E5" onClick={() => onNavigate('reports')} />}
-          </DepartmentSection>
-        )}
-
-        {/* ================= ৭. বিভাগ ৩: মার্কেট ও কোম্পানি (শুধু দোকানের) ================= */}
-        {isShown('depot') && ['depot.market', 'depot.company'].some(isShown) && (
-          <DepartmentSection title="মার্কেট ও কোম্পানি">
-            {isShown('depot.market') && <GridFeatureButton title="মার্কেট" icon={Store} color="#EF6C00" onClick={() => onNavigate('market')} />}
-            {isShown('depot.company') && <GridFeatureButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />}
+            {isShown('business.partners') && <GridFeatureButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />}
           </DepartmentSection>
         )}
 
@@ -407,9 +388,9 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           <DepartmentSection title="অন্যান্য ফিচার">
             {isShown('others.cashbox') && <GridFeatureButton title="ক্যাশবক্স" icon={WalletCards} color="#0E3A5D" onClick={() => onNavigate('cashbox')} />}
             {isShown('others.loans') && <GridFeatureButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />}
-            {isShown('others.partners') && <GridFeatureButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />}
             {isShown('others.marketing') && <GridFeatureButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />}
             {isShown('others.expired') && <GridFeatureButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />}
+            {showAppAccess && isShown('others.app_access') && <GridFeatureButton title="অ্যাপ অ্যাক্সেস" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('app_access')} />}
             {isShown('others.warranty') && <GridFeatureButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('warranty')} />}
           </DepartmentSection>
         )}

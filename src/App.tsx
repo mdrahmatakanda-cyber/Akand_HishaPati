@@ -504,7 +504,7 @@ function AppContent() {
   // দোকানের ওয়ারেন্টি ডিপোতে নয়। মার্কেট/কোম্পানি দুই মোডেই
   // নিজ নিজ রূপে (ডিলার/মার্কেট) আছে বলে বাধার বাইরে।
   useEffect(() => {
-    const depotOnly: ScreenKey[] = ['depot', 'bonus', 'officer', 'depot_sales_khata', 'depot_purchase_khata'];
+    const depotOnly: ScreenKey[] = ['depot', 'bonus', 'officer', 'market', 'company', 'depot_sales_khata', 'depot_purchase_khata'];
     const shopOnly: ScreenKey[] = ['warranty'];
     const blocked = currentMode === 'shop' ? depotOnly.includes(currentScreen) : shopOnly.includes(currentScreen);
     if (blocked) {
@@ -954,9 +954,9 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'stock', label: t('stock'), icon: Boxes },
     { screen: 'reports', label: t('reports'), icon: TrendingUp },
     ...(isDepot ? [{ screen: 'depot' as ScreenKey, label: t('transfer'), icon: ArrowRightLeft }] : []),
-    { screen: 'market', label: isDepot ? t('dealer') : t('market'), icon: Store },
+    ...(isDepot ? [{ screen: 'market' as ScreenKey, label: t('dealer'), icon: Store }] : []),
     ...(isDepot ? [{ screen: 'officer' as ScreenKey, label: t('officer'), icon: Truck }] : []),
-    { screen: 'company', label: t('company'), icon: Building2 },
+    ...(isDepot ? [{ screen: 'company' as ScreenKey, label: t('company'), icon: Building2 }] : []),
     { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
     { screen: 'loans', label: 'ঋণ', icon: HandCoins },
     { screen: 'partners', label: t('partners'), icon: Handshake },

@@ -45,6 +45,51 @@ const featureCategories = [
 const settingItems = ['Shop Reset', 'রিসাইকেল বিন', 'শপ এডিট', 'বিকাশ/নগদ কিউ আর'];
 
 const normEmail = (v: any) => String(v || '').trim().toLowerCase();
+
+// ইউজার তৈরি/আমন্ত্রণের এরর পরিষ্কার বাংলায় আসল কারণসহ — কাঁচা
+// ইংরেজি এরর দেখানো হয় না; অচেনা এররে মূল বার্তাটাও জুড়ে দেওয়া
+// হয় যাতে আসল কারণ হারিয়ে না যায়।
+const banglaUserCreateError = (error: any): string => {
+  const msg = String(error?.message || error || '').trim();
+  const lower = msg.toLowerCase();
+  if (!msg) return 'ইউজার তৈরি হয়নি — আবার চেষ্টা করুন।';
+  if (/[\u0980-\u09FF]/.test(msg)) return msg;
+  if (lower.includes('password should be at least') || lower.includes('weak password') || lower.includes('password is too weak')) {
+    const n = msg.match(/at least (\d+)/i)?.[1];
+    return `পাসওয়ার্ড দুর্বল — কমপক্ষে ${n ? toBangla(n) : toBangla(MIN_PASSWORD_LENGTH)} অক্ষরের শক্ত পাসওয়ার্ড দিন (অক্ষর ও সংখ্যা মিশিয়ে দিলে ভালো হয়)।`;
+  }
+  if (lower.includes('password should contain') || lower.includes('password must contain')) {
+    return 'পাসওয়ার্ডে বড় হাতের অক্ষর, ছোট হাতের অক্ষর, সংখ্যা ও চিহ্ন মিশিয়ে দিন — সার্ভারের পাসওয়ার্ড নিয়মে আটকেছে।';
+  }
+  if (lower.includes('already registered') || lower.includes('already exists') || lower.includes('duplicate key') || lower.includes('unique constraint')) {
+    return 'এই ইমেইলে আগেই অ্যাকাউন্ট/স্টাফ আছে — তিনি আগের পাসওয়ার্ড দিয়ে লগইন করবেন; পাসওয়ার্ড মনে না থাকলে "পাসওয়ার্ড ভুলে গেছেন" ব্যবহার করতে বলুন।';
+  }
+  if (lower.includes('invalid email') || lower.includes('unable to validate email') || lower.includes('email address') && lower.includes('invalid')) {
+    return 'ইমেইল ঠিকানা সঠিক নয় — স্টাফের আসল ইমেইল ঠিকমতো লিখুন।';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many') || lower.includes('over_email_send_rate_limit')) {
+    return 'অল্প সময়ে অনেকবার চেষ্টা হয়েছে — কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।';
+  }
+  if (lower.includes('signups not allowed') || lower.includes('signup is disabled') || lower.includes('signups are disabled')) {
+    return 'সার্ভারে নতুন অ্যাকাউন্ট তৈরি বন্ধ আছে — সুপারবেসে Auth সেটিংসে সাইন-আপ চালু করতে হবে।';
+  }
+  if (lower.includes('row-level security') || lower.includes('permission denied') || lower.includes('not authorized')) {
+    return 'ডাটাবেসের অনুমতি (RLS) আটকেছে — মালিকের অ্যাকাউন্টে লগইন আছেন কিনা দেখুন, সর্বশেষ SQL চালানো হয়েছে কিনা যাচাই করুন।';
+  }
+  if (/column .* does not exist|relation .* does not exist|schema cache|could not find the .* column/i.test(msg)) {
+    return 'ডাটাবেসে দরকারি ঘর/টেবিল এখনো তৈরি হয়নি — সর্বশেষ SQL চালিয়ে আবার চেষ্টা করুন।';
+  }
+  if (lower.includes('invalid input value for enum') || lower.includes('violates check constraint')) {
+    return 'ডাটাবেসের একটি মানের নিয়মে আটকেছে — সর্বশেষ SQL চালানো হয়েছে কিনা দেখে আবার চেষ্টা করুন।';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network') || lower.includes('timeout')) {
+    return 'ইন্টারনেট সংযোগে সমস্যা — সংযোগ ঠিক করে আবার চেষ্টা করুন।';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'স্টাফের ইমেইল কনফার্ম বাকি — তাকে ইমেইলের লিংকে ক্লিক করতে বলুন।';
+  }
+  return `ইউজার তৈরি হয়নি — আসল কারণ: ${msg}`;
+};
 const statusLabel = (s: any) => {
   const v = String(s || '').trim().toLowerCase();
   if (v === 'active' || v === 'approved') return 'সক্রিয়';
@@ -237,14 +282,15 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
   const handleSaveUser = async () => {
     if (!newUser.name.trim() || !newUser.phone.trim()) return showToast('নাম এবং মোবাইল নম্বর আবশ্যক', 'error');
     const finalEmail = normEmail(newUser.email);
-    if (!finalEmail || !finalEmail.includes('@')) return showToast('সঠিক ইমেইল আবশ্যক', 'error');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(finalEmail)) return showToast('সঠিক ইমেইল আবশ্যক — যেমন: name@example.com', 'error');
+    if (!isDemoMode && !activeBusiness?.id) return showToast('ব্যবসা লোড হয়নি — পেজটি আবার খুলে চেষ্টা করুন।', 'error');
     if (String(newUser.role).toUpperCase() === 'OWNER') return showToast('OWNER পদবী দেওয়া যায় না — ব্যবসার মালিকই OWNER', 'error');
     if (addMode === 'create' && (!newUser.password || newUser.password.length < MIN_PASSWORD_LENGTH)) {
       return showToast(`পাসওয়ার্ড আবশ্যক — কমপক্ষে ${MIN_PASSWORD_LENGTH} অক্ষরের হতে হবে`, 'error');
     }
-    if (!isDemoMode && users.some(u => normEmail(u.email) === finalEmail && u.business_id === activeBusiness?.id)) {
-      return showToast('এই ইমেইলের স্টাফ এই ব্যবসায় আগেই আছে', 'error');
-    }
+    // একই ইমেইলের স্টাফ আগেই থাকলে (মোছা অবস্থাসহ) নতুন সারি
+    // না বানিয়ে ওই সারিই হালনাগাদ/ফেরত আনা হয় — ডাটাবেসের
+    // unique নিয়মে আটকে ইউজার তৈরি বন্ধ হবে না।
     const roleUpper = String(newUser.role).toUpperCase();
     if (roleUpper === 'PARTNER' && !newUser.partner_id) {
       return showToast('কোন পার্টনারের লগইন, তা সিলেক্ট করুন — নইলে তিনি নিজের হিসাব দেখতে পাবেন না', 'error');
@@ -261,7 +307,10 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
     // অফিসার যোগসূত্র বাদ গেলে স্পষ্ট সতর্কবার্তা (নীরবে ভুল নয়)।
     const insertStaffRow = async (row: any) => {
       let payload = { ...row };
-      for (let attempt = 0; attempt < 4; attempt++) {
+      // ঘর একে একে বাদ দিতে হতে পারে (partner_id/officer_id/
+      // permissions/user_id/deleted_at) — চেষ্টার সীমা তার চেয়ে
+      // বেশি, নইলে শেষ ধাপে পৌঁছানোর আগেই ভুয়া এরর আসত।
+      for (let attempt = 0; attempt < 10; attempt++) {
         const { error } = await supabase.from('staff_members').insert([payload]);
         if (!error) return { error: null as any, stripped: Object.keys(row).filter(k => !(k in payload)) };
         const msg = String(error.message || '');
@@ -269,12 +318,54 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           || msg.match(/column "?([a-z_]+)"? (?:of relation [^ ]+ )?does not exist/i)?.[1];
         if (missing && missing in payload) { delete payload[missing]; continue; }
         if (/column|schema cache/i.test(msg)) {
-          const droppable = ['partner_id', 'officer_id', 'permissions', 'user_id'].filter(k => k in payload);
+          const droppable = ['partner_id', 'officer_id', 'permissions', 'user_id', 'deleted_at'].filter(k => k in payload);
           if (droppable.length) { droppable.forEach(k => delete payload[k]); continue; }
+        }
+        // status-এর মান ডাটাবেসের নিয়মে (enum/check) আটকালে
+        // প্রচলিত মানে বদলে আবার চেষ্টা।
+        if (/invalid input value for enum|violates check constraint/i.test(msg) && 'status' in payload) {
+          if (payload.status !== 'Pending') { payload = { ...payload, status: 'Pending' }; continue; }
+          if (payload.status !== 'pending') { payload = { ...payload, status: 'pending' }; continue; }
         }
         return { error, stripped: [] as string[] };
       }
-      return { error: new Error('staff_members-এ সেভ হয়নি'), stripped: [] as string[] };
+      return { error: new Error('স্টাফ তালিকায় সেভ হয়নি — আবার চেষ্টা করুন।'), stripped: [] as string[] };
+    };
+    // একই ব্যবসায় একই ইমেইলের সারি থাকলে (রিসাইকেল বিনে মোছা
+    // অবস্থাসহ) সেটাই হালনাগাদ করে ফেরত আনা হয়; না থাকলে নতুন
+    // সারি। এতে আগের আংশিক সফল চেষ্টার পর আবার চেষ্টা করলেও
+    // unique নিয়মে আটকায় না।
+    const upsertStaffRow = async (row: any) => {
+      const escaped = String(row.email || '').replace(/[%_\\]/g, '\\$&');
+      let existing: any = null;
+      try {
+        const { data } = await supabase.from('staff_members')
+          .select('id, deleted_at').eq('business_id', row.business_id)
+          .ilike('email', escaped).limit(1);
+        existing = data?.[0] || null;
+      } catch { /* খোঁজা না গেলে সরাসরি insert চেষ্টা */ }
+      if (!existing) return insertStaffRow(row);
+      let payload: any = { ...row, deleted_at: null };
+      delete payload.business_id;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const { error } = await supabase.from('staff_members')
+          .update(payload).eq('id', existing.id);
+        if (!error) return { error: null as any, stripped: Object.keys(row).filter(k => !(k in payload) && k !== 'business_id') };
+        const msg = String(error.message || '');
+        const missing = msg.match(/Could not find the '([^']+)' column/i)?.[1]
+          || msg.match(/column "?([a-z_]+)"? (?:of relation [^ ]+ )?does not exist/i)?.[1];
+        if (missing && missing in payload) { delete payload[missing]; continue; }
+        if (/column|schema cache/i.test(msg)) {
+          const droppable = ['partner_id', 'officer_id', 'permissions', 'user_id', 'deleted_at'].filter(k => k in payload);
+          if (droppable.length) { droppable.forEach(k => delete payload[k]); continue; }
+        }
+        if (/invalid input value for enum|violates check constraint/i.test(msg) && 'status' in payload) {
+          if (payload.status !== 'Pending') { payload = { ...payload, status: 'Pending' }; continue; }
+          if (payload.status !== 'pending') { payload = { ...payload, status: 'pending' }; continue; }
+        }
+        return { error, stripped: [] as string[] };
+      }
+      return { error: new Error('স্টাফ তালিকায় সেভ হয়নি — আবার চেষ্টা করুন।'), stripped: [] as string[] };
     };
     // দুই মোডের পার্টনার: একই অ্যাকাউন্ট অন্য মোডের ব্যবসাতেও যুক্ত —
     // লগইনে যেই মোড বাছবে সেই মোডের পার্টনার হিসাব দেখবে।
@@ -291,9 +382,9 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         return;
       }
       const { data: existing } = await supabase.from('staff_members')
-        .select('id').eq('business_id', otherBusinessId).ilike('email', finalEmail).is('deleted_at', null);
+        .select('id').eq('business_id', otherBusinessId).ilike('email', finalEmail);
       if (existing && existing.length > 0) {
-        const upd: any = { partner_id: newUser.partner_id_other, role: 'PARTNER', status };
+        const upd: any = { partner_id: newUser.partner_id_other, role: 'PARTNER', status, deleted_at: null };
         if (userId) upd.user_id = userId;
         await supabase.from('staff_members').update(upd).eq('id', existing[0].id);
         return;
@@ -305,8 +396,8 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         partner_id: newUser.partner_id_other, officer_id: null, permissions: {},
       };
       if (userId) row.user_id = userId;
-      const { error } = await insertStaffRow(row);
-      if (error) showToast('অন্য মোডের পার্টনার যোগসূত্র সেভ হয়নি: ' + error.message, 'error');
+      const { error } = await upsertStaffRow(row);
+      if (error) showToast('অন্য মোডের পার্টনার যোগসূত্র সেভ হয়নি: ' + banglaUserCreateError(error), 'error');
     };
     const saveOfficerTarget = async () => {
       const amount = Math.round(Number(newUser.target_amount) || 0);
@@ -338,9 +429,16 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           business_id: isDepotBiz ? 'demo-depot' : 'demo-shop',
           ...linkFields,
         };
-        demoStaffMembers.unshift(userObj as any);
+        const demoExisting = (demoStaffMembers as any[]).find((u: any) =>
+          normEmail(u.email) === finalEmail && String(u.business_id) === String(userObj.business_id));
+        if (demoExisting) Object.assign(demoExisting, userObj, { id: demoExisting.id });
+        else demoStaffMembers.unshift(userObj as any);
         await insertOtherModePartnerRow(userObj.status, null);
-        setUsers([...users, userObj]);
+        setUsers(demoExisting
+          ? (users.some(u => u.id === demoExisting.id)
+              ? users.map(u => (u.id === demoExisting.id ? { ...demoExisting } : u))
+              : [...users, { ...demoExisting }])
+          : [...users, userObj]);
         await saveOfficerTarget();
         showToast(addMode === 'invite'
           ? 'আমন্ত্রণ তৈরি হয়েছে (ডেমো) — স্টাফ নিজে রেজিস্টার করলে অনুমোদনের তালিকায় আসবে।'
@@ -349,7 +447,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         // আমন্ত্রণ-ভিত্তিক: শুধু staff_members এন্ট্রি। স্টাফ নিজে এই
         // ইমেইল দিয়ে রেজিস্টার করলে pending তালিকায় আসবে, মালিক
         // অনুমোদন করলেই এই ব্যবসায় যুক্ত হবে। মালিকের সেশন ছোঁয়া হয় না।
-        const { error: staffErr, stripped } = await insertStaffRow({
+        const { error: staffErr, stripped } = await upsertStaffRow({
           name: newUser.name.trim(),
           phone: newUser.phone.trim(),
           email: finalEmail,
@@ -359,7 +457,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           business_id: activeBusiness?.id,
           ...linkFields,
         });
-        if (staffErr) throw new Error('আমন্ত্রণ সেভ হয়নি: ' + staffErr.message);
+        if (staffErr) throw new Error('আমন্ত্রণ সেভ হয়নি — ' + banglaUserCreateError(staffErr));
         await insertOtherModePartnerRow('Invited', null);
         if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
           showToast(SQL17_HINT + ' যোগসূত্র ছাড়া আমন্ত্রণ সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
@@ -389,7 +487,8 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
             }
           }
         });
-        if (signUpError) throw signUpError;
+        if (signUpError) throw new Error(banglaUserCreateError(signUpError));
+        if (!signUpData.user) throw new Error('অ্যাকাউন্ট তৈরি হয়নি — ইমেইল ও পাসওয়ার্ড ঠিক আছে কিনা দেখে আবার চেষ্টা করুন।');
 
         const identities = (signUpData.user as any)?.identities;
         const alreadyRegistered = Boolean(signUpData.user && Array.isArray(identities) && identities.length === 0);
@@ -406,8 +505,8 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           ...linkFields,
         };
         if (newUserId) staffRow.user_id = newUserId;
-        const { error: staffErr, stripped } = await insertStaffRow(staffRow);
-        if (staffErr) throw new Error('লগইন তৈরি হয়েছে, কিন্তু staff_members-এ এন্ট্রি হয়নি: ' + staffErr.message);
+        const { error: staffErr, stripped } = await upsertStaffRow(staffRow);
+        if (staffErr) throw new Error('লগইন তৈরি হয়েছে, কিন্তু স্টাফ তালিকায় এন্ট্রি হয়নি — ' + banglaUserCreateError(staffErr) + ' একই তথ্য দিয়ে আবার চেষ্টা করলেই এন্ট্রি যুক্ত হয়ে যাবে।');
         await insertOtherModePartnerRow(alreadyRegistered ? 'Active' : 'Pending', newUserId);
         if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
           showToast(SQL17_HINT + ' যোগসূত্র ছাড়া লগইন সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
@@ -452,7 +551,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
       setView('list');
       setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', partner_id_other: '', officer_id: '', target_amount: '' });
     } catch (error: any) {
-      showToast(error.message, 'error');
+      showToast(banglaUserCreateError(error), 'error');
     } finally {
       setIsSaving(false);
     }
@@ -556,8 +655,9 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
     }
   };
 
-  // অপেক্ষমাণ ইউজার মোছা: প্রোফাইল (শুধু pending হলে) + মিলে যাওয়া
-  // স্টাফ এন্ট্রি safe delete। অনুমোদিত কাউকে এখান থেকে মোছা যাবে না।
+  // অপেক্ষমাণ ইউজার মোছা: প্রোফাইল + মিলে যাওয়া স্টাফ এন্ট্রি
+  // safe delete। অবস্থা এর মধ্যে বদলে গেলেও মালিকের মোছা
+  // আটকানো যাবে না (নিজেকে মোছার সুরক্ষা থাকে)।
   const handleDeletePendingUser = async (target: any) => {
     if (target.id === user?.id) return showToast('নিজেকে মোছা যাবে না', 'error');
     if (!pendingUsers.some(p => p.id === target.id)) return showToast('এই ইউজার আপনার ব্যবসার পরিধিতে নেই', 'error');
@@ -572,10 +672,10 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
       const matchedStaff = users.find(u =>
         (u.user_id && u.user_id === target.id) ||
         (target.email && normEmail(u.email) === normEmail(target.email)));
-      const { data: deleted, error } = await supabase.from('profiles')
-        .delete().eq('id', target.id).eq('status', 'pending').select('id');
+      const { error } = await supabase.from('profiles')
+        .delete().eq('id', target.id).select('id');
       if (error) throw error;
-      if (!deleted || deleted.length === 0) throw new Error('মোছা হয়নি — ইউজারটি হয়তো আগেই অনুমোদিত/বদলে গেছে। তালিকা আবার লোড করে দেখুন।');
+      // প্রোফাইল আগেই না থাকলেও স্টাফ এন্ট্রি বিনে যাবে।
       if (matchedStaff) {
         await supabase.from('staff_members')
           .update({ deleted_at: new Date().toISOString() }).eq('id', matchedStaff.id).is('deleted_at', null);
@@ -705,7 +805,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           .from('staff_members').update({ deleted_at: new Date().toISOString() })
           .eq('id', staff.id).is('deleted_at', null).select('id');
         if (error) throw new Error(sqlHintIfMissingDeletedAt(error) || error.message);
-        if (!updated?.length) throw new Error('স্টাফটি আগেই মোছা হয়েছে — তালিকা আবার লোড করে দেখুন।');
+        void updated; // আগেই মোছা থাকলে সেটাই কাঙ্ক্ষিত অবস্থা
         await fetchData();
       }
       showToast('স্টাফ রিসাইকেল বিনে সরানো হয়েছে — তার অ্যাক্সেস বন্ধ। বিন থেকে ফেরালে আবার চালু হবে।', 'success');
@@ -718,8 +818,9 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
     }
   };
 
-  // পদবী মোছা (safe delete): ওই পদবীর স্টাফ থাকলে বন্ধ — আগে
-  // স্টাফদের পদবী বদলাতে হবে, নইলে তারা অনুমতিহীন হয়ে পড়তেন।
+  // পদবী মোছা (safe delete): ওই পদবীতে স্টাফ থাকলেও মোছা যাবে —
+  // স্টাফদের পদবী খালি/সাধারণ করে দিয়ে পদবী রিসাইকেল বিনে যায়।
+  // শুধু OWNER পদবী (মালিকের নিজের) মোছা যায় না।
   const handleDeleteRole = async () => {
     const role = deleteRoleTarget;
     if (!role || isSaving) return;
@@ -732,35 +833,43 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         const using = users.filter(u =>
           String(u.role || '').toUpperCase() === String(role.name).toUpperCase() &&
           String(u.role || '').toUpperCase() !== 'OWNER');
-        if (using.length > 0) {
-          throw new Error(`"${role.name}" পদবীতে ${toBangla(using.length)} জন স্টাফ আছেন — আগে তাদের পদবী বদলান, তারপর এই পদবী মুছুন।`);
-        }
+        using.forEach(u => { u.role = ''; });
+        (demoStaffMembers as any[]).forEach((u: any) => {
+          if (String(u.role || '').toUpperCase() === String(role.name).toUpperCase()) u.role = '';
+        });
+        if (using.length) setUsers(users.map(u => ({ ...u })));
         demoDeleteRole(role);
         const remaining = roles.filter(r => r.id !== role.id);
         setRoles(remaining);
         const next = remaining.find(r => r.name !== 'OWNER')?.name || remaining[0]?.name || 'OWNER';
         setActiveRoleTab(next);
         applyRoleData(remaining, next);
+        if (using.length) showToast(`"${role.name}" পদবীর ${toBangla(using.length)} জন স্টাফের পদবী খালি করে দেওয়া হয়েছে।`, 'success');
       } else {
-        // তাজা যাচাই: এই ব্যবসায় ওই পদবীর সক্রিয় (মোছা নয়) স্টাফ।
-        let staffRes: any = await supabase.from('staff_members').select('id, deleted_at')
-          .eq('business_id', role.business_id || activeBusiness?.id).eq('role', role.name);
-        if (staffRes.error && /deleted_at/.test(String(staffRes.error.message || ''))) {
-          staffRes = await supabase.from('staff_members').select('id')
-            .eq('business_id', role.business_id || activeBusiness?.id).eq('role', role.name);
-        }
-        if (staffRes.error) throw staffRes.error;
-        const using = (staffRes.data || []).filter((r: any) => !r.deleted_at);
-        if (using.length > 0) {
-          throw new Error(`"${role.name}" পদবীতে ${toBangla(using.length)} জন স্টাফ আছেন — আগে তাদের পদবী বদলান, তারপর এই পদবী মুছুন।`);
-        }
-        const { data: updated, error } = await supabase
+        // ওই পদবীর স্টাফদের পদবী খালি/সাধারণ করা হয় — না পারলেও
+        // (কলামের নিয়ম ইত্যাদি) পদবী মোছা আটকানো যাবে না।
+        const bizId = role.business_id || activeBusiness?.id;
+        let cleared = 0;
+        try {
+          const { data: staffRows } = await supabase.from('staff_members')
+            .select('id, deleted_at').eq('business_id', bizId).eq('role', role.name);
+          cleared = (staffRows || []).filter((r: any) => !r.deleted_at).length;
+          let { error: clearErr } = await supabase.from('staff_members')
+            .update({ role: '' }).eq('business_id', bizId).eq('role', role.name);
+          if (clearErr) {
+            ({ error: clearErr } = await supabase.from('staff_members')
+              .update({ role: null }).eq('business_id', bizId).eq('role', role.name));
+          }
+          void clearErr;
+        } catch { /* পদবী খালি করা না গেলেও মোছা এগোবে */ }
+        const { error } = await supabase
           .from('custom_roles').update({ deleted_at: new Date().toISOString() })
           .eq('id', role.id).is('deleted_at', null).select('id');
         if (error) throw new Error(sqlHintIfMissingDeletedAt(error) || error.message);
-        if (!updated?.length) throw new Error('পদবীটি আগেই মোছা হয়েছে — তালিকা আবার লোড করে দেখুন।');
+        // আগেই মোছা থাকলে সেটাই কাঙ্ক্ষিত অবস্থা।
         await fetchData();
         setView('list');
+        if (cleared) showToast(`"${role.name}" পদবীর ${toBangla(cleared)} জন স্টাফের পদবী খালি করে দেওয়া হয়েছে।`, 'success');
       }
       showToast('পদবী রিসাইকেল বিনে সরানো হয়েছে।', 'success');
       setDeleteRoleTarget(null);
@@ -1314,7 +1423,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                     {activeRoleTab !== 'OWNER' && roles.some(r => r.name === activeRoleTab) && (
                       <div className="bg-white border border-red-200 rounded-xl p-4 shadow-sm">
                         <h3 className="font-bold text-sm text-red-600 mb-1">পদবী মুছুন</h3>
-                        <p className="text-[11px] text-gray-500 mb-3">"{activeRoleTab}" পদবী রিসাইকেল বিনে যাবে। এই পদবীতে কোনো স্টাফ থাকলে মোছা যাবে না — আগে তাদের পদবী বদলাতে হবে।</p>
+                        <p className="text-[11px] text-gray-500 mb-3">"{activeRoleTab}" পদবী রিসাইকেল বিনে যাবে। এই পদবীতে স্টাফ থাকলে তাদের পদবী খালি/সাধারণ হয়ে যাবে, তারপর পদবী মুছবে।</p>
                         <button
                           onClick={() => setDeleteRoleTarget(roles.find(r => r.name === activeRoleTab))}
                           disabled={isSaving}
@@ -1603,7 +1712,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
               </div>
               <div className="p-4 text-sm text-gray-700 flex flex-col gap-2">
                 <p className="font-black text-gray-800">{deleteRoleTarget.name}</p>
-                <p className="text-xs leading-relaxed">পদবীটি রিসাইকেল বিনে যাবে। এই পদবীতে কোনো স্টাফ থাকলে মোছা যাবে না — আগে তাদের পদবী বদলাতে হবে। বিন থেকে ফেরালে পদবী ও তার দায়িত্ব আবার ফিরবে।</p>
+                <p className="text-xs leading-relaxed">পদবীটি রিসাইকেল বিনে যাবে। এই পদবীতে স্টাফ থাকলে তাদের পদবী খালি/সাধারণ হয়ে যাবে। বিন থেকে ফেরালে পদবী ও তার দায়িত্ব আবার ফিরবে।</p>
                 <div className="flex gap-2 mt-2">
                   <button onClick={() => setDeleteRoleTarget(null)} disabled={isSaving} className="flex-1 bg-white border border-gray-300 text-gray-600 py-2.5 rounded-xl font-bold text-sm active:scale-95 transition disabled:opacity-50">বাতিল</button>
                   <button onClick={handleDeleteRole} disabled={isSaving} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold text-sm shadow-md active:scale-95 transition disabled:opacity-50 flex items-center justify-center gap-2">

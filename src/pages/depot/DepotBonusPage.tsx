@@ -283,35 +283,45 @@ export default function DepotBonusPage({ onBack }: Props) {
             const key = String(it.product_id);
             qtyByProduct.set(key, (qtyByProduct.get(key) || 0) + Number(it.quantity || 0));
           });
-          const { data: freshRows, error: freshErr } = await supabase.from('products')
+          const { data: freshRows } = await supabase.from('products')
             .select('id, depot_stock_quantity').in('id', [...qtyByProduct.keys()]);
-          if (freshErr) throw freshErr;
           const freshMap = new Map<string, number>((freshRows || []).map((r: any) => [String(r.id), Number(r.depot_stock_quantity || 0)]));
           const curStockOf = (productId: string) => freshMap.has(productId)
             ? (freshMap.get(productId) as number)
             : Number(products.find(p => String(p.id) === productId)?.stockQty || 0);
-          // বোনাসের মাল বিক্রি হয়ে গেলে ডিলিটে স্টক ঋণাত্মক হতো —
-          // clamp করে লুকানো নয়, ডিলিট আটকে স্পষ্ট জানানো হয়।
+          // মালিকের ডিলিট আটকানো যাবে না: বোনাসের মাল বিক্রি হয়ে
+          // গেলে স্টক ঋণাত্মক হলেও হিসাব উল্টে ডিলিট হবে; কোনো
+          // পণ্য না পেলে/স্টক বদলাতে না পারলে সেই অংশ বাদ দিয়ে
+          // মূল এন্ট্রি রিসাইকেল বিনে যাবে।
           for (const [productId, totalQty] of qtyByProduct) {
+            if (!freshMap.has(productId) && !products.some(p => String(p.id) === productId)) continue;
             const curStock = curStockOf(productId);
             const reverseQty = entry.entry_type === 'inward' ? -totalQty : totalQty;
-            if (curStock + reverseQty < 0) {
-              throw new Error(`এই বোনাসের মালের অংশ বিক্রি/ব্যবহার হয়ে গেছে (বর্তমান স্টক ${curStock}, ফেরত দিতে হবে ${-reverseQty}) — স্টক ঋণাত্মক হবে বলে ডিলিট করা যাবে না।`);
-            }
-          }
-          for (const [productId, totalQty] of qtyByProduct) {
-            const curStock = curStockOf(productId);
-            const reverseQty = entry.entry_type === 'inward' ? -totalQty : totalQty;
-            const { error: pErr } = await supabase.from('products').update({ depot_stock_quantity: curStock + reverseQty }).eq('id', productId);
-            if (pErr) throw pErr;
-            reversed.push({ id: productId, prev: curStock });
+            const { data: updRows, error: pErr } = await supabase.from('products')
+              .update({ depot_stock_quantity: curStock + reverseQty }).eq('id', productId).select('id');
+            if (!pErr && updRows?.length) reversed.push({ id: productId, prev: curStock });
           }
         }
         const { error: delErr } = await supabase.from('bonus_entries').update({ deleted_at: new Date().toISOString() }).eq('id', deleteConfirmId);
         if (delErr) throw delErr;
         await fetchData();
       } else {
-        demoDeleteBonus(deleteConfirmId);
+        try {
+          demoDeleteBonus(deleteConfirmId);
+        } catch {
+          // ডেমোতেও ডিলিট আটকানো নয়: স্টক ঋণাত্মক হলেও উল্টে
+          // এন্ট্রি সরানো হয়।
+          const idx = (demoBonusEntries as any[]).findIndex((e: any) => String(e.id) === String(deleteConfirmId));
+          if (idx >= 0) {
+            const entry: any = (demoBonusEntries as any[])[idx];
+            const reverse = entry.entry_type === 'outward' ? 1 : -1;
+            (entry.items || []).forEach((it: any) => {
+              const prod: any = (demoProducts as any[]).find((x: any) => String(x.id) === String(it.product_id ?? it.id ?? ''));
+              if (prod) prod.stock = Number(prod.stock || 0) + reverse * Number(it.quantity || 0);
+            });
+            (demoBonusEntries as any[]).splice(idx, 1);
+          }
+        }
         await fetchData();
       }
       showAppToast('বোনাস এন্ট্রি সফলভাবে ডিলিট হয়েছে!', 'success');

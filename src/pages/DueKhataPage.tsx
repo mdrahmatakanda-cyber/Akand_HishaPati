@@ -706,43 +706,70 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   };
 
   const handleDeletePayment = async (pay: any) => {
-    if (!window.confirm('এই আদায়/পরিশোধ রিসাইকেল বিনে যাবে — দলিলের বাকি ও পার্টির ব্যালান্স আগের অবস্থায় ফিরবে, ক্যাশ থেকে বাদ যাবে। ডিলিট করবেন?')) return;
+    if (!window.confirm('এই আদায়/পরিশোধ রিসাইকেল বিনে যাবে — দলিলের বাকি ও পার্টির ব্যালান্স যতটা সম্ভব আগের অবস্থায় ফিরবে, ক্যাশ থেকে বাদ যাবে। ডিলিট করবেন?')) return;
     try {
       const amount = toMoney(pay.amount);
       const allocations: { doc_id: string; amount: number }[] = Array.isArray(pay.allocations) ? pay.allocations : [];
       const docTable = pay.direction === 'in' ? 'sales' : 'purchases';
       const applied: { id: string; paid: number; due: number }[] = [];
+      let partyPrev: number | null = null;
+      const partyTable = pay.party_kind === 'supplier' ? 'suppliers' : 'customers';
       try {
+        // মালিকের ডিলিট আটকানো যাবে না: মূল দলিল না পেলে সেই অংশ
+        // বাদ, জমা বদলে গেলে ঋণাত্মক জমাসহ হিসাব উল্টাবে, পক্ষ
+        // না পেলে ব্যালান্সের অংশ বাদ — মূল এন্ট্রি বিনে যাবেই।
         for (const a of allocations) {
-          const { data: doc, error: docErr } = await supabase.from(docTable)
+          const alloc = toMoney(a.amount);
+          const { data: doc } = await supabase.from(docTable)
             .select('id, paid_amount, due_amount, deleted_at').eq('id', a.doc_id).maybeSingle();
-          if (docErr) throw docErr;
-          if (!doc || (doc as any).deleted_at) throw new Error('মূল দলিল পাওয়া যাচ্ছে না — ডিলিট বন্ধ রাখা হলো।');
+          if (!doc) continue;
           const paid = toMoney((doc as any).paid_amount); const due = toMoney((doc as any).due_amount);
-          if (paid < toMoney(a.amount)) throw new Error('দলিলের জমা এর মধ্যে বদলে গেছে — ডিলিট বন্ধ রাখা হলো, তালিকা রিফ্রেশ করুন।');
-          const { data: rows, error } = await supabase.from(docTable)
-            .update({ paid_amount: paid - toMoney(a.amount), due_amount: due + toMoney(a.amount) })
+          let { data: rows, error } = await supabase.from(docTable)
+            .update({ paid_amount: paid - alloc, due_amount: due + alloc })
             .eq('id', a.doc_id).eq('paid_amount', (doc as any).paid_amount).select('id');
-          if (error) throw error;
-          if (!rows || rows.length === 0) throw new Error('দলিল এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
-          applied.push({ id: a.doc_id, paid, due });
+          if (!error && (!rows || rows.length === 0)) {
+            // এর মধ্যে জমা বদলেছে — তাজা মানে আবার উল্টানো হয়।
+            const { data: freshDoc } = await supabase.from(docTable)
+              .select('paid_amount, due_amount').eq('id', a.doc_id).maybeSingle();
+            if (freshDoc) {
+              const fp = toMoney((freshDoc as any).paid_amount); const fd = toMoney((freshDoc as any).due_amount);
+              ({ data: rows, error } = await supabase.from(docTable)
+                .update({ paid_amount: fp - alloc, due_amount: fd + alloc })
+                .eq('id', a.doc_id).select('id'));
+              if (!error && rows?.length) { applied.push({ id: a.doc_id, paid: fp, due: fd }); continue; }
+            }
+          }
+          if (!error && rows?.length) applied.push({ id: a.doc_id, paid, due });
         }
         if (pay.party_id) {
-          const partyTable = pay.party_kind === 'supplier' ? 'suppliers' : 'customers';
-          const { data: party, error: pErr } = await supabase.from(partyTable)
-            .select('due_balance').eq('id', pay.party_id).single();
-          if (pErr) throw pErr;
-          const fresh = toSignedMoney((party as any).due_balance);
-          const { data: rows, error } = await supabase.from(partyTable)
-            .update({ due_balance: fresh + amount }).eq('id', pay.party_id).eq('due_balance', (party as any).due_balance).select('id');
-          if (error) throw error;
-          if (!rows || rows.length === 0) throw new Error('পার্টির ব্যালান্স এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+          const { data: party } = await supabase.from(partyTable)
+            .select('due_balance').eq('id', pay.party_id).maybeSingle();
+          if (party) {
+            const fresh = toSignedMoney((party as any).due_balance);
+            let { data: rows, error } = await supabase.from(partyTable)
+              .update({ due_balance: fresh + amount }).eq('id', pay.party_id).eq('due_balance', (party as any).due_balance).select('id');
+            if (!error && (!rows || rows.length === 0)) {
+              const { data: freshParty } = await supabase.from(partyTable)
+                .select('due_balance').eq('id', pay.party_id).maybeSingle();
+              if (freshParty) {
+                const fb = toSignedMoney((freshParty as any).due_balance);
+                ({ data: rows, error } = await supabase.from(partyTable)
+                  .update({ due_balance: fb + amount }).eq('id', pay.party_id).select('id'));
+                if (!error && rows?.length) partyPrev = fb;
+              }
+            } else if (!error && rows?.length) partyPrev = fresh;
+          }
         }
         const { error: delErr } = await supabase.from('due_payments')
           .update({ deleted_at: new Date().toISOString() }).eq('id', pay.id).is('deleted_at', null);
         if (delErr) throw delErr;
       } catch (stepErr) {
+        // মূল এন্ট্রি বিনে না গেলে উল্টানো অংশ ফেরত — নইলে আবার
+        // চেষ্টায় হিসাব দুইবার উল্টাত।
         for (const a of applied) await supabase.from(docTable).update({ paid_amount: a.paid, due_amount: a.due }).eq('id', a.id);
+        if (partyPrev !== null && pay.party_id) {
+          await supabase.from(partyTable).update({ due_balance: partyPrev }).eq('id', pay.party_id);
+        }
         throw stepErr;
       }
       showAppToast('আদায়/পরিশোধ রিসাইকেল বিনে সরানো হয়েছে', 'success');

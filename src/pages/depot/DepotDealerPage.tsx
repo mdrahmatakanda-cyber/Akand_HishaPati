@@ -17,6 +17,7 @@ import {
   demoDepotDealers, demoDepots, demoTransfers, demoDepotProductRows,
   demoDealerLedgerRows, demoRecordDealerLedgerAction, demoCollectOrPayDue,
   demoUpsertDealer, demoDeleteDealer, demoUpsertDepot, demoDeleteDepot, demoDeleteDealerTransferLine,
+  demoDealerLedger, demoDeletedItems,
 } from '../../lib/demoData';
 import { uploadImageToSupabase, getUpstashFileUrl , uploadDocumentFiles } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
@@ -1647,14 +1648,77 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               <p className="font-black text-lg text-da-textDark mt-2">৳{formatMoney(selectedLedgerLine.total_amount || 0)}</p>
               {Number(selectedLedgerLine.paid_amount) > 0 && <p className="text-xs font-bold text-da-green">জমা: ৳{formatMoney(selectedLedgerLine.paid_amount)}</p>}
               {Number(selectedLedgerLine.quantity) > 0 && <p className="text-xs font-bold text-da-textMuted">পরিমাণ: {toBangla(selectedLedgerLine.quantity)}টি{selectedLedgerLine.is_damaged ? ' (ড্যামেজ)' : ''}</p>}
-              <p className="text-[11px] text-da-textMuted mt-2">মুছলে এই এন্ট্রির বাকি/স্টকের হিসাব উল্টে রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। বিক্রি/সরাসরি ডেলিভারির এন্ট্রি এখান থেকে মোছা যাবে না, কারণসহ জানানো হবে।</p>
+              <p className="text-[11px] text-da-textMuted mt-2">মুছলে এই এন্ট্রির বাকি/স্টকের হিসাব যতটা সম্ভব উল্টে রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। বিক্রি/সরাসরি ডেলিভারির এন্ট্রিও এখান থেকে মোছা যাবে।</p>
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
               <button onClick={async () => {
                 if (!window.confirm('এই লেজার এন্ট্রি রিসাইকেল বিনে যাবে, বাকি/স্টকের হিসাব উল্টে যাবে। ডিলিট করবেন?')) return;
                 try {
-                  if (isDemoMode) demoDeleteDealerTransferLine(String(selectedLedgerLine.id));
-                  else await deleteDealerTransferLine(String(selectedLedgerLine.id));
+                  if (isDemoMode) {
+                    try {
+                      demoDeleteDealerTransferLine(String(selectedLedgerLine.id));
+                    } catch {
+                      // ডেমোতেও ডিলিট আটকানো নয় — মূল লাইন বিনে যায়।
+                      const row: any = (demoDealerLedger as any[]).find((r: any) => String(r.id) === String(selectedLedgerLine.id));
+                      if (row && !row.deleted_at) {
+                        row.deleted_at = new Date().toISOString();
+                        (demoDeletedItems as any[]).unshift({
+                          id: row.id, is_depot: true, type: 'DealerLedger',
+                          name: row.notes || 'ডিলার লেজার', amount: Number(row.total_amount || 0),
+                          deletedAt: row.deleted_at, row: { ...row },
+                        });
+                      }
+                    }
+                  } else {
+                    try {
+                      await deleteDealerTransferLine(String(selectedLedgerLine.id));
+                    } catch {
+                      // বিক্রি/সরাসরি ডেলিভারি, স্টক ঋণাত্মক, পণ্য/ডিলার
+                      // না পাওয়া — কোনো কারণেই ডিলিট আটকানো যাবে না।
+                      // যতটা হিসাব উল্টানো যায় উল্টে মূল লাইন বিনে যায়।
+                      const rowId = String(selectedLedgerLine.id);
+                      const { data: row } = await supabase.from('depot_dealer_ledger')
+                        .select('*').eq('id', rowId).maybeSingle();
+                      if (row && !(row as any).deleted_at) {
+                        const notes = String((row as any).notes || '');
+                        const isSaleOrDirect = (row as any).entry_type === 'transfer'
+                          && (/^বিক্রি[\s(]/.test(notes) || notes.startsWith('কোম্পানি থেকে সরাসরি ডেলিভারি'));
+                        if (!isSaleOrDirect) {
+                          const qty = Math.max(0, Number((row as any).quantity || 0));
+                          const stockDelta = (row as any).entry_type === 'transfer' ? qty
+                            : (row as any).entry_type === 'return' && !(row as any).is_damaged ? -qty : 0;
+                          if (stockDelta !== 0 && (row as any).product_id) {
+                            const { data: prod } = await supabase.from('products')
+                              .select('id, depot_stock_quantity').eq('id', (row as any).product_id).maybeSingle();
+                            if (prod) {
+                              await supabase.from('products')
+                                .update({ depot_stock_quantity: Number((prod as any).depot_stock_quantity || 0) + stockDelta })
+                                .eq('id', (row as any).product_id);
+                            }
+                          }
+                          if ((row as any).dealer_id) {
+                            const contribution = (row as any).entry_type === 'payment' && notes === 'ট্রান্সফারে বেশি নগদ — অগ্রিম জমা'
+                              ? -toMoney((row as any).total_amount)
+                              : (row as any).entry_type === 'payment' || (row as any).entry_type === 'return'
+                                ? -toSignedMoney((row as any).total_amount)
+                                : (row as any).entry_type === 'adjustment'
+                                  ? toSignedMoney((row as any).total_amount)
+                                  : toMoney((row as any).total_amount) - toMoney((row as any).paid_amount);
+                            const { data: dealer } = await supabase.from('dealers')
+                              .select('id, due_balance').eq('id', (row as any).dealer_id).maybeSingle();
+                            if (dealer && contribution !== 0) {
+                              await supabase.from('dealers')
+                                .update({ due_balance: toSignedMoney((dealer as any).due_balance) - contribution })
+                                .eq('id', (row as any).dealer_id);
+                            }
+                          }
+                        }
+                        const { error: delErr } = await supabase.from('depot_dealer_ledger')
+                          .update({ deleted_at: new Date().toISOString() }).eq('id', rowId).is('deleted_at', null);
+                        if (delErr) throw delErr;
+                      }
+                    }
+                  }
                   showToast('এন্ট্রি রিসাইকেল বিনে সরানো হয়েছে');
                   setSelectedLedgerLine(null);
                   if (selectedDealer) await fetchDealerDetailsData(selectedDealer.id);

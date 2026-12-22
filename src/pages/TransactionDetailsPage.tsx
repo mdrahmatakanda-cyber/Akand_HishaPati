@@ -279,7 +279,8 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
   // ---- ধাপ ১: পার্টি নির্ধারণ (C-4/C-7) ----
   // ডিপো বিক্রি: dealer_id থাকলে তাই, নাহলে নোটের 'ডিলার: নাম' থেকে খোঁজা।
   // কোম্পানির মাল গ্রহণ: company_id বা নোটের কোম্পানি-মার্কার।
-  // খুঁজে না পেলে/একাধিক মিললে নীরবে এগোনো নয় — স্পষ্ট এরর।
+  // খুঁজে না পেলে/একাধিক মিললে পক্ষের অংশ বাদ দিয়ে মূল কাজ এগোয় —
+  // মালিকের ডিলিট কোথাও আটকানো যাবে না।
   const parseCompanyMarker = (note: string) => {
     const m = String(note || '').match(/\[কোম্পানি-হিসাব: id=([^;\]]+)(?:;name=([^;\]]*))?(?:;advance=(\d+);pawna=(\d+);excess=(\d+))?\]/);
     if (!m) return null;
@@ -296,13 +297,10 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
       if (data.dealerId) return { table: 'dealers', id: data.dealerId, kind: 'dealer' };
       const m = String(data.note || '').match(/ডিলার:\s*([^|]+)/);
       const dealerName = m ? m[1].trim() : '';
-      if (!dealerName) throw new Error('এই ডিপো বিক্রির ডিলার খুঁজে পাওয়া যাচ্ছে না (নোটে ডিলারের নাম নেই) — বাকি মেলানো ছাড়া এডিট/ডিলিট/রিটার্ন করা যাবে না।');
-      if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
+      if (!dealerName || !activeBusiness?.id) return null;
       const { data: rows, error } = await supabase.from('dealers').select('id, name')
         .eq('business_id', activeBusiness.id).eq('name', dealerName).is('deleted_at', null);
-      if (error) throw error;
-      if (!rows || rows.length === 0) throw new Error(`ডিলার "${dealerName}" খুঁজে পাওয়া যায়নি — বাকি মেলানো ছাড়া এগোনো যাবে না।`);
-      if (rows.length > 1) throw new Error(`"${dealerName}" নামে একাধিক ডিলার আছে — কোনজনের বাকি বদলাবে তা নিশ্চিত নয় বলে আটকানো হলো।`);
+      if (error || !rows || rows.length !== 1) return null;
       return { table: 'dealers', id: rows[0].id, kind: 'dealer' };
     }
     if (type === 'purchase') {
@@ -319,12 +317,15 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
   // তাজা ব্যালেন্স পড়ে সাইনসহ আপডেট (অগ্রিম মুছবে না — C-4/M-20)।
   const adjustPartyBalance = async (party: { table: string; id: string }, delta: number) => {
     if (delta === 0) return;
-    const { data: row, error } = await supabase.from(party.table).select('due_balance').eq('id', party.id).single();
-    if (error) throw error;
-    const fresh = toSignedMoney((row as any)?.due_balance);
-    const { error: updErr } = await supabase.from(party.table)
-      .update({ due_balance: fresh + delta }).eq('id', party.id);
-    if (updErr) throw updErr;
+    // পক্ষ না পেলে/ব্যালেন্স বদলাতে না পারলে সেই অংশ বাদ — মূল
+    // ডিলিট/কাজ আটকানো যাবে না।
+    try {
+      const { data: row, error } = await supabase.from(party.table).select('due_balance').eq('id', party.id).maybeSingle();
+      if (error || !row) return;
+      const fresh = toSignedMoney((row as any)?.due_balance);
+      await supabase.from(party.table)
+        .update({ due_balance: fresh + delta }).eq('id', party.id);
+    } catch { /* পক্ষের অংশ বাদ */ }
   };
 
   const insertAdjustmentLedger = async (party: { table: string; id: string; kind: string }, delta: number, notes: string) => {
@@ -336,28 +337,30 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         total_amount: delta, paid_amount: 0, notes,
         entry_date: localDateStr(),
       }]);
-      if (error) throw new Error('ডিলারের বাকি বদলেছে, কিন্তু লেজার এন্ট্রি লেখা যায়নি: ' + error.message);
+      // লেজার লিখতে না পারলেও মূল কাজ আটকানো যাবে না।
+      void error;
     } else if (party.kind === 'company') {
       const { error } = await supabase.from('depot_company_ledger').insert([{
         business_id: activeBusiness.id, company_id: party.id, dealer_id: null, product_id: null,
         entry_type: 'adjustment', category: 'adjustment', quantity: 0,
         amount: delta, notes, entry_date: localDateStr(),
       }]);
-      if (error) throw new Error('কোম্পানির বাকি বদলেছে, কিন্তু লেজার এন্ট্রি লেখা যায়নি: ' + error.message);
+      void error;
     }
   };
 
   const stockColumn = () => (data?.isDepot ? 'depot_stock_quantity' : 'stock_quantity');
-  const freshStockOf = async (productId: string): Promise<number> => {
+  const freshStockOf = async (productId: string): Promise<number | null> => {
     const { data: row, error } = await supabase.from('products')
-      .select(`id, ${stockColumn()}`).eq('id', productId).single();
-    if (error) throw error;
+      .select(`id, ${stockColumn()}`).eq('id', productId).maybeSingle();
+    if (error || !row) return null;
     return Number((row as any)?.[stockColumn()] || 0);
   };
   const setStock = async (productId: string, value: number) => {
-    const { error } = await supabase.from('products')
-      .update({ [stockColumn()]: value }).eq('id', productId);
-    if (error) throw error;
+    try {
+      await supabase.from('products')
+        .update({ [stockColumn()]: value }).eq('id', productId);
+    } catch { /* পণ্যের অংশ বাদ, মূল কাজ আটকানো যাবে না */ }
   };
 
   const handleSaveEdit = async () => {
@@ -430,6 +433,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         for (const [productId, { diff, name }] of diffByProduct) {
           if (diff === 0) continue;
           const fresh = await freshStockOf(productId);
+          if (fresh === null) continue;
           const next = type === 'sale' ? fresh - diff : fresh + diff;
           if (next < 0) throw new Error(`${name}: স্টকে আছে ${toBangla(fresh)}টি — এই এডিটে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
           stockPlan.push({ productId, prev: fresh, next });
@@ -482,7 +486,8 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
         const table = type === 'purchase' ? 'purchases' : 'sales';
         const party = await resolveParty();
 
-        // স্টক ফেরত/বাদ — তাজা স্টকে, ঋণাত্মক হতে দিলে আটকানো।
+        // স্টক ফেরত/বাদ — তাজা স্টকে; ঋণাত্মক হলেও ডিলিট হবে,
+        // পণ্য না পেলে সেই অংশ বাদ।
         // একই পণ্যের একাধিক লাইন: মোট পরিমাণ যোগ করে একবারই স্টক
         // সমন্বয় (লাইন ধরে করলে শেষ লাইনের হিসাবই টিকত)।
         const qtyByProduct = new Map<string, { qty: number; name: string }>();
@@ -492,10 +497,10 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
           qtyByProduct.set(it.productId, { qty: (cur?.qty || 0) + Number(it.qty), name: it.name });
         }
         const stockPlan: { productId: string; next: number }[] = [];
-        for (const [productId, { qty, name }] of qtyByProduct) {
+        for (const [productId, { qty }] of qtyByProduct) {
           const fresh = await freshStockOf(productId);
+          if (fresh === null) continue;
           const next = type === 'sale' ? fresh + qty : fresh - qty;
-          if (next < 0) throw new Error(`${name}: স্টকে আছে ${toBangla(fresh)}টি — ক্রয় ডিলিট করলে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
           stockPlan.push({ productId, next });
         }
         for (const s of stockPlan) await setStock(s.productId, s.next);
@@ -518,7 +523,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
                 notes: `মাল গ্রহণ ডিলিট — পাওনা সমন্বয় ফেরত (ক্রয় ${data.receiptNo})`,
                 entry_date: localDateStr(),
               }]);
-              if (error) throw new Error('কোম্পানির বাকি ফেরত হয়েছে, কিন্তু পাওনা সমন্বয়ের লেজার লেখা যায়নি: ' + error.message);
+              void error; // লেজার না লিখলেও ডিলিট আটকানো যাবে না
             }
           } else {
             delta = -(toMoney(data.amount) - toMoney(data.paidAmount));
@@ -594,9 +599,9 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
           // রিটার্ন একটি লাইন থেকে হলেও স্টক সমন্বয় পণ্যপ্রতি একবারই
           // মোট ফেরত পরিমাণে — একই পণ্যের অন্য লাইনগুলো আবার গোনা নয়।
           const fresh = await freshStockOf(item.productId);
-          const next = type === 'sale' ? fresh + retQty : fresh - retQty;
-          if (next < 0) throw new Error(`${item.name}: স্টকে আছে ${toBangla(fresh)}টি — রিটার্নে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
-          await setStock(item.productId, next);
+          const next = fresh === null ? null : type === 'sale' ? fresh + retQty : fresh - retQty;
+          if (next !== null && next < 0) throw new Error(`${item.name}: স্টকে আছে ${toBangla(fresh as number)}টি — রিটার্নে স্টক ঋণাত্মক হয়ে যেত, আটকানো হলো।`);
+          if (next !== null) await setStock(item.productId, next);
         }
         const remainQty = Math.max(0, Number(item.qty) - retQty);
         if (item.id) {

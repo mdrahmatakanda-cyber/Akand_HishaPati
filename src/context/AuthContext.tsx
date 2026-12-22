@@ -156,7 +156,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (!staffByEmail.error && staffByEmail.data) {
           for (const row of staffByEmail.data) {
-            if (!staffRows.some(r => r.business_id === row.business_id)) staffRows.push(row);
+            if (!staffRows.some(r => (r.id && row.id && r.id === row.id)
+              || (r.business_id === row.business_id && String(r.role||'').toUpperCase() === String(row.role||'').toUpperCase()
+                && String(r.email||'').toLowerCase() === String(row.email||'').toLowerCase()))) staffRows.push(row);
           }
         } else if (staffRows.length === 0) {
           staffQueryError = true;
@@ -205,17 +207,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // না মিললে প্রথম ব্যবসা। স্টাফের প্রোফাইল ব্যবসা মালিকের তালিকায়
       // না থাকায় আগের কোড তা মুছে নিজের দোকান বানাতে পাঠাত (M-27)।
       let active: Business | null = null;
-      if (profile?.business_id) active = merged.find(b => b.id === profile.business_id) || null;
-      if (!active && merged.length > 0) active = merged[0];
+      // মালিক-প্রথম নিয়ম: নিজের ব্যবসা থাকলে তিনি মালিকই — কোনো
+      // staff রেকর্ড (পার্টনার/অফিসার) থাকলেও পোর্টালে যাবেন না,
+      // সক্রিয় ব্যবসাও নিজের ব্যবসাগুলোর মধ্য থেকেই হবে।
+      if (owned.length > 0) {
+        active = owned.find(b => b.id === profile?.business_id) || owned[0];
+      } else {
+        if (profile?.business_id) active = merged.find(b => b.id === profile.business_id) || null;
+        if (!active && merged.length > 0) active = merged[0];
+      }
       setActiveBusiness(active);
       if (active && profile && profile.business_id !== active.id) {
         await supabase.from('profiles').update({ business_id: active.id }).eq('id', session.user.id);
       }
 
-      const roleRow = active
-        ? activeStaffRows.find(r => r.business_id === active.id)
-        : activeStaffRows[0];
-      setStaffRole(roleRow?.role ? String(roleRow.role).trim().toUpperCase() : null);
+      // ভূমিকা: মালিক হলে OWNER-ই। নইলে সক্রিয় ব্যবসার রেকর্ডগুলোর
+      // মধ্যে যুক্ত (partner_id/officer_id আছে) ও নিজের user_id-মেলা
+      // রেকর্ড আগে — পুরনো অযুক্ত রেকর্ড ভূমিকা দখল করবে না।
+      const rankedStaffRows = [...activeStaffRows].sort((a, b) => {
+        const score = (r: any) =>
+          (active && r.business_id === active.id ? 8 : 0)
+          + (r.partner_id || r.officer_id ? 4 : 0)
+          + (r.user_id === session.user.id ? 2 : 0)
+          + (['PARTNER', 'OFFICER'].includes(String(r.role || '').trim().toUpperCase()) ? 1 : 0);
+        return score(b) - score(a);
+      });
+      const roleRow = owned.length > 0 ? null : (rankedStaffRows[0] || null);
+      setStaffRole(owned.length > 0 ? 'OWNER'
+        : roleRow?.role ? String(roleRow.role).trim().toUpperCase() : null);
       setStaffMember(roleRow || null);
       // লগইন ইতিহাস (SQL ১৭): সেশনে একবার; টেবিল না থাকলে নীরবে বাদ।
       if (active && (roleRow || owned.length > 0)) {

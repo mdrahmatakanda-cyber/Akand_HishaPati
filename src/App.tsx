@@ -255,7 +255,7 @@ const LIMITED_DENIED: ScreenKey[] = Object.entries(ROLE_SCREEN_MAP)
   .flatMap(([, screens]) => screens);
 
 function AppContent() {
-  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut, isPasswordRecovery, profileLoadError, accessKind, isOwnerOfActiveBusiness, staffRole, staffMember, canAccessAppAccess, refreshAuth } = useAuth();
+  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut, isPasswordRecovery, profileLoadError, accessKind, isOwnerOfActiveBusiness, ownedBusinessIds, staffRole, staffMember, canAccessAppAccess, refreshAuth } = useAuth();
   const { isDemoMode } = useAppContext();
   const [demoIdentity, setDemoIdentityState] = useState<DemoIdentity>(() => getDemoIdentity());
   useEffect(() => {
@@ -267,7 +267,7 @@ function AppContent() {
   const demoStaff: any = isDemoMode ? demoIdentityStaff(demoIdentity) : null;
   const effectiveRole = isDemoMode
     ? String(demoStaff?.role || 'OWNER').toUpperCase()
-    : (isOwnerOfActiveBusiness ? 'OWNER' : String(staffRole || '').toUpperCase());
+    : (isOwnerOfActiveBusiness || ownedBusinessIds.length > 0 ? 'OWNER' : String(staffRole || '').toUpperCase());
   const isPartnerUser = effectiveRole === 'PARTNER';
   const isOfficerUser = effectiveRole === 'OFFICER';
   const canApproveOrders = effectiveRole === 'OWNER'

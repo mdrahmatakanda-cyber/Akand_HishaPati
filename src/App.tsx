@@ -78,6 +78,9 @@ const WarrantyPage = lazyWithRetry(() => import('./pages/WarrantyPage'));
 const PrinterPage = lazyWithRetry(() => import('./pages/PrinterPage'));
 const RecycleBinPage = lazyWithRetry(() => import('./pages/RecycleBinPage'));
 const LoanPage = lazyWithRetry(() => import('./pages/LoanPage'));
+const PartnerPortalPage = lazyWithRetry(() => import('./pages/PartnerPortalPage'));
+const OfficerPortalPage = lazyWithRetry(() => import('./pages/OfficerPortalPage'));
+const ApprovalsPage = lazyWithRetry(() => import('./pages/ApprovalsPage'));
 
 const InboxPage = lazyWithRetry(() => import('./pages/InboxPage'));
 const HelpPage = lazyWithRetry(() => import('./pages/HelpPage'));
@@ -139,11 +142,34 @@ function PageLoadingFallback() {
 // লগইন/অপেক্ষমাণ/সেটআপসহ। এখান থেকে সরাসরি বন্ধও করা যায়।
 function DemoBanner() {
   const { isDemoMode, toggleDemoMode } = useAppContext();
+  const [identity, setIdentity] = useState<DemoIdentity>(() => getDemoIdentity());
+  useEffect(() => {
+    const onChange = () => setIdentity(getDemoIdentity());
+    window.addEventListener(DEMO_IDENTITY_EVENT, onChange);
+    return () => window.removeEventListener(DEMO_IDENTITY_EVENT, onChange);
+  }, []);
   if (!isDemoMode) return null;
   return (
-    <div className="bg-red-600 text-white text-xs py-2 px-3 flex items-center justify-center gap-2 shadow sticky top-0 z-[200] text-center">
+    <div className="bg-red-600 text-white text-xs py-2 px-3 flex flex-wrap items-center justify-center gap-2 shadow sticky top-0 z-[200] text-center">
       <AlertTriangle size={14} className="shrink-0" />
       <span className="font-bold">ডেমো মোড চালু আছে — এখানে যা সেভ করবেন তা আসল হিসাবে যাবে না।</span>
+      <label className="font-bold flex items-center gap-1">ডেমো পরিচয়:
+        <select
+          value={identity}
+          onChange={(e) => {
+            const next = e.target.value as DemoIdentity;
+            setDemoIdentity(next);
+            demoRecordLogin(next);
+          }}
+          className="bg-white text-red-700 font-bold px-2 py-0.5 rounded-lg outline-none"
+        >
+          <option value="owner">মূল মালিক</option>
+          <option value="partner-depot">ডিপো পার্টনার</option>
+          <option value="partner-shop">দোকান পার্টনার</option>
+          <option value="officer">অফিসার</option>
+          <option value="manager">ম্যানেজার</option>
+        </select>
+      </label>
       <button onClick={toggleDemoMode} className="bg-white text-red-700 font-bold px-2.5 py-0.5 rounded-lg shrink-0 active:scale-95 transition">ডেমো বন্ধ করুন</button>
     </div>
   );
@@ -152,7 +178,8 @@ function DemoBanner() {
 import { AppProvider, useAppContext } from './context/AppContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { supabase } from './lib/supabase';
-import { demoStaffMembers, demoRoles } from './lib/demoData';
+import { demoRoles, demoIdentityStaff, demoRecordLogin } from './lib/demoData';
+import { getDemoIdentity, setDemoIdentity, hasPermission, DEMO_IDENTITY_EVENT, type DemoIdentity } from './lib/access';
 import InstallPWA from './components/InstallPWA';
 import { GlobalToast } from './components/PremiumToast';
 import UpdatePopup from './components/UpdatePopup';
@@ -166,7 +193,8 @@ export type ScreenKey =
   | 'depot' | 'sr' | 'market' | 'company'
   | 'cashbox' | 'partners' | 'marketing' | 'app_access'
   | 'expired' | 'warranty' | 'printer' | 'recycle_bin'
-  | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata' | 'loans';
+  | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata' | 'loans'
+  | 'partner_portal' | 'officer_portal' | 'approvals';
 
 // fix16: দোকান ও ডিপো সম্পূর্ণ আলাদা — 'general' মোড নেই (পুরনো সেভ দোকান ধরা হয়)।
 export type BusinessMode = 'shop' | 'depot';
@@ -208,6 +236,7 @@ const ROLE_SCREEN_MAP: Record<string, ScreenKey[]> = {
   'রিসাইকেল বিন': ['recycle_bin'],
   'প্রিন্টার': ['printer'],
   'অ্যাপ অ্যাক্সেস': ['app_access'],
+  'অনুমোদন': ['approvals'],
 };
 
 // স্টাফের রোল/পারমিশন পড়া না গেলে সীমিত অবস্থা: শুধু সাধারণ স্ক্রিন।
@@ -216,8 +245,24 @@ const LIMITED_DENIED: ScreenKey[] = Object.entries(ROLE_SCREEN_MAP)
   .flatMap(([, screens]) => screens);
 
 function AppContent() {
-  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut, isPasswordRecovery, profileLoadError, accessKind, isOwnerOfActiveBusiness, staffRole, canAccessAppAccess, refreshAuth } = useAuth();
+  const { user, userStatus, activeBusiness, isLoading, businesses, switchBusiness, signOut, isPasswordRecovery, profileLoadError, accessKind, isOwnerOfActiveBusiness, staffRole, staffMember, canAccessAppAccess, refreshAuth } = useAuth();
   const { isDemoMode } = useAppContext();
+  const [demoIdentity, setDemoIdentityState] = useState<DemoIdentity>(() => getDemoIdentity());
+  useEffect(() => {
+    const onChange = () => setDemoIdentityState(getDemoIdentity());
+    window.addEventListener(DEMO_IDENTITY_EVENT, onChange);
+    return () => window.removeEventListener(DEMO_IDENTITY_EVENT, onChange);
+  }, []);
+  // কার্যকর রোল: ডেমোতে পরিচয় অনুযায়ী, রিয়েলে staff_members.role।
+  const demoStaff: any = isDemoMode ? demoIdentityStaff(demoIdentity) : null;
+  const effectiveRole = isDemoMode
+    ? String(demoStaff?.role || 'OWNER').toUpperCase()
+    : (isOwnerOfActiveBusiness ? 'OWNER' : String(staffRole || '').toUpperCase());
+  const isPartnerUser = effectiveRole === 'PARTNER';
+  const isOfficerUser = effectiveRole === 'OFFICER';
+  const canApproveOrders = effectiveRole === 'OWNER'
+    || (effectiveRole === 'MANAGER' && hasPermission(
+      isDemoMode ? demoStaff?.permissions : staffMember?.permissions, 'MANAGER', 'manager_approve_orders'));
 
   // রোল-ভিত্তিক বাধা: null = এখনো যাচাই চলছে। ধাপ ৪ (M-29): fail-open
   // শুধু মালিকের জন্য; স্টাফের ক্ষেত্রে এরর/তথ্য না থাকলে সীমিত।
@@ -236,6 +281,15 @@ function AppContent() {
       }
       if (!cancelled) setRoleLoading(true);
       try {
+        // পার্টনার/অফিসার: শুধু নিজের পোর্টাল (+ সাহায্য) — বাকি সব স্ক্রিন
+        // বন্ধ, custom_roles দিয়ে খোলে না (SQL ১৭-এ RLS-ও একই বাধা দেয়)।
+        if (isPartnerUser || isOfficerUser) {
+          const allowed: ScreenKey[] = isPartnerUser ? ['partner_portal', 'help'] : ['officer_portal', 'help'];
+          const all = Object.values(ROLE_SCREEN_MAP).flat();
+          const denied = new Set<ScreenKey>(all.filter(sc => !allowed.includes(sc)));
+          if (!cancelled) { setDeniedScreens(denied); setRoleLoading(false); }
+          return;
+        }
         // মালিক: সবসময় সব খোলা, কোনো query-ই লাগে না।
         if (!isDemoMode && isOwnerOfActiveBusiness) {
           if (!cancelled) { setDeniedScreens(new Set()); setRoleLoading(false); }
@@ -245,10 +299,11 @@ function AppContent() {
         let permissions: Record<string, boolean> | null = null;
         let settings: Record<string, boolean> | null = null;
         if (isDemoMode) {
-          const staff = demoStaffMembers.find(s => s.email === user.email);
-          roleName = staff?.role || 'OWNER';
+          // ডেমো পরিচয়ই রোল ঠিক করে (মালিক/ম্যানেজার; পার্টনার/অফিসার উপরে)।
+          roleName = effectiveRole;
           if (roleName !== 'OWNER') {
-            const demoRole = demoRoles.find(r => r.name === roleName);
+            const demoRole = demoRoles.find(r => r.name === roleName && Boolean((r as any).is_depot))
+              || demoRoles.find(r => r.name === roleName);
             permissions = demoRole?.permissions || null;
             settings = (demoRole as any)?.settings || null;
           }
@@ -300,6 +355,9 @@ function AppContent() {
         if (settings && settings['রিসাইকেল বিন'] === false) denied.add('recycle_bin');
         // অ্যাপ অ্যাক্সেস রোল-পারমিশন দিয়েও খোলে না — শুধু মালিক/OWNER (C-9)।
         denied.add('app_access');
+        // ম্যানেজারের ব্যক্তিগত অনুমতি থাকলে অনুমোদন পাতা খোলে,
+        // পদবীর 'অনুমোদন' বিভাগ বন্ধ থাকলেও।
+        if (canApproveOrders) denied.delete('approvals');
         if (!cancelled) { setDeniedScreens(denied); setRoleLoading(false); }
       } catch {
         if (!cancelled) {
@@ -310,7 +368,7 @@ function AppContent() {
     };
     loadRole();
     return () => { cancelled = true; };
-  }, [user?.email, activeBusiness?.id, isDemoMode, isOwnerOfActiveBusiness, staffRole]);
+  }, [user?.email, activeBusiness?.id, isDemoMode, isOwnerOfActiveBusiness, staffRole, demoIdentity, effectiveRole, isPartnerUser, isOfficerUser, canApproveOrders]);
 
   const handleRetryAuth = async () => {
     setRetrying(true);
@@ -325,6 +383,23 @@ function AppContent() {
   useEffect(() => {
     localStorage.setItem('currentScreen', currentScreen);
   }, [currentScreen]);
+
+  // পার্টনার/অফিসার সবসময় নিজের পোর্টালে; ডেমো পরিচয় বদলালে মোডও
+  // ওই পরিচয়ের মোডে যায় (অন্য মোডের কিছু দেখা যাবে না)।
+  useEffect(() => {
+    if (isPartnerUser) setCurrentScreen('partner_portal');
+    else if (isOfficerUser) setCurrentScreen('officer_portal');
+    else if (isDemoMode && (currentScreen === 'partner_portal' || currentScreen === 'officer_portal')) {
+      setCurrentScreen('dashboard');
+    }
+    if (isDemoMode && demoIdentity !== 'owner') {
+      setCurrentMode(demoIdentity === 'partner-shop' ? 'shop' : 'depot');
+    }
+    if (!isDemoMode && (isPartnerUser || isOfficerUser) && activeBusiness?.type) {
+      setCurrentMode(activeBusiness.type === 'depot' ? 'depot' : 'shop');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demoIdentity, isPartnerUser, isOfficerUser, isDemoMode, activeBusiness?.type]);
 
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [showExitModal, setShowExitModal] = useState<boolean>(false);
@@ -409,6 +484,8 @@ function AppContent() {
   }, [currentMode, businesses, activeBusiness?.id, activeBusiness?.type]);
 
   const handleToggleMode = async () => {
+    // পার্টনার/অফিসার নিজের মোডেই থাকবেন — অন্য মোডে যাওয়ার পথ নেই।
+    if (isPartnerUser || isOfficerUser) return;
     if (currentMode === 'depot') {
       const shopBiz = businesses.find(b => b.type === 'shop');
       if (shopBiz && activeBusiness?.id !== shopBiz.id) await switchBusiness(shopBiz.id);
@@ -658,6 +735,10 @@ function AppContent() {
       );
     }
 
+    if (currentScreen === 'partner_portal') return <PartnerPortalPage onBack={isPartnerUser ? undefined : goBack} />;
+    if (currentScreen === 'officer_portal') return <OfficerPortalPage onBack={isOfficerUser ? undefined : goBack} />;
+    if (currentScreen === 'approvals') return <ApprovalsPage onBack={goBack} />;
+
     if (currentScreen === 'dashboard') {
       return (
         <>
@@ -758,7 +839,7 @@ function AppContent() {
     if (currentScreen === 'loans') return <LoanPage onBack={goBack} />;
     if (currentScreen === 'partners') return <PartnersPage onBack={goBack} />;
     if (currentScreen === 'marketing') return <MarketingPage onBack={goBack} />;
-    if (currentScreen === 'app_access') return <AppAccessPage onBack={goBack} />;
+    if (currentScreen === 'app_access') return <AppAccessPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'expired') return <ExpiredPage onBack={goBack} />;
     if (currentScreen === 'warranty') return <WarrantyPage onBack={goBack} />;
     if (currentScreen === 'printer') return <PrinterPage onBack={goBack} onNavigate={navigateTo} />;
@@ -781,6 +862,7 @@ function AppContent() {
       {/* ধাপ ২: desktop-এ বামে sidebar নেভিগেশন (সব অপশন), মোবাইলে
           আগের মতো bottom nav (ড্যাশবোর্ডে) — একই অপশন দুই জায়গাতেই। */}
       <div className="has-sidebar flex h-[100dvh] w-full overflow-hidden bg-da-depotBg">
+        {!isPartnerUser && !isOfficerUser && (
         <DesktopSidebar
           currentScreen={currentScreen}
           currentMode={currentMode}
@@ -788,8 +870,10 @@ function AppContent() {
           onNavigate={navigateRoot}
           onToggleMode={handleToggleMode}
           deniedScreens={roleLoading && !isDemoMode && !isOwnerOfActiveBusiness ? new Set(LIMITED_DENIED) : deniedScreens}
-          showAppAccess={isDemoMode || canAccessAppAccess}
+          showAppAccess={(isDemoMode && effectiveRole === 'OWNER') || canAccessAppAccess}
+          showApprovals={canApproveOrders}
         />
+        )}
         <div className="flex-1 min-w-0 h-full">
           <PageErrorBoundary>
             <Suspense fallback={<PageLoadingFallback />}>
@@ -831,7 +915,7 @@ function AppContent() {
 
 // Desktop sidebar (lg+): মোবাইলের bottom nav-এর একই অপশন প্রশস্ত
 // layout-এ। মোড অনুযায়ী লেবেল বদলায় (ডিলার/মার্কেট, অফিসার/এসআর)।
-function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, onToggleMode, deniedScreens, showAppAccess }: {
+function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, onToggleMode, deniedScreens, showAppAccess, showApprovals }: {
   currentScreen: ScreenKey;
   currentMode: BusinessMode;
   businessName: string;
@@ -839,6 +923,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
   onToggleMode: () => void;
   deniedScreens: Set<ScreenKey> | null;
   showAppAccess: boolean;
+  showApprovals: boolean;
 }) {
   const { t } = useAppContext();
   const isDepot = currentMode === 'depot';
@@ -867,6 +952,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'warranty', label: t('warranty'), icon: ShieldCheck },
     { screen: 'printer', label: t('printer'), icon: Printer },
     { screen: 'calculator', label: t('calculator'), icon: Calculator },
+    ...(showApprovals ? [{ screen: 'approvals' as ScreenKey, label: 'অনুমোদন ও ইতিহাস', icon: ShieldCheck }] : []),
     { screen: 'app_access', label: t('app_access'), icon: KeyRound },
     { screen: 'recycle_bin', label: t('recycle_bin'), icon: Recycle },
     { screen: 'inbox', label: t('inbox'), icon: Inbox },

@@ -6,7 +6,7 @@ import {
 // html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
 // আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
 import type { Html5Qrcode } from 'html5-qrcode';
-import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage, formatDate } from '../../lib/utils';
+import { toBangla, qtyInputError, moneyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage, formatDate , labelBn } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -557,7 +557,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
               <div className="flex-1">
                 <h2 className="font-bold text-lg text-gray-800 leading-tight">{selectedProductDetails.name}</h2>
                 <div className="flex gap-1.5 mt-2 flex-wrap">
-                  <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{selectedProductDetails.category}</span>
+                  <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{labelBn(selectedProductDetails.category)}</span>
                   <span className="text-[11px] font-bold bg-da-depotBg text-da-depotNavy px-2 py-0.5 rounded border border-da-cardBorder">{selectedProductDetails.company}</span>
                   <span className="text-[11px] font-bold bg-gray-100 text-gray-700 px-2 py-0.5 rounded border border-gray-300">একক: {selectedProductDetails.unit || 'পিস'}</span>
                 </div>
@@ -820,7 +820,7 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                         <div className="min-w-0">
                           <h3 className="font-bold text-[12px] text-da-textDark truncate">{item.name}</h3>
                           <div className="flex items-center gap-1.5 mt-0.5">
-                            <span className="text-[11px] font-bold text-da-teal bg-da-teal/10 px-1 rounded border border-da-teal/20 whitespace-nowrap truncate max-w-[60px]">{item.category}</span>
+                            <span className="text-[11px] font-bold text-da-teal bg-da-teal/10 px-1 rounded border border-da-teal/20 whitespace-nowrap truncate max-w-[60px]">{labelBn(item.category)}</span>
                             <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-1 rounded border border-da-depotBlue/20 whitespace-nowrap truncate max-w-[60px]">{item.company}</span>
                             <span className={`text-[11px] font-bold ml-1 whitespace-nowrap ${item.depot_stock_quantity < 0 ? 'text-da-red' : 'text-da-textMuted'}`}>স্টক: {toBangla(item.depot_stock_quantity)}{item.depot_stock_quantity < 0 ? ' (ঋণাত্মক!)' : ''}</span>
                           </div>

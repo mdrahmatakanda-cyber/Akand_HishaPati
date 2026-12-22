@@ -13,7 +13,8 @@ import { supabase } from '../lib/supabase'; // Supabase ইমপোর্ট
 import { fetchBusinessRows } from '../lib/db';
 import { showAppToast } from '../components/PremiumToast';
 import CompanyUploads, { emptyCompanyUploads, parseCompanyDocuments, buildCompanyDocuments, type CompanyUploadState } from '../components/CompanyUploads';
-import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
+import { PersonPhotoField, DocumentFilesField } from '../components/FormKit';
+import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl , uploadDocumentFiles } from '../lib/upload';
 
 interface Props {
   onBack: () => void;
@@ -123,6 +124,8 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
   const [companyForm, setCompanyForm] = useState({ name: '', commission: '', maxDiscount: '0', contactPerson: '', phone: '', phone_2: '', address: '', notes: '' });
   const [companyUploads, setCompanyUploads] = useState<CompanyUploadState>(emptyCompanyUploads());
   const [supplierForm, setSupplierForm] = useState({ name: '', phone: '', phone_2: '', address: '', previousDue: '0', notes: '' });
+  const [supplierPhoto, setSupplierPhoto] = useState<File | null>(null);
+  const [supplierDocs, setSupplierDocs] = useState<File[]>([]);
 
   // ==========================================
   // ১. ডাটাবেস থেকে ডাটা লোড করা
@@ -172,14 +175,15 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
     const phones = splitPhones(c.phone, c.phone_2);
     setCompanyForm({ name: c.name, commission: String(c.commission ?? ''), maxDiscount: String(c.max_discount ?? 0), contactPerson: c.contact_person || '', phone: phones.phone, phone_2: phones.phone_2, address: c.address || '', notes: c.notes || '' });
     const parsedDocs = parseCompanyDocuments(c.documents);
-    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc });
+    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc, existingExtraDocs: parsedDocs.extraDocs });
     setShowCompanyModal(true);
   };
-  const openAddSupplier = () => { setEditingSupplier(null); setSupplierForm({ name: '', phone: '', phone_2: '', address: '', previousDue: '0', notes: '' }); setShowSupplierModal(true); };
+  const openAddSupplier = () => { setEditingSupplier(null); setSupplierPhoto(null); setSupplierDocs([]); setSupplierForm({ name: '', phone: '', phone_2: '', address: '', previousDue: '0', notes: '' }); setShowSupplierModal(true); };
   const openEditSupplier = (sup: Supplier) => {
     setEditingSupplier(sup);
     const phones = splitPhones(sup.phone, sup.phone_2);
     setSupplierForm({ name: sup.name, phone: phones.phone, phone_2: phones.phone_2, address: sup.address || '', previousDue: String(sup.due_balance ?? 0), notes: sup.notes || '' });
+    setSupplierPhoto(null); setSupplierDocs([]);
     setShowSupplierModal(true);
   };
 
@@ -192,19 +196,24 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
       let imageUrl = companyUploads.existingLogo;
       let docImage = companyUploads.existingDocImage;
       let docKey = companyUploads.existingDoc;
+      let extraDocs = [...(companyUploads.existingExtraDocs || [])];
       if (isDemoMode) {
         if (companyUploads.logoFile) imageUrl = URL.createObjectURL(companyUploads.logoFile);
         if (companyUploads.docImageFile) docImage = URL.createObjectURL(companyUploads.docImageFile);
         if (companyUploads.docFile) docKey = URL.createObjectURL(companyUploads.docFile);
+        extraDocs = [...extraDocs, ...(companyUploads.extraDocFiles || []).map(f => URL.createObjectURL(f))];
       } else {
         if (companyUploads.logoFile) imageUrl = await uploadImageToSupabase(companyUploads.logoFile, 'companies');
         if (companyUploads.docImageFile) docImage = await uploadImageToSupabase(companyUploads.docImageFile, 'companies_docs');
         if (companyUploads.docFile) docKey = (await uploadPdfToUpstash(companyUploads.docFile)).fileKey;
+        if ((companyUploads.extraDocFiles || []).length) {
+          extraDocs = [...extraDocs, ...(await uploadDocumentFiles(companyUploads.extraDocFiles, 'companies_docs'))];
+        }
       }
       const phones = splitPhones(companyForm.phone, companyForm.phone_2);
       const payload = {
         image_url: imageUrl,
-        documents: buildCompanyDocuments(docImage, docKey),
+        documents: buildCompanyDocuments(docImage, docKey, extraDocs),
         name: companyForm.name.trim(),
         commission,
         max_discount: Math.min(100, Math.max(0, Number(companyForm.maxDiscount) || 0)),
@@ -248,13 +257,24 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
     setIsSaving(true);
     try {
       const phones = splitPhones(supplierForm.phone, supplierForm.phone_2);
+      let imageUrl = (editingSupplier as any)?.image_url || '';
+      let documents: string[] = Array.isArray((editingSupplier as any)?.documents) ? [...(editingSupplier as any).documents] : [];
+      if (isDemoMode) {
+        if (supplierPhoto) imageUrl = URL.createObjectURL(supplierPhoto);
+        documents = [...documents, ...supplierDocs.map(f => f.name)];
+      } else {
+        if (supplierPhoto) imageUrl = await uploadImageToSupabase(supplierPhoto, 'suppliers');
+        if (supplierDocs.length) documents = [...documents, ...(await uploadDocumentFiles(supplierDocs, 'suppliers_docs'))];
+      }
       const payload = {
         name: supplierForm.name.trim(),
         phone: phones.phone,
         phone_2: phones.phone_2,
         address: supplierForm.address,
         due_balance: toSignedMoney(supplierForm.previousDue),
-        notes: supplierForm.notes
+        notes: supplierForm.notes,
+        image_url: imageUrl,
+        documents,
       };
       let phone2Fallback = false;
       if (isDemoMode) {
@@ -274,6 +294,7 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
       }
       showAppToast((editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : (isDemoMode ? 'সাপ্লায়ার সেভ হয়েছে (ডেমো)!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!')) + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''), 'success');
       setShowSupplierModal(false); setEditingSupplier(null);
+      setSupplierPhoto(null); setSupplierDocs([]);
       setSupplierForm({ name: '', phone: '', phone_2: '', address: '', previousDue: '0', notes: '' });
     } catch (error: any) {
       showAppToast('সেভ করতে সমস্যা হয়েছে: ' + error.message, 'error');
@@ -548,7 +569,7 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              <CompanyUploads value={companyUploads} onChange={setCompanyUploads} onViewDoc={viewDoc} />
+              <CompanyUploads part="logo" value={companyUploads} onChange={setCompanyUploads} onViewDoc={viewDoc} />
               <div>
                 <label className="text-xs font-bold text-gray-700 mb-1 block">কোম্পানির নাম <span className="text-red-500">*</span></label>
                 <input type="text" value={companyForm.name} onChange={e => setCompanyForm({...companyForm, name: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
@@ -583,6 +604,7 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
                 <label className="text-xs font-bold text-gray-700 mb-1 block">নোট</label>
                 <textarea value={companyForm.notes} onChange={e => setCompanyForm({...companyForm, notes: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue min-h-[60px]" />
               </div>
+              <CompanyUploads part="docs" value={companyUploads} onChange={setCompanyUploads} onViewDoc={viewDoc} />
             </div>
 
             <div className="p-3 bg-white border-t border-gray-200 shrink-0 flex gap-2">
@@ -606,6 +628,8 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <PersonPhotoField label="সাপ্লায়ারের ছবি" file={supplierPhoto}
+                existingUrl={(editingSupplier as any)?.image_url || ''} onChange={setSupplierPhoto} />
               <div>
                 <label className="text-xs font-bold text-gray-700 mb-1 block">সাপ্লায়ারের নাম <span className="text-red-500">*</span></label>
                 <input type="text" value={supplierForm.name} onChange={e => setSupplierForm({...supplierForm, name: e.target.value})} placeholder="যেমন: রহিম এন্টারপ্রাইজ" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
@@ -632,6 +656,8 @@ export default function CompanyPage({ onBack, onNavigate }: Props) {
                 <label className="text-xs font-bold text-gray-700 mb-1 block">নোট</label>
                 <textarea value={supplierForm.notes} onChange={e => setSupplierForm({...supplierForm, notes: e.target.value})} placeholder="অতিরিক্ত বিবরণ বা নোট" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue min-h-[60px]" />
               </div>
+              <DocumentFilesField files={supplierDocs} onChange={setSupplierDocs}
+                existingCount={Array.isArray((editingSupplier as any)?.documents) ? (editingSupplier as any).documents.length : 0} />
             </div>
 
             <div className="p-3 bg-white border-t border-gray-200 shrink-0 flex gap-2">

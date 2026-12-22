@@ -112,6 +112,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
         discount: toMoney(data.discountVal),
         delivery: toMoney(data.deliveryVal),
         paymentMethod: data.paymentMethod || 'cash',
+        bankName: data.bankName || '',
         receiptNo: data.receiptNo || '',
         challan: data.challan || '',
         batch: data.batch || '',
@@ -156,7 +157,7 @@ export default function PurchasePage({ onBack }: PurchaseProps) {
         p_paid_amount: toMoney(data.cashReceived),
         p_due_amount: toMoney(data.dueAmount > 0 ? data.dueAmount : 0),
         p_payment_method: data.paymentMethod || 'cash',
-        p_note: data.remarks,
+        p_note: [data.remarks, data.bankName ? `(ব্যাংক: ${data.bankName})` : ''].filter(Boolean).join(' '),
         p_receipt_image_url: uploadedReceiptUrl,
         p_items: itemsJson
       });

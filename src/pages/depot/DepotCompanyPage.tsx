@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { ModeBadge, InfoTip } from '../../components/ui';
+import { BankSelect, PersonPhotoField, DocumentFilesField } from '../../components/FormKit';
 import { 
   ArrowLeft, HelpCircle, Plus, Search, Building2, Truck, 
-  X, Loader2, Phone, MapPin, FileText, Image as ImageIcon, Edit3,
+  X, Loader2, Phone, MapPin, FileText, Edit3,
   Clock, PackagePlus, Wallet, Trash2, AlertTriangle, ExternalLink,
   RotateCcw, Percent, Send, LayoutGrid, List, MessageCircle, Printer, Share2
 } from 'lucide-react';
@@ -21,7 +22,7 @@ import {
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import CompanyUploads, { emptyCompanyUploads, parseCompanyDocuments, buildCompanyDocuments, type CompanyUploadState } from '../../components/CompanyUploads';
-import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
+import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl , uploadDocumentFiles } from '../../lib/upload';
 
 interface Props {
   onBack: () => void;
@@ -297,6 +298,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [destType, setDestType] = useState<'dealer' | 'depot'>('dealer');
   const [destDepotId, setDestDepotId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [paymentBank, setPaymentBank] = useState('');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
   const [receipt, setReceipt] = useState<{ title: string; companyName: string; destination?: string; lines: { name: string; quantity: number; rate: number; total: number }[]; total: number; date: string; notes?: string } | null>(null);
 
@@ -306,6 +308,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [supplierPurchases, setSupplierPurchases] = useState<any[]>([]);
   const [showSupplierPaymentModal, setShowSupplierPaymentModal] = useState(false);
   const [supplierPaymentAmount, setSupplierPaymentAmount] = useState('');
+  const [supplierPayMethod, setSupplierPayMethod] = useState('cash');
+  const [supplierPayBank, setSupplierPayBank] = useState('');
   const [isSavingSupplierPayment, setIsSavingSupplierPayment] = useState(false);
 
   // Wave 2 (7e) — বাকি ঋণাত্মক হলে সেটা অগ্রিম। toMoney() ঋণাত্মক অঙ্ক 0-তে
@@ -338,9 +342,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
   const [companyUploads, setCompanyUploads] = useState<CompanyUploadState>(emptyCompanyUploads());
 
   const [supplierImage, setSupplierImage] = useState<File | null>(null);
-  const [supplierDoc, setSupplierDoc] = useState<File | null>(null);
-  const supplierImageInputRef = useRef<HTMLInputElement>(null);
-  const supplierDocInputRef = useRef<HTMLInputElement>(null);
+  const [supplierDocs, setSupplierDocs] = useState<File[]>([]);
 
   const fetchData = async () => {
     setIsLoading(true);
@@ -732,6 +734,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
 
   const handleSaveCompanyAction = async () => {
     if (!selectedCompany || !actionModal) return;
+    if (actionModal === 'payment' && paymentMethod === 'bank' && !paymentBank.trim()) {
+      return showToast('কোন ব্যাংক তা বেছে নিন', 'error');
+    }
     const today = new Date().toISOString().split('T')[0];
 
     // --- যাচাই ---
@@ -862,7 +867,11 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           }
 
           const insertLedger = async (row: any) => {
-            const { data, error } = await supabase.from('depot_company_ledger').insert([row]).select('id').single();
+            let { data, error } = await supabase.from('depot_company_ledger').insert([row]).select('id').single();
+            if (error && /bank_name/i.test(String(error.message || ''))) {
+              const { bank_name: _b, ...rest } = row;
+              ({ data, error } = await supabase.from('depot_company_ledger').insert([rest]).select('id').single());
+            }
             if (error) throw error;
             if ((data as any)?.id) ledgerIds.push((data as any).id);
           };
@@ -929,9 +938,10 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               entry_type: 'payment',
               category: 'payment',
               payment_method: paymentMethod,
+              bank_name: paymentMethod === 'bank' ? paymentBank.trim() : null,
               quantity: 0,
               amount: amt,
-              notes: [`মাধ্যম: ${paymentMethodLabel(paymentMethod)}`, actionForm.notes].filter(Boolean).join(' | '),
+              notes: [`মাধ্যম: ${paymentMethodLabel(paymentMethod, paymentBank)}`, actionForm.notes].filter(Boolean).join(' | '),
               entry_date: paymentDate || today,
             });
             newCompanyDue = (companyPrevDue ?? 0) - amt;
@@ -987,7 +997,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           quantity: commissionQty,
           rate: commissionRate,
           notes: actionModal === 'payment'
-            ? [`মাধ্যম: ${paymentMethodLabel(paymentMethod)}`, actionForm.notes].filter(Boolean).join(' | ')
+            ? [`মাধ্যম: ${paymentMethodLabel(paymentMethod, paymentBank)}`, actionForm.notes].filter(Boolean).join(' | ')
             : actionModal === 'commission'
               ? [`টন কমিশন: ${commissionQty} টন × ৳${commissionRate}/টন`, actionForm.notes].filter(Boolean).join(' | ')
               : actionForm.notes,
@@ -1098,6 +1108,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     // Step 2 — MONEY: পেমেন্টের অঙ্ক পূর্ণ টাকায় গোল করা হয়।
     const amt = toMoney(supplierPaymentAmount);
     if (amt <= 0) return showToast('সঠিক টাকার পরিমাণ দিন', 'error');
+    if (supplierPayMethod === 'bank' && !supplierPayBank.trim()) return showToast('কোন ব্যাংক তা বেছে নিন', 'error');
 
     setIsSavingSupplierPayment(true);
     try {
@@ -1159,6 +1170,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             allocations,
             paymentDate: localDateStr(),
             note: 'সাপ্লায়ার পেমেন্ট (কোম্পানি পেজ)',
+            paymentMethod: supplierPayMethod,
+            bankName: supplierPayBank,
           });
           if (!recId) {
             showToast('পেমেন্ট হয়েছে, কিন্তু পরিশোধের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল ক্রয়ের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।', 'error');
@@ -1214,6 +1227,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       let uploadedImageUrl = companyUploads.existingLogo;
       let uploadedDocImage = companyUploads.existingDocImage;
       let uploadedDocKey = companyUploads.existingDoc;
+      let uploadedExtraDocs = [...(companyUploads.existingExtraDocs || [])];
 
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
@@ -1222,6 +1236,9 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         if (companyUploads.docFile) {
           const { fileKey } = await uploadPdfToUpstash(companyUploads.docFile);
           uploadedDocKey = fileKey;
+        }
+        if ((companyUploads.extraDocFiles || []).length) {
+          uploadedExtraDocs = [...uploadedExtraDocs, ...(await uploadDocumentFiles(companyUploads.extraDocFiles, 'companies_docs'))];
         }
 
         const phones = splitPhones(companyForm.phone, companyForm.phone_2);
@@ -1249,7 +1266,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           monthly_rent: toMoney(companyForm.monthly_rent),
           monthly_loading_fee: toMoney(companyForm.monthly_loading_fee),
           image_url: uploadedImageUrl,
-          documents: uploadedDocKey ? [uploadedDocKey] : []
+          documents: buildCompanyDocuments(uploadedDocImage, uploadedDocKey, uploadedExtraDocs)
         };
 
         let savedCompany: { data: any; phone2Fallback: boolean };
@@ -1267,6 +1284,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         if (companyUploads.logoFile) uploadedImageUrl = URL.createObjectURL(companyUploads.logoFile);
         if (companyUploads.docImageFile) uploadedDocImage = URL.createObjectURL(companyUploads.docImageFile);
         if (companyUploads.docFile) uploadedDocKey = URL.createObjectURL(companyUploads.docFile);
+        uploadedExtraDocs = [...uploadedExtraDocs, ...(companyUploads.extraDocFiles || []).map(f => URL.createObjectURL(f))];
         const demoPhones = splitPhones(companyForm.phone, companyForm.phone_2);
         const newC: Company = {
           ...(editing || {}),
@@ -1290,7 +1308,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           monthly_rent: toMoney(companyForm.monthly_rent),
           monthly_loading_fee: toMoney(companyForm.monthly_loading_fee),
           image_url: uploadedImageUrl, 
-          documents: buildCompanyDocuments(uploadedDocImage, uploadedDocKey) 
+          documents: buildCompanyDocuments(uploadedDocImage, uploadedDocKey, uploadedExtraDocs) 
         };
         if (editing) {
           setCompanies(prev => prev.map(c => c.id === editing.id ? newC : c));
@@ -1324,19 +1342,14 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     try {
       const editing = editingSupplier;
       let uploadedImageUrl = editing ? (editing.image_url || '') : '';
-      let uploadedDocKey = editing?.documents ? (editing.documents[0] || '') : '';
+      // আগের ডকুমেন্ট থাকে, নতুনগুলো যোগ হয়।
+      let uploadedDocs: string[] = Array.isArray(editing?.documents) ? [...editing.documents] : [];
 
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (supplierImage) uploadedImageUrl = await uploadImageToSupabase(supplierImage, 'suppliers');
-        
-        if (supplierDoc) {
-          if (supplierDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(supplierDoc);
-            uploadedDocKey = fileKey; 
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(supplierDoc, 'suppliers_docs'); 
-          }
+        if (supplierDocs.length) {
+          uploadedDocs = [...uploadedDocs, ...(await uploadDocumentFiles(supplierDocs, 'suppliers_docs'))];
         }
 
         const phones = splitPhones(supplierForm.phone, supplierForm.phone_2);
@@ -1349,7 +1362,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
           due_balance: toSignedMoney(supplierForm.previousDue),
           notes: supplierForm.notes,
           image_url: uploadedImageUrl,
-          documents: uploadedDocKey ? [uploadedDocKey] : []
+          documents: uploadedDocs
         };
 
         const savedSupplier = await saveRowWithPhone2('suppliers', supplierData, editing?.id || null);
@@ -1360,7 +1373,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
         if (data && (!editing || selectedSupplier?.id === editing.id)) setSelectedSupplier(data);
       } else {
         const demoPhones = splitPhones(supplierForm.phone, supplierForm.phone_2);
-        const newS: Supplier = { ...(editing || {}), ...supplierForm, phone: demoPhones.phone, phone_2: demoPhones.phone_2, id: editing ? editing.id : Date.now().toString(), due_balance: toSignedMoney(supplierForm.previousDue), image_url: uploadedImageUrl, documents: uploadedDocKey ? [uploadedDocKey] : [] };
+        const newS: Supplier = { ...(editing || {}), ...supplierForm, phone: demoPhones.phone, phone_2: demoPhones.phone_2, id: editing ? editing.id : Date.now().toString(), due_balance: toSignedMoney(supplierForm.previousDue), image_url: supplierImage ? URL.createObjectURL(supplierImage) : uploadedImageUrl, documents: [...uploadedDocs, ...supplierDocs.map(f => f.name)] };
         if (editing) {
           setSuppliers(prev => prev.map(x => x.id === editing.id ? newS : x));
           if (selectedSupplier?.id === editing.id) setSelectedSupplier(newS);
@@ -1375,7 +1388,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
       showToast((editingSupplier ? 'সাপ্লায়ার এডিট সেভ হয়েছে!' : 'সাপ্লায়ার সফলভাবে সেভ হয়েছে!') + (phone2Fallback ? ' তবে নম্বর ২ আলাদা ঘরে সেভ হতে SQL ১৪ চালান — আপাতত দুই নম্বর এক ঘরেই রাখা হয়েছে, হারায়নি।' : ''));
       setShowSupplierModal(false);
       setIsEditingSupplier(false); setEditingSupplier(null);
-      setSupplierImage(null); setSupplierDoc(null);
+      setSupplierImage(null); setSupplierDocs([]);
     } catch (error: any) {
       showToast('সেভ করতে সমস্যা হয়েছে: ' + error.message, 'error');
     } finally {
@@ -1399,7 +1412,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     });
     setIsEditingCompany(true); setEditingCompany(c);
     const parsedDocs = parseCompanyDocuments(c.documents);
-    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc });
+    setCompanyUploads({ ...emptyCompanyUploads(), existingLogo: c.image_url || '', existingDocImage: parsedDocs.docImage, existingDoc: parsedDocs.doc, existingExtraDocs: parsedDocs.extraDocs });
     setShowCompanyModal(true);
   };
 
@@ -1407,7 +1420,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
     const phones = splitPhones(s.phone, s.phone_2);
     setSupplierForm({ name: s.name, phone: phones.phone, phone_2: phones.phone_2, address: s.address || '', previousDue: s.due_balance.toString(), notes: s.notes || '' });
     setIsEditingSupplier(true); setEditingSupplier(s);
-    setSupplierImage(null); setSupplierDoc(null);
+    setSupplierImage(null); setSupplierDocs([]);
     setShowSupplierModal(true);
   };
 
@@ -2013,7 +2026,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               } else {
                 setSupplierForm({ name: '', phone: '', phone_2: '', address: '', previousDue: '', notes: '' });
                 setIsEditingSupplier(false); setEditingSupplier(null);
-                setSupplierImage(null); setSupplierDoc(null);
+                setSupplierImage(null); setSupplierDocs([]);
                 setShowSupplierModal(true);
               }
             }} 
@@ -2034,7 +2047,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              <CompanyUploads value={companyUploads} onChange={setCompanyUploads} onViewDoc={handleViewDocument} />
+              <CompanyUploads part="logo" value={companyUploads} onChange={setCompanyUploads} onViewDoc={handleViewDocument} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কোম্পানির নাম *</label><input type="text" value={companyForm.name} onChange={e => setCompanyForm({...companyForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">যোগাযোগকারীর নাম</label><input type="text" value={companyForm.contactPerson} onChange={e => setCompanyForm({...companyForm, contactPerson: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -2077,7 +2090,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 </div>
               </div>
 
-
+              <CompanyUploads part="docs" value={companyUploads} onChange={setCompanyUploads} onViewDoc={handleViewDocument} />
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
@@ -2101,6 +2114,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+              <PersonPhotoField label="সাপ্লায়ারের ছবি" file={supplierImage}
+                existingUrl={editingSupplier?.image_url || ''} onChange={setSupplierImage} />
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">সাপ্লায়ারের নাম *</label><input type="text" value={supplierForm.name} onChange={e => setSupplierForm({...supplierForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মোবাইল নম্বর ১</label><input type="tel" inputMode="numeric" value={supplierForm.phone} onChange={e => setSupplierForm({...supplierForm, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -2109,19 +2124,8 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={supplierForm.address} onChange={e => setSupplierForm({...supplierForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">পূর্বের বাকি (অগ্রিম থাকলে ঋণাত্মক, যেমন -5000)</label><input type="number" value={supplierForm.previousDue} onChange={e => setSupplierForm({...supplierForm, previousDue: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                <button onClick={() => supplierImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <ImageIcon size={18} className={supplierImage ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{supplierImage ? supplierImage.name : (editingSupplier?.image_url ? 'ছবি পরিবর্তন করুন' : 'সাপ্লায়ারের ছবি')}</span>
-                </button>
-                <input type="file" ref={supplierImageInputRef} onChange={e => setSupplierImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                
-                <button onClick={() => supplierDocInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <FileText size={18} className={supplierDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{supplierDoc ? supplierDoc.name : (editingSupplier?.documents?.length ? 'ডকুমেন্ট পরিবর্তন করুন' : 'ডকুমেন্ট (PDF)')}</span>
-                </button>
-                <input type="file" ref={supplierDocInputRef} onChange={e => setSupplierDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
+              <DocumentFilesField files={supplierDocs} onChange={setSupplierDocs}
+                existingCount={editingSupplier?.documents?.length || 0} />
             </div>
 
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
@@ -2274,7 +2278,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 <div>
                   <label className="text-[11px] font-bold text-da-textMuted mb-1 block">পরিমাণ (টন) *</label>
                   <input type="number" inputMode="decimal" step="0.001" min="0" value={actionForm.quantity} onChange={e => setActionForm({...actionForm, quantity: e.target.value})} placeholder="যেমন: 10.5" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
-                  <p className="text-[11px] text-da-textMuted mt-1">হার: ৳{formatMoney(commissionRateShown)}/টন ({commissionQtyShown <= 100 ? '১০০ টন পর্যন্ত' : '১০০ টনের বেশি'}) — ভগ্নাংশ টনসহ কোম্পানির সেভ করা রেট থেকে হিসাব হয়।</p>
+                  <p className="text-[11px] font-bold text-da-textMuted mt-1 flex items-center gap-1">হার: ৳{formatMoney(commissionRateShown)}/টন <InfoTip title="কমিশনের হার" text={`${commissionQtyShown <= 100 ? '১০০ টন পর্যন্ত' : '১০০ টনের বেশি'} — ভগ্নাংশ টনসহ কোম্পানির সেভ করা রেট থেকে হিসাব হয়।`} /></p>
                 </div>
               )}
 
@@ -2301,6 +2305,10 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   </div>
                   <InfoTip text="পেমেন্টে কোম্পানির বাকি কমবে; বেশি দিলে বাড়তি অগ্রিম থাকবে। ক্যাশবক্সে আলাদা এন্ট্রি হবে না।" />
                 </div>
+              )}
+              {actionModal === 'payment' && paymentMethod === 'bank' && (
+                <BankSelect value={paymentBank} onChange={setPaymentBank}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
               )}
 
               <div>
@@ -2396,6 +2404,16 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                 <label className="text-[11px] font-bold text-da-textMuted mb-1 block">পেমেন্টের পরিমাণ (৳) *</label>
                 <input type="number" inputMode="decimal" value={supplierPaymentAmount} onChange={e => setSupplierPaymentAmount(e.target.value)} placeholder="0" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
+              <div>
+                <label className="text-[11px] font-bold text-da-textMuted mb-1 block">মাধ্যম</label>
+                <select value={supplierPayMethod} onChange={e => setSupplierPayMethod(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white">
+                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+              {supplierPayMethod === 'bank' && (
+                <BankSelect value={supplierPayBank} onChange={setSupplierPayBank}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
               <InfoTip text="পেমেন্টটি সবচেয়ে পুরনো বাকি ক্রয়ে আগে প্রয়োগ হবে। বাকির বেশি দিলে বাড়তি টাকা অগ্রিম হিসাবে থাকবে।" />
             </div>
 

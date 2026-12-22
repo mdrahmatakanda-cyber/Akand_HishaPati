@@ -126,12 +126,13 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
         paid_amount: paid,
         due_amount: Math.max(0, due),
         payment_method: data.paymentMethod || 'cash',
+        bank_name: data.bankName || null,
         note: `ডিলার: ${dealerName} | রিসিপ্ট ${data.receiptNo || ''}`,
         sale_date: today
       };
       let { data: saleData, error: saleErr } = await supabase.from('sales').insert([saleRow]).select('id').single();
-      if (saleErr && /dealer_id|column|schema cache/i.test(String(saleErr.message))) {
-        const { dealer_id: _dealer_id, ...rest } = saleRow;
+      if (saleErr && /dealer_id|bank_name|column|schema cache/i.test(String(saleErr.message))) {
+        const { dealer_id: _dealer_id, bank_name: _bank_name, ...rest } = saleRow;
         ({ data: saleData, error: saleErr } = await supabase.from('sales').insert([rest]).select('id').single());
       }
       if (saleErr) throw saleErr;
@@ -243,6 +244,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
         discount: toMoney(data.discountVal),
         delivery: toMoney(data.deliveryVal),
         paymentMethod: data.paymentMethod || 'cash',
+        bankName: data.bankName || '',
         receiptNo: data.receiptNo || '',
         remarks: data.remarks || '',
         transportPaidBy: data.transportPaidBy,
@@ -282,7 +284,7 @@ export default function SalePage({ onBack, onNavigate, isDepot = false }: SalePr
         p_paid_amount: toMoney(data.cashReceived),
         p_due_amount: toMoney(data.dueAmount > 0 ? data.dueAmount : 0),
         p_payment_method: data.paymentMethod || 'cash',
-        p_note: data.remarks,
+        p_note: [data.remarks, data.bankName ? `(ব্যাংক: ${data.bankName})` : ''].filter(Boolean).join(' '),
         p_items: itemsJson,
         p_is_depot: isDepot
       });

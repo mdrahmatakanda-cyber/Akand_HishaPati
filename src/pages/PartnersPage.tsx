@@ -6,14 +6,15 @@ import {
   Mail, MapPin, Phone, Share2, Download, MessageCircle, Eye,
   Building, CalendarDays, Wallet, CircleCheck, User, Users, BadgeCheck, ChevronRight
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS, salesMarginOf, dealerLedgerMarginOf, profitOf, friendlyErrorMessage } from '../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, moneyInputError, normalizeWaNumber, PAYMENT_METHODS, salesMarginOf, dealerLedgerMarginOf, profitOf, friendlyErrorMessage, labelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoPartners, demoPartnerTransactions, demoBusinessProfitNow, demoRecordPartnerTx, demoUpsertPartner, demoDeletePartner } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { fetchDealerLedgerForProfit, fetchPurchasePriceMap, fetchItemsByParentIds } from '../lib/db';
-import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../lib/upload';
+import { uploadImageToSupabase, uploadDocumentFiles, getUpstashFileUrl } from '../lib/upload';
+import { PersonPhotoField, DocumentFilesField, BankSelect, NidScanField, FormLabel } from '../components/FormKit';
 import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props { onBack: () => void; }
@@ -24,6 +25,7 @@ interface Transaction {
   date: string;
   note: string;
   payment_method?: string | null;
+  bank_name?: string | null;
 }
 
 interface Partner {
@@ -40,6 +42,10 @@ interface Partner {
   share_percentage: number;
   initial_capital: number;
   position?: string | null;
+  name_en?: string | null;
+  position_en?: string | null;
+  note?: string | null;
+  documents?: string[] | string | null;
   email?: string | null;
   nid?: string | null;
   nominee_name?: string | null;
@@ -76,6 +82,7 @@ interface TxConfirmation extends PartnerSnapshot {
   amount: number;
   date: string;
   paymentMethod: string;
+  bankName?: string;
   note: string;
 }
 
@@ -85,16 +92,53 @@ type ExportKind = 'pdf' | 'png';
 // ধাপ ৫: মাধ্যমের তালিকা utils-এর একটাই সংজ্ঞা (নগদ ক্যাশ বনাম Nagad স্পষ্ট)।
 
 const NEW_PARTNER_COLUMNS = [
-  'position', 'email', 'nid',
+  'position', 'name_en', 'position_en', 'note', 'documents', 'email', 'nid',
   'nominee_name', 'nominee_mobile', 'nominee_address', 'nominee_nid', 'nominee_photo_url',
 ];
 
 const inputClass = 'w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white';
 const labelClass = 'text-[11px] font-bold text-da-textMuted mb-1 block';
 
-function paymentMethodLabel(value?: string | null): string {
+function paymentMethodLabel(value?: string | null, bankName?: string | null): string {
   if (!value) return 'মাধ্যম দেওয়া হয়নি';
-  return PAYMENT_METHODS.find(m => m.value === value)?.label || value;
+  const label = PAYMENT_METHODS.find(m => m.value === value)?.label || value;
+  return value === 'bank' && bankName?.trim() ? `${label} — ${bankName.trim()}` : label;
+}
+
+// পুরনো ডকুমেন্ট একটাই ছিল (document_url), এখন একাধিক (documents) —
+// দুটোই এক তালিকায় পড়া হয়, ডুপ্লিকেট বাদে।
+function partnerDocuments(partner: Partner): string[] {
+  const list: string[] = [];
+  const raw: any = (partner as any).documents;
+  if (Array.isArray(raw)) list.push(...raw.filter(Boolean).map(String));
+  else if (typeof raw === 'string' && raw.trim()) {
+    try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) list.push(...parsed.filter(Boolean).map(String)); else list.push(raw); }
+    catch { list.push(raw); }
+  }
+  if (partner.document_url && !list.includes(partner.document_url)) list.unshift(partner.document_url);
+  return list;
+}
+
+// আইডি কার্ডে ছবির নিচে ইংরেজি নাম/পদবি: ফর্মে ইংরেজি ঘর থাকলে সেটাই,
+// না থাকলে নাম/পদবি নিজেই ইংরেজি হলে সেটা, পরিচিত বাংলা পদবির ইংরেজি
+// রূপ জানা থাকলে তা — অনুমান করে নাম বানানো হয় না।
+const POSITION_EN: Record<string, string> = {
+  'প্রতিষ্ঠাতা': 'Founder', 'সহ-প্রতিষ্ঠাতা': 'Co-Founder', 'চেয়ারম্যান': 'Chairman',
+  'ব্যবস্থাপনা পরিচালক': 'Managing Director', 'মার্কেটিং পরিচালক': 'Marketing Director',
+  'পরিচালক': 'Director', 'মালিক': 'Owner', 'পার্টনার': 'Partner',
+  'প্রোপ্রাইটর': 'Proprietor', 'মহাব্যবস্থাপক': 'General Manager',
+  'ম্যানেজার': 'Manager', 'হিসাবরক্ষক': 'Accountant',
+};
+function englishNameOf(partner: Partner): string {
+  if (partner.name_en?.trim()) return partner.name_en.trim();
+  if (/^[A-Za-z]/.test(partner.name || '')) return partner.name;
+  return partner.name || '';
+}
+function englishPositionOf(partner: Partner): string {
+  if (partner.position_en?.trim()) return partner.position_en.trim();
+  const pos = (partner.position || '').trim();
+  if (/^[A-Za-z]/.test(pos)) return pos;
+  return POSITION_EN[pos] || pos || 'Partner';
 }
 
 function todayLocalDate(): string {
@@ -181,7 +225,19 @@ function normalizeTx(raw: any): Transaction {
     date: raw.transaction_date || raw.date || '',
     note: raw.note || '',
     payment_method: raw.payment_method || null,
+    bank_name: raw.bank_name || null,
   };
+}
+
+// শিরোনাম সবসময় ধরন থেকে; নোট আলাদা ঘরে (2026-12-22)। পুরনো রেকর্ডে
+// নোটে ডিফল্ট শিরোনাম ('মূলধন বিনিয়োগ'/'ব্যক্তিগত উত্তোলন') থাকলে
+// সেটা নোট হিসেবে দেখানো হয় না।
+function txTitle(tx: { amount: number }): string {
+  return tx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন';
+}
+function txNote(tx: { note?: string | null }): string {
+  const note = (tx.note || '').trim();
+  return ['মূলধন বিনিয়োগ', 'ব্যক্তিগত উত্তোলন'].includes(note) ? '' : note;
 }
 
 function sortTransactions(txs: Transaction[]): Transaction[] {
@@ -242,40 +298,94 @@ interface PartnerDocumentProps {
   docRef: RefObject<HTMLDivElement | null>;
 }
 
-function PartnerIdCard({ partner, businessName, docRef }: { partner: Partner; businessName: string; docRef: RefObject<HTMLDivElement | null> }) {
+// পার্টনার আইডি কার্ড (2026-12-22): বুকে লাগানোর লম্বা খাড়া কার্ড
+// (CR80 খাড়া অনুপাত ৫৪×৮৬), দুইটা ডিজাইন — যেকোনো একটা বেছে প্রিন্ট।
+// দুই পাশ একসাথে আসে: সামনে মৌলিক পরিচয়, পেছনে দিকনির্দেশনা ও
+// প্রয়োজনীয় তথ্য। ছবির নিচে নাম ও পদবি ইংরেজিতে। আইডি নম্বর
+// পুরো কার্ডে একবারই। নোট কার্ডে আসে না। PDF/PNG/শেয়ার আগের মতোই
+// এই পুরো অংশটা (দুই পাশ) ধরে হয়।
+export type IdCardDesign = 1 | 2;
+
+function PartnerIdCard({ partner, businessName, design, docRef }: {
+  partner: Partner; businessName: string; design: IdCardDesign;
+  docRef: RefObject<HTMLDivElement | null>;
+}) {
   const depot = partnerIsDepot(partner);
+  const navy = design === 1;
+  const headBg = navy ? 'bg-da-depotNavy' : 'bg-emerald-800';
+  const accentText = navy ? 'text-da-depotBlue' : 'text-emerald-700';
+  const photo = partner.image_url
+    ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
+    : <User size={52} className="text-slate-400" />;
+  const cardClass = 'relative w-[300px] h-[478px] shrink-0 bg-white text-slate-900 rounded-[18px] overflow-hidden border border-slate-300 shadow-md flex flex-col';
   return (
-    <div ref={docRef} className="bg-white text-slate-900 w-full max-w-[520px] mx-auto rounded-2xl overflow-hidden border-2 border-da-depotNavy shadow-md" style={{ fontFamily: 'inherit' }}>
-      <div className="bg-da-depotNavy text-white px-4 py-3 text-center">
-        <p className="text-base font-black leading-tight break-words">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
-        <p className="text-[11px] font-bold text-cyan-200 mt-0.5">পার্টনার আইডি কার্ড — {depot ? 'ডিপো' : 'দোকান (সাধারণ)'}</p>
-      </div>
-      <div className="p-4 flex gap-4">
-        <div className="w-24 shrink-0 text-center">
-          <div className="w-24 h-28 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400">
-            {partner.image_url
-              ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
-              : <User size={40} />}
-          </div>
-          <p className="text-[11px] font-black text-da-depotNavy mt-1.5 break-all">{partnerIdNumber(partner)}</p>
+    <div ref={docRef} className="bg-white w-full flex flex-wrap justify-center gap-4 p-3" style={{ fontFamily: 'inherit' }}>
+      {/* ===== সামনের পাশ ===== */}
+      <div className={cardClass}>
+        <div className={`${headBg} text-white px-4 pt-4 pb-8 text-center relative`}>
+          <p className="text-[15px] font-black leading-tight break-words">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
+          <p className="text-[11px] font-bold text-white/85 mt-1">পার্টনার আইডি কার্ড • {depot ? 'ডিপো' : 'দোকান'}</p>
+          {design === 2 && <div className="absolute bottom-0 inset-x-0 h-1.5 bg-amber-400" />}
         </div>
-        <div className="flex-1 min-w-0">
-          <h3 className="text-lg font-black leading-tight break-words">{partner.name}</h3>
-          <p className="text-xs font-bold text-emerald-700 mt-0.5 break-words">{partner.position || 'পদ দেওয়া হয়নি'}</p>
-          <div className="mt-2">
-            <InfoRow label="পার্টনার আইডি" value={partnerIdNumber(partner)} />
-            <InfoRow label="পার্টনার আইডি" value={partnerIdNumber(partner)} />
-            <InfoRow label="মোবাইল" value={[partner.phone, partner.phone_2].filter(Boolean).join(' / ')} />
-            <InfoRow label="ইমেইল" value={partner.email} />
-            <InfoRow label="ঠিকানা" value={partner.address} />
-            <InfoRow label="এনআইডি" value={partner.nid} />
+        <div className="flex flex-col items-center px-4 -mt-6">
+          <div className={`w-[118px] h-[140px] rounded-2xl border-4 ${navy ? 'border-da-depotNavy' : 'border-emerald-800'} bg-slate-50 overflow-hidden flex items-center justify-center shadow`}>
+            {photo}
           </div>
+          {/* ছবির নিচে নাম ও পদবি ইংরেজিতে */}
+          <h3 className="text-[19px] font-black leading-tight text-center mt-2.5 break-words" lang="en">{englishNameOf(partner)}</h3>
+          <p className={`text-[13px] font-bold text-center mt-0.5 break-words ${accentText}`} lang="en">{englishPositionOf(partner)}</p>
+        </div>
+        <div className="px-5 mt-4 flex flex-col gap-1.5 text-[12px]">
+          <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">আইডি নম্বর</span><span className="font-black tracking-wide">{partnerIdNumber(partner)}</span></p>
+          <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">মোবাইল</span><span className="font-bold text-right break-all">{[partner.phone, partner.phone_2].filter(Boolean).join(' / ') || 'দেওয়া হয়নি'}</span></p>
+          {partner.email && <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">ইমেইল</span><span className="font-bold text-right break-all">{partner.email}</span></p>}
+        </div>
+        <div className="mt-auto px-5 pb-4">
+          <div className={`h-1 rounded-full ${navy ? 'bg-da-depotBlue' : 'bg-emerald-600'}`} />
+          <p className="text-center text-[11px] font-bold text-slate-500 mt-2">{depot ? 'ডিপো' : 'দোকান'} পার্টনার</p>
         </div>
       </div>
-      <div className="px-4 pb-3 flex justify-between items-end gap-4">
-        <p className="text-[11px] text-slate-500">এই কার্ডটি অ্যাপ থেকে তৈরি</p>
-        <div className="text-center shrink-0">
-          <div className="border-t border-slate-400 pt-1 text-[11px] font-bold text-slate-600 px-3">ব্যবসার পক্ষে স্বাক্ষর</div>
+
+      {/* ===== পেছনের পাশ ===== */}
+      <div className={cardClass}>
+        <div className={`${headBg} text-white px-4 py-3 text-center relative`}>
+          <p className="text-[13px] font-black leading-tight break-words">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
+          {design === 2 && <div className="absolute bottom-0 inset-x-0 h-1.5 bg-amber-400" />}
+        </div>
+        <div className="px-5 py-4 flex flex-col gap-3 text-[12px] leading-relaxed">
+          <div>
+            <p className={`font-black text-[12px] mb-1 ${accentText}`}>ঠিকানা</p>
+            <p className="font-bold text-slate-700 break-words">{partner.address || 'দেওয়া হয়নি'}</p>
+          </div>
+          {partner.nid && (
+            <div>
+              <p className={`font-black text-[12px] mb-1 ${accentText}`}>এনআইডি নম্বর</p>
+              <p className="font-bold text-slate-700 break-all">{partner.nid}</p>
+            </div>
+          )}
+          {(partner.nominee_name || partner.nominee_mobile) && (
+            <div>
+              <p className={`font-black text-[12px] mb-1 ${accentText}`}>জরুরি যোগাযোগ</p>
+              <p className="font-bold text-slate-700 break-words">
+                {[partner.nominee_name, partner.nominee_mobile].filter(Boolean).join(' • ')}
+              </p>
+            </div>
+          )}
+          <div>
+            <p className={`font-black text-[12px] mb-1 ${accentText}`}>দিকনির্দেশনা</p>
+            <ul className="list-disc pl-4 font-bold text-slate-700 flex flex-col gap-1">
+              <li>কার্ডটি সব সময় সঙ্গে রাখুন ও প্রয়োজনে দেখান।</li>
+              <li>কার্ড হারিয়ে গেলে বা নষ্ট হলে সঙ্গে সঙ্গে ব্যবসার দায়িত্বশীলকে জানান।</li>
+              <li>এই কার্ড অন্য কাউকে ব্যবহার করতে দেওয়া যাবে না।</li>
+              <li>কার্ড পেয়ে থাকলে উপরের মোবাইল নম্বরে যোগাযোগ করুন।</li>
+            </ul>
+          </div>
+        </div>
+        <div className="mt-auto px-5 pb-5 flex justify-between items-end gap-4">
+          <p className="text-[11px] text-slate-500">এই কার্ডটি অ্যাপ থেকে তৈরি</p>
+          <div className="text-center shrink-0">
+            <div className="border-t border-slate-400 pt-1 text-[11px] font-bold text-slate-600 px-2">ব্যবসার পক্ষে স্বাক্ষর</div>
+          </div>
         </div>
       </div>
     </div>
@@ -304,7 +414,7 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, modeLabel, bus
         </div>
         <div className="flex-1 min-w-0">
           <h3 className="text-lg font-black leading-tight">{partner.name}</h3>
-          <p className="text-xs font-bold text-emerald-700 mt-0.5">{partner.position || 'পদ দেওয়া হয়নি'}</p>
+          <p className="text-xs font-bold text-emerald-700 mt-0.5">{partner.position ? labelBn(partner.position) : 'পদ দেওয়া হয়নি'}</p>
           <div className="mt-2">
             <InfoRow label="মোবাইল" value={[partner.phone, partner.phone_2].filter(Boolean).join(' / ')} />
             <InfoRow label="ইমেইল" value={partner.email} />
@@ -370,8 +480,8 @@ function PartnerDocument({ partner, metrics, totalBusinessProfit, modeLabel, bus
               {txs.map(tx => (
                 <tr key={tx.id}>
                   <td className="border border-slate-200 p-1.5 whitespace-nowrap">{tx.date ? formatDate(tx.date) : 'তারিখ নেই'}</td>
-                  <td className="border border-slate-200 p-1.5">{tx.note || (tx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</td>
-                  <td className="border border-slate-200 p-1.5">{paymentMethodLabel(tx.payment_method)}</td>
+                  <td className="border border-slate-200 p-1.5">{txTitle(tx)}{txNote(tx) ? <span className="block text-slate-500">নোট: {txNote(tx)}</span> : null}</td>
+                  <td className="border border-slate-200 p-1.5">{paymentMethodLabel(tx.payment_method, tx.bank_name)}</td>
                   <td className={`border border-slate-200 p-1.5 text-right font-bold ${tx.amount > 0 ? 'text-emerald-700' : 'text-red-600'}`}>
                     {tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}
                   </td>
@@ -423,22 +533,21 @@ export default function PartnersPage({ onBack }: Props) {
   const [txConfirmation, setTxConfirmation] = useState<TxConfirmation | null>(null);
   const [documentSnapshot, setDocumentSnapshot] = useState<PartnerSnapshot | null>(null);
   const [docView, setDocView] = useState<'document' | 'idcard'>('document');
+  const [idCardDesign, setIdCardDesign] = useState<IdCardDesign>(1);
   const [pendingExport, setPendingExport] = useState<ExportKind | null>(null);
   const [txType, setTxType] = useState<TxType>('investment');
 
   const emptyPartnerForm = {
-    name: '', phone: '', phone_2: '', address: '', initialInvestment: '',
-    position: '', email: '', nid: '',
+    name: '', name_en: '', phone: '', phone_2: '', address: '', initialInvestment: '',
+    position: '', position_en: '', email: '', nid: '', note: '',
     nominee_name: '', nominee_mobile: '', nominee_address: '', nominee_nid: '', partnerMode: 'depot' as 'depot' | 'shop',
   };
   const [partnerForm, setPartnerForm] = useState(emptyPartnerForm);
-  const [txForm, setTxForm] = useState({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+  const [txForm, setTxForm] = useState({ amount: '', date: todayLocalDate(), payment_method: 'cash', bank_name: '', note: '' });
   const [partnerImage, setPartnerImage] = useState<File | null>(null);
   const [nomineeImage, setNomineeImage] = useState<File | null>(null);
-  const [partnerDoc, setPartnerDoc] = useState<File | null>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [partnerDocs, setPartnerDocs] = useState<File[]>([]);
   const nomineeImageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLDivElement | null>(null);
   const duplicateWarnedRef = useRef<string>('');
 
@@ -464,6 +573,10 @@ export default function PartnersPage({ onBack }: Props) {
           ...p,
           phone_2: p.phone_2 || '',
           position: p.position || '',
+          name_en: p.name_en || '',
+          position_en: p.position_en || '',
+          note: p.note || '',
+          documents: p.documents || [],
           email: p.email || '',
           nid: p.nid || '',
           nominee_name: p.nominee_name || '',
@@ -640,7 +753,7 @@ export default function PartnersPage({ onBack }: Props) {
     setPartnerForm({ ...emptyPartnerForm, partnerMode: isDepotMode ? 'depot' : 'shop' });
     setPartnerImage(null);
     setNomineeImage(null);
-    setPartnerDoc(null);
+    setPartnerDocs([]);
     setIsAddModalOpen(true);
   };
 
@@ -648,13 +761,16 @@ export default function PartnersPage({ onBack }: Props) {
     setSelectedPartner(partner);
     setPartnerForm({
       name: partner.name || '',
+      name_en: partner.name_en || '',
       phone: partner.phone || '',
       phone_2: partner.phone_2 || '',
       address: partner.address || '',
       initialInvestment: partner.initial_capital?.toString() || '0',
       position: partner.position || '',
+      position_en: partner.position_en || '',
       email: partner.email || '',
       nid: partner.nid || '',
+      note: partner.note || '',
       nominee_name: partner.nominee_name || '',
       nominee_mobile: partner.nominee_mobile || '',
       nominee_address: partner.nominee_address || '',
@@ -664,7 +780,7 @@ export default function PartnersPage({ onBack }: Props) {
     setIsEditing(true);
     setPartnerImage(null);
     setNomineeImage(null);
-    setPartnerDoc(null);
+    setPartnerDocs([]);
     setIsAddModalOpen(true);
   };
 
@@ -718,18 +834,17 @@ export default function PartnersPage({ onBack }: Props) {
 
         let uploadedImageUrl = selectedPartner?.image_url || '';
         let uploadedNomineePhotoUrl = selectedPartner?.nominee_photo_url || '';
-        let uploadedDocKey = selectedPartner?.document_url || '';
+        // ডকুমেন্ট একাধিক (2026-12-22): আগেরগুলোর সঙ্গে নতুনগুলো যোগ হয়।
+        const existingDocs = wasEditing && selectedPartner ? partnerDocuments(selectedPartner) : [];
+        let allDocs = existingDocs;
 
         if (partnerImage) uploadedImageUrl = await uploadImageToSupabase(partnerImage, 'partners');
         if (nomineeImage) uploadedNomineePhotoUrl = await uploadImageToSupabase(nomineeImage, 'partner_nominees');
-        if (partnerDoc) {
-          if (partnerDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(partnerDoc);
-            uploadedDocKey = fileKey;
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(partnerDoc, 'partner_docs');
-          }
+        if (partnerDocs.length) {
+          const newKeys = await uploadDocumentFiles(partnerDocs, 'partner_docs');
+          allDocs = [...existingDocs, ...newKeys];
         }
+        const uploadedDocKey = allDocs[0] || '';
 
         const partnerData: Record<string, any> = {
           name: partnerForm.name.trim(),
@@ -737,6 +852,10 @@ export default function PartnersPage({ onBack }: Props) {
           phone_2: partnerForm.phone_2.trim(),
           address: partnerForm.address.trim(),
           position: partnerForm.position.trim() || null,
+          name_en: partnerForm.name_en.trim() || null,
+          position_en: partnerForm.position_en.trim() || null,
+          note: partnerForm.note.trim() || null,
+          documents: allDocs,
           email: partnerForm.email.trim() || null,
           nid: partnerForm.nid.trim() || null,
           nominee_name: partnerForm.nominee_name.trim() || null,
@@ -758,17 +877,24 @@ export default function PartnersPage({ onBack }: Props) {
         // insert/update-এর returned row-ই আসল পরিচয় — fake id
         // (new-<timestamp>) দিয়ে পরে লেনদেন বসালে তা কোনো আসল
         // পার্টনারের সঙ্গে মিলত না। 0 row ফিরলে সেভ হয়নি ধরা হয়।
-        let saveAttempt = wasEditing && selectedPartner
-          ? await supabase.from('partners').update(partnerData).eq('id', selectedPartner.id).select('*')
-          : await supabase.from('partners').insert([partnerData]).select('*');
-        if (saveAttempt.error && isMissingColumnError(saveAttempt.error, ['is_depot'])) {
-          // SQL ১৫ চালানো না থাকলে মোডের ঘর ছাড়াই সেভ — পার্টনার
-          // হারাবে না; SQL ১৫ চালালে মোড আলাদা হবে।
-          const { is_depot: _dropped, ...withoutMode } = partnerData;
+        // SQL ১৬/১৭ চালানো না থাকলে ওই ঘরগুলো বাদ দিয়ে সেভ — পার্টনার
+        // হারাবে না; কোন ঘর বাদ গেল তা বার্তায় জানানো হয়।
+        const droppableCols = ['is_depot', 'name_en', 'position_en', 'note', 'documents'];
+        const payload: Record<string, any> = { ...partnerData };
+        const droppedCols: string[] = [];
+        let saveAttempt: any = null;
+        for (let attempt = 0; attempt < droppableCols.length + 1; attempt++) {
           saveAttempt = wasEditing && selectedPartner
-            ? await supabase.from('partners').update(withoutMode).eq('id', selectedPartner.id).select('*')
-            : await supabase.from('partners').insert([withoutMode]).select('*');
-          if (!saveAttempt.error) showToast('পার্টনার সেভ হয়েছে, তবে মোড আলাদা করতে SQL ১৬ চালাতে হবে।', 'error');
+            ? await supabase.from('partners').update(payload).eq('id', selectedPartner.id).select('*')
+            : await supabase.from('partners').insert([payload]).select('*');
+          if (!saveAttempt.error) break;
+          const missing = droppableCols.find(c => c in payload && isMissingColumnError(saveAttempt.error, [c]));
+          if (!missing) break;
+          droppedCols.push(missing);
+          delete payload[missing];
+        }
+        if (!saveAttempt.error && droppedCols.length) {
+          showToast(`পার্টনার সেভ হয়েছে, তবে ${droppedCols.includes('is_depot') ? 'মোড আলাদা করতে SQL ১৬' : 'ইংরেজি নাম/পদবি, নোট ও একাধিক ডকুমেন্ট রাখতে SQL ১৮'} চালাতে হবে।`, 'error');
         }
         const { data: savedRows, error: saveErr } = saveAttempt;
         if (saveErr) throw saveErr;
@@ -784,6 +910,10 @@ export default function PartnersPage({ onBack }: Props) {
           phone_2: partnerData.phone_2,
           address: partnerData.address,
           position: partnerData.position,
+          name_en: partnerData.name_en,
+          position_en: partnerData.position_en,
+          note: partnerData.note,
+          documents: allDocs,
           email: partnerData.email,
           nid: partnerData.nid,
           nominee_name: partnerData.nominee_name,
@@ -814,6 +944,9 @@ export default function PartnersPage({ onBack }: Props) {
           phone_2: partnerForm.phone_2.trim(),
           address: partnerForm.address.trim(),
           position: partnerForm.position.trim(),
+          name_en: partnerForm.name_en.trim(),
+          position_en: partnerForm.position_en.trim(),
+          note: partnerForm.note.trim(),
           email: partnerForm.email.trim(),
           nid: partnerForm.nid.trim(),
           nominee_name: partnerForm.nominee_name.trim(),
@@ -828,16 +961,21 @@ export default function PartnersPage({ onBack }: Props) {
           image_url: partnerImage
             ? URL.createObjectURL(partnerImage)
             : (wasEditing && selectedPartner ? selectedPartner.image_url || '' : ''),
-          document_url: partnerDoc
-            ? (partnerDoc.type === 'application/pdf' ? 'dummy-pdf-key' : URL.createObjectURL(partnerDoc))
-            : (wasEditing && selectedPartner ? selectedPartner.document_url || '' : ''),
+          documents: [
+            ...(wasEditing && selectedPartner ? partnerDocuments(selectedPartner) : []),
+            ...partnerDocs.map(f => f.type === 'application/pdf' ? 'dummy-pdf-key' : URL.createObjectURL(f)),
+          ],
+          document_url: (wasEditing && selectedPartner ? selectedPartner.document_url || '' : '')
+            || (partnerDocs[0] ? (partnerDocs[0].type === 'application/pdf' ? 'dummy-pdf-key' : URL.createObjectURL(partnerDocs[0])) : ''),
           is_depot: partnerForm.partnerMode === 'depot',
           transactions: wasEditing && selectedPartner ? selectedPartner.transactions || [] : [],
         };
         savedPartner = base;
         demoUpsertPartner({
           id: base.id, name: base.name, phone: base.phone, phone_2: base.phone_2,
-          address: base.address, position: base.position, email: base.email, nid: base.nid,
+          address: base.address, position: base.position, name_en: base.name_en,
+          position_en: base.position_en, note: base.note, documents: base.documents,
+          email: base.email, nid: base.nid,
           nominee_name: base.nominee_name, nominee_mobile: base.nominee_mobile,
           nominee_address: base.nominee_address, nominee_nid: base.nominee_nid,
           nominee_photo_url: base.nominee_photo_url,
@@ -867,7 +1005,7 @@ export default function PartnersPage({ onBack }: Props) {
 
   const openTxModal = (type: TxType) => {
     setTxType(type);
-    setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+    setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', bank_name: '', note: '' });
     setIsTxModalOpen(true);
   };
 
@@ -881,6 +1019,7 @@ export default function PartnersPage({ onBack }: Props) {
     if (!txForm.date) return showToast('তারিখ দিন', 'error');
     if (txForm.date > todayLocalDate()) return showToast('ভবিষ্যৎ তারিখে লেনদেন বসানো যাবে না', 'error');
     if (!txForm.payment_method) return showToast('মাধ্যম বেছে নিন', 'error');
+    if (txForm.payment_method === 'bank' && !txForm.bank_name.trim()) return showToast('কোন ব্যাংক তা বেছে নিন', 'error');
 
     const currentMetrics = metricsOf(selectedPartner);
     if (txType === 'withdrawal' && txAmount > currentMetrics.balance) {
@@ -893,11 +1032,15 @@ export default function PartnersPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       const finalAmount = txType === 'investment' ? txAmount : -txAmount;
-      const noteText = txForm.note.trim() || (txType === 'investment' ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন');
+      // নোট নোটের জায়গাতেই থাকে (2026-12-22): না দিলে খালি —
+      // শিরোনাম সবসময় লেনদেনের ধরন (বিনিয়োগ/উত্তোলন) থেকে আসে।
+      const noteText = txForm.note.trim();
+      const bankName = txForm.payment_method === 'bank' ? txForm.bank_name.trim() : '';
       // সেভ-পরবর্তী অবস্থা — WhatsApp প্রম্পটের ব্যালান্স এখান থেকে হিসাব হবে।
       let savedPartner: Partner | null = null;
       let savedPartners: Partner[] = partners;
       let paymentMethodUnsaved = false;
+      let bankNameUnsaved = false;
 
       if (isDemoMode) {
         const savedTx = demoRecordPartnerTx({
@@ -906,6 +1049,7 @@ export default function PartnersPage({ onBack }: Props) {
           note: noteText,
           date: txForm.date,
           paymentMethod: txForm.payment_method,
+          bankName,
           isDepot: currentUiMode === 'depot',
         });
         const newTx: Transaction = {
@@ -914,6 +1058,7 @@ export default function PartnersPage({ onBack }: Props) {
           date: txForm.date,
           note: noteText,
           payment_method: txForm.payment_method,
+          bank_name: bankName || null,
         };
         const updatedPartner = {
           ...selectedPartner,
@@ -939,9 +1084,11 @@ export default function PartnersPage({ onBack }: Props) {
           transaction_date: txForm.date,
           date: txForm.date,
           payment_method: txForm.payment_method,
+          bank_name: bankName || null,
         };
         if (!payload.business_id) delete payload.business_id;
-        const droppable = ['business_id', 'type', 'date', 'transaction_date', 'payment_method'];
+        if (!payload.bank_name) delete payload.bank_name;
+        const droppable = ['bank_name', 'business_id', 'type', 'date', 'transaction_date', 'payment_method'];
         let txErr: any = null;
         let checkStage = 0;
         for (let attempt = 0; attempt < 10; attempt++) {
@@ -955,6 +1102,7 @@ export default function PartnersPage({ onBack }: Props) {
             || msg.match(/'([a-z_]+)' column/i)?.[1];
           if (missingCol && droppable.includes(missingCol) && missingCol in payload) {
             if (missingCol === 'payment_method') paymentMethodUnsaved = true;
+            if (missingCol === 'bank_name') bankNameUnsaved = true;
             delete payload[missingCol];
             continue;
           }
@@ -963,6 +1111,7 @@ export default function PartnersPage({ onBack }: Props) {
             // কোন কলাম তা বোঝা যায়নি — ঐচ্ছিক কলাম একে একে বাদ।
             const col = droppable.find(c => c in payload)!;
             if (col === 'payment_method') paymentMethodUnsaved = true;
+            if (col === 'bank_name') bankNameUnsaved = true;
             delete payload[col];
             continue;
           }
@@ -1007,19 +1156,19 @@ export default function PartnersPage({ onBack }: Props) {
           const localPartner = {
             ...selectedPartner,
             transactions: sortTransactions([
-              { id: `saved-${Date.now()}`, amount: finalAmount, date: txForm.date, note: noteText, payment_method: txForm.payment_method },
+              { id: `saved-${Date.now()}`, amount: finalAmount, date: txForm.date, note: noteText, payment_method: txForm.payment_method, bank_name: bankName || null },
               ...(selectedPartner.transactions || []),
             ]),
           };
           setIsTxModalOpen(false);
-          setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
+          setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', bank_name: '', note: '' });
           showToast(`লেনদেন সেভ হয়েছে${paymentMethodUnsaved ? `, তবে মাধ্যম (${paymentMethodLabel(txForm.payment_method)}) আলাদা ঘরে সংরক্ষণ হয়নি — নোটে লেখা আছে; SQL ১৩ চালালে ঠিক হবে` : ''}, তবে তালিকা রিফ্রেশ হয়নি — পেজ আবার খুলুন। আবার সেভ চাপবেন না।`, 'error');
           if (normalizeWaNumber(localPartner.phone) || normalizeWaNumber(localPartner.phone_2)) {
             setTxConfirmation({
               partner: localPartner,
               partners: partners.map(p => p.id === localPartner.id ? localPartner : p),
               type: txType, amount: txAmount, date: txForm.date,
-              paymentMethod: txForm.payment_method, note: noteText,
+              paymentMethod: txForm.payment_method, bankName, note: noteText,
             });
           }
           void fetchData();
@@ -1037,15 +1186,15 @@ export default function PartnersPage({ onBack }: Props) {
         void fetchData();
       }
       setIsTxModalOpen(false);
-      setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', note: '' });
-      showToast(`${txType === 'investment' ? 'বিনিয়োগ সেভ হয়েছে!' : 'উত্তোলন সেভ হয়েছে!'}${paymentMethodUnsaved ? ` তবে মাধ্যম (${paymentMethodLabel(txForm.payment_method)}) আলাদা ঘরে সংরক্ষণ হয়নি — নোটে লেখা আছে; SQL ১৩ চালালে ঠিক হবে।` : ''}`);
+      setTxForm({ amount: '', date: todayLocalDate(), payment_method: 'cash', bank_name: '', note: '' });
+      showToast(`${txType === 'investment' ? 'বিনিয়োগ সেভ হয়েছে!' : 'উত্তোলন সেভ হয়েছে!'}${bankNameUnsaved ? ' তবে ব্যাংকের নাম সংরক্ষণ হয়নি — SQL ১৮ চালালে থাকবে।' : ''}${paymentMethodUnsaved ? ` তবে মাধ্যম (${paymentMethodLabel(txForm.payment_method, bankName)}) আলাদা ঘরে সংরক্ষণ হয়নি — নোটে লেখা আছে; SQL ১৩ চালালে ঠিক হবে।` : ''}`);
       // fix round 8 (F): মোবাইল নম্বর থাকলে WhatsApp আপডেটের প্রম্পট;
       // না থাকলে শুধু উপরের success বার্তাই যথেষ্ট (বোতাম নয়)।
       if (savedPartner && (normalizeWaNumber(savedPartner.phone) || normalizeWaNumber(savedPartner.phone_2))) {
         setTxConfirmation({
           partner: savedPartner, partners: savedPartners,
           type: txType, amount: txAmount, date: txForm.date,
-          paymentMethod: txForm.payment_method, note: noteText,
+          paymentMethod: txForm.payment_method, bankName, note: noteText,
         });
       }
     } catch (error: any) {
@@ -1112,7 +1261,7 @@ export default function PartnersPage({ onBack }: Props) {
     const lines = [
       `আসসালামু আলাইকুম ${partner.name},`,
       businessName ? `${businessName} থেকে আপনার পার্টনার হিসাবের আপডেট:` : 'আপনার পার্টনার হিসাবের আপডেট:',
-      partner.position ? `পদ: ${partner.position}` : '',
+      partner.position ? `পদ: ${labelBn(partner.position)}` : '',
       `মোট বিনিয়োগকৃত মূলধন: ${moneyText(m.capital)}`,
       `মূলধন-অনুপাত: ${percentText(m.ratioPercent)} (এই মোডের সবার মোট মূলধন ${moneyText(m.totalCapital)})`,
       `মোট ব্যবসায়িক লাভ (${modeLabel} মোড, সব সময়): ${moneyText(totalBusinessProfit)}`,
@@ -1140,8 +1289,8 @@ export default function PartnersPage({ onBack }: Props) {
       `লেনদেনের ধরন: ${isInvestment ? 'বিনিয়োগ' : 'উত্তোলন'}`,
       `পরিমাণ: ${moneyText(conf.amount)}`,
       `তারিখ: ${formatDate(conf.date)}`,
-      `মাধ্যম: ${paymentMethodLabel(conf.paymentMethod)}`,
-      conf.note && conf.note !== (isInvestment ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন') ? `বিবরণ: ${conf.note}` : '',
+      `মাধ্যম: ${paymentMethodLabel(conf.paymentMethod, conf.bankName)}`,
+      conf.note ? `নোট: ${conf.note}` : '',
       `বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ): ${moneyText(m.balance)}`,
     ].filter(Boolean);
     window.open(`https://wa.me/${waNumber}?text=${encodeURIComponent(lines.join('\n'))}`, '_blank', 'noopener,noreferrer');
@@ -1331,7 +1480,7 @@ export default function PartnersPage({ onBack }: Props) {
             </div>
             <div className="mt-1"><InfoTip title="লাভের হিসাব" text={`ডিপো ও দোকান মোডের লাভ আলাদা হিসাব হয় — এখানে শুধু ${modeLabel} মোডের লাভ। ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ এই মোডের সবার মোট মূলধন)। ব্যালান্স = মূলধন + ${modeLabel} মোডের লাভের ভাগ − উত্তোলন; পার্টনার, মূলধন ও লাভ দুই মোডে সম্পূর্ণ আলাদা। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।`} /></div>
             {profitWarning && (
-              <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">{profitWarning}</p>
+              <p className="text-[11px] font-bold text-amber-800 flex items-center gap-1 mt-1.5">সতর্কতা <InfoTip title="সতর্কতা" text={profitWarning} /></p>
             )}
           </div>
         )}
@@ -1354,7 +1503,7 @@ export default function PartnersPage({ onBack }: Props) {
                     {partner.image_url ? <img src={partner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={40} />}
                   </div>
                   <h3 className="font-bold text-[15px] text-da-textDark truncate w-full leading-tight">{partner.name}</h3>
-                  <p className="text-[11px] font-bold text-da-depotBlue truncate w-full mt-0.5">{partner.position || partner.address || 'পদ দেওয়া হয়নি'}</p>
+                  <p className="text-[11px] font-bold text-da-depotBlue truncate w-full mt-0.5">{partner.position ? labelBn(partner.position) : (partner.address || 'পদ দেওয়া হয়নি')}</p>
                   <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-0.5 rounded-full border border-da-depotBlue/20 mt-1.5 flex items-center gap-1">
                     <Percent size={12} /> {percentText(m.ratioPercent)} মূলধন-অনুপাত
                   </span>
@@ -1390,7 +1539,7 @@ export default function PartnersPage({ onBack }: Props) {
                 </div>
                 <div className="min-w-0 flex-1">
                   <h2 className="font-bold text-lg leading-tight break-words">{selectedPartner.name}</h2>
-                  <p className="text-xs font-bold text-cyan-200 truncate">{selectedPartner.position || 'পদ দেওয়া হয়নি'}</p>
+                  <p className="text-xs font-bold text-cyan-200 truncate">{selectedPartner.position ? labelBn(selectedPartner.position) : 'পদ দেওয়া হয়নি'}</p>
                   <p className="text-[11px] text-cyan-100 truncate">
                     {selectedPartner.phone}{selectedPartner.phone_2 ? ` / ${selectedPartner.phone_2}` : ''}
                   </p>
@@ -1422,9 +1571,9 @@ export default function PartnersPage({ onBack }: Props) {
                   <span className="text-da-textMuted">{modeLabel} মোডের লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
                   <span className="text-da-textMuted">মোট উত্তোলন</span><span className="text-right text-da-red">{moneyText(selectedMetrics.withdrawalTotal)}</span>
                 </div>
-                <div className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 mt-2 text-[11px] leading-relaxed text-da-textDark">
-                  <p><b>{modeLabel} মোডের লাভের ভাগ</b> = {moneyText(totalBusinessProfit)} × ({moneyText(selectedMetrics.capital)} ÷ {moneyText(selectedMetrics.totalCapital)}) = <b>{moneyText(selectedMetrics.profitShare)}</b></p>
-                  <p><b>ব্যালান্স</b> = মূলধন {moneyText(selectedMetrics.capital)} + {modeLabel} মোডের লাভের ভাগ {moneyText(selectedMetrics.profitShare)} − উত্তোলন {moneyText(selectedMetrics.withdrawalTotal)} = <b>{moneyText(selectedMetrics.balance)}</b></p>
+                <div className="flex items-center gap-1 mt-1.5">
+                  <span className="text-[11px] font-bold text-da-textMuted">হিসাবের বিবরণ</span>
+                  <InfoTip title="হিসাবের বিবরণ" text={`${modeLabel} মোডের লাভের ভাগ = ${moneyText(totalBusinessProfit)} × (${moneyText(selectedMetrics.capital)} ÷ ${moneyText(selectedMetrics.totalCapital)}) = ${moneyText(selectedMetrics.profitShare)}\nব্যালান্স = মূলধন ${moneyText(selectedMetrics.capital)} + ${modeLabel} মোডের লাভের ভাগ ${moneyText(selectedMetrics.profitShare)} − উত্তোলন ${moneyText(selectedMetrics.withdrawalTotal)} = ${moneyText(selectedMetrics.balance)}`} />
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-2">
                   <button onClick={() => { setDocView('document'); openDocument({ partner: selectedPartner, partners }); }} className="bg-da-depotNavy text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition">
@@ -1442,16 +1591,23 @@ export default function PartnersPage({ onBack }: Props) {
               <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
                 <h3 className="font-bold text-xs text-da-textDark mb-1 flex items-center gap-1.5"><User size={14} /> পার্টনারের তথ্য</h3>
                 <div className="text-[11px] flex flex-col gap-1">
-                  <p className="flex items-center gap-1.5"><BadgeCheck size={13} className="text-da-textMuted" /> পদ: <b>{selectedPartner.position || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><BadgeCheck size={13} className="text-da-textMuted" /> পদ: <b>{selectedPartner.position ? labelBn(selectedPartner.position) : 'দেওয়া হয়নি'}</b></p>
                   <p className="flex items-center gap-1.5"><FileText size={13} className="text-da-textMuted" /> পার্টনার আইডি: <b>{partnerIdNumber(selectedPartner)}</b></p>
                   <p className="flex items-center gap-1.5 break-all"><Mail size={13} className="text-da-textMuted shrink-0" /> ইমেইল: <b>{selectedPartner.email || 'দেওয়া হয়নি'}</b></p>
                   <p className="flex items-center gap-1.5"><FileText size={13} className="text-da-textMuted" /> এনআইডি: <b>{selectedPartner.nid || 'দেওয়া হয়নি'}</b></p>
                   <p className="flex items-center gap-1.5"><MapPin size={13} className="text-da-textMuted shrink-0" /> ঠিকানা: <b>{selectedPartner.address || 'দেওয়া হয়নি'}</b></p>
                 </div>
-                {selectedPartner.document_url && (
-                  <button onClick={() => handleViewDocument(selectedPartner.document_url!)} disabled={loadingDocKey === selectedPartner.document_url} className="mt-2 text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-2 py-1.5 rounded border border-da-cardBorder flex items-center gap-1 active:scale-95 transition">
-                    {loadingDocKey === selectedPartner.document_url ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} আপলোড করা ডকুমেন্ট দেখুন
-                  </button>
+                {selectedPartner.note && (
+                  <p className="flex items-start gap-1.5 mt-1.5"><FileText size={13} className="text-da-textMuted shrink-0 mt-0.5" /> নোট: <b className="break-words">{selectedPartner.note}</b></p>
+                )}
+                {partnerDocuments(selectedPartner).length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {partnerDocuments(selectedPartner).map((doc, i) => (
+                      <button key={`${doc}-${i}`} onClick={() => handleViewDocument(doc)} disabled={loadingDocKey === doc} className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-2 py-1.5 rounded border border-da-cardBorder flex items-center gap-1 active:scale-95 transition">
+                        {loadingDocKey === doc ? <Loader2 size={10} className="animate-spin" /> : <ExternalLink size={10} />} ডকুমেন্ট {toBangla(i + 1)}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
 
@@ -1481,9 +1637,10 @@ export default function PartnersPage({ onBack }: Props) {
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${tx.amount > 0 ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>{tx.amount > 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}</div>
                       <div className="min-w-0">
-                        <p className="font-bold text-[11px] text-da-textDark truncate">{tx.note || (tx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</p>
+                        <p className="font-bold text-[11px] text-da-textDark truncate">{txTitle(tx)}</p>
+                        {txNote(tx) && <p className="text-[11px] text-da-textMuted truncate">নোট: {txNote(tx)}</p>}
                         <p className="text-[11px] text-da-textMuted mt-0.5 flex items-center gap-1">
-                          <CalendarDays size={10} /> {tx.date ? formatDate(tx.date) : 'তারিখ নেই'} • {paymentMethodLabel(tx.payment_method)}
+                          <CalendarDays size={10} /> {tx.date ? formatDate(tx.date) : 'তারিখ নেই'} • {paymentMethodLabel(tx.payment_method, tx.bank_name)}
                         </p>
                       </div>
                     </div>
@@ -1513,8 +1670,9 @@ export default function PartnersPage({ onBack }: Props) {
               <button onClick={() => setSelectedTx(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="p-4 flex flex-col gap-1.5 text-sm">
-              <p className="font-bold text-da-textDark">{selectedTx.note || (selectedTx.amount > 0 ? 'বিনিয়োগ' : 'উত্তোলন')}</p>
-              <p className="text-xs text-da-textMuted">{selectedTx.date ? formatDate(selectedTx.date) : 'তারিখ নেই'} • {paymentMethodLabel(selectedTx.payment_method)}</p>
+              <p className="font-bold text-da-textDark">{txTitle(selectedTx)}</p>
+              {txNote(selectedTx) && <p className="text-xs text-da-textMuted">নোট: {txNote(selectedTx)}</p>}
+              <p className="text-xs text-da-textMuted">{selectedTx.date ? formatDate(selectedTx.date) : 'তারিখ নেই'} • {paymentMethodLabel(selectedTx.payment_method, selectedTx.bank_name)}</p>
               <p className={`font-black text-lg ${selectedTx.amount > 0 ? 'text-green-600' : 'text-red-600'}`}>{selectedTx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(selectedTx.amount))}</p>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
@@ -1551,11 +1709,35 @@ export default function PartnersPage({ onBack }: Props) {
               <button onClick={() => setIsAddModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              <Field label="পার্টনারের নাম *">
-                <input type="text" value={partnerForm.name} onChange={e => setPartnerForm({ ...partnerForm, name: e.target.value })} className={inputClass} />
-              </Field>
+              {/* নিজের ছবি সবার উপরে প্রথমে (2026-12-22) */}
+              <PersonPhotoField label="পার্টনারের ছবি" file={partnerImage}
+                existingUrl={isEditing ? selectedPartner?.image_url : null}
+                onChange={setPartnerImage} />
 
-              <Field label="পার্টনার কোন মোডের?">
+              <NidScanField onResult={r => setPartnerForm(prev => ({
+                ...prev,
+                name: r.name || prev.name,
+                name_en: r.nameEn || prev.name_en,
+                nid: r.nid || prev.nid,
+                address: r.address || prev.address,
+              }))} />
+
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="পার্টনারের নাম *">
+                  <input type="text" value={partnerForm.name} onChange={e => setPartnerForm({ ...partnerForm, name: e.target.value })} className={inputClass} />
+                </Field>
+                <div>
+                  <FormLabel info="আইডি কার্ডে ছবির নিচে এই ইংরেজি নাম আসবে।">নাম (ইংরেজিতে)</FormLabel>
+                  <input type="text" lang="en" placeholder="e.g. Md. Rahmatullah" value={partnerForm.name_en} onChange={e => setPartnerForm({ ...partnerForm, name_en: e.target.value })} className={inputClass} />
+                </div>
+              </div>
+
+              <div>
+                <FormLabel info={isEditing && ((partnerForm.partnerMode === 'depot') !== isDepotMode)
+                  ? `সেভ করলে এই পার্টনার ${partnerForm.partnerMode === 'depot' ? 'ডিপো' : 'দোকান'} মোডে চলে যাবেন — মূলধন ও লেনদেনসহ। দোকান ও ডিপোর পার্টনার, মূলধন ও লাভ সম্পূর্ণ আলাদা হিসাব হয়।`
+                  : 'দোকান ও ডিপোর পার্টনার, মূলধন ও লাভ সম্পূর্ণ আলাদা হিসাব হয়।'}>
+                  পার্টনার কোন মোডের?
+                </FormLabel>
                 <div className="grid grid-cols-2 gap-2">
                   {([['depot', 'ডিপোর পার্টনার'], ['shop', 'দোকানের পার্টনার']] as const).map(([value, label]) => (
                     <button key={value} type="button" onClick={() => setPartnerForm({ ...partnerForm, partnerMode: value })}
@@ -1564,34 +1746,31 @@ export default function PartnersPage({ onBack }: Props) {
                     </button>
                   ))}
                 </div>
-                {isEditing && ((partnerForm.partnerMode === 'depot') !== isDepotMode) && (
-                  <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 mt-1 leading-relaxed">
-                    সেভ করলে এই পার্টনার {partnerForm.partnerMode === 'depot' ? 'ডিপো' : 'দোকান'} মোডে চলে যাবেন — মূলধন ও লেনদেনসহ।
-                  </p>
-                )}
-              </Field>
+              </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
-                <Field label="পদ (হাতে লিখুন)">
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="পদ">
                   <input type="text" placeholder="যেমন: ব্যবস্থাপনা পরিচালক" value={partnerForm.position} onChange={e => setPartnerForm({ ...partnerForm, position: e.target.value })} className={inputClass} />
                 </Field>
+                <div>
+                  <FormLabel info="আইডি কার্ডে ছবির নিচে এই ইংরেজি পদবি আসবে।">পদবি (ইংরেজিতে)</FormLabel>
+                  <input type="text" lang="en" placeholder="e.g. Managing Director" value={partnerForm.position_en} onChange={e => setPartnerForm({ ...partnerForm, position_en: e.target.value })} className={inputClass} />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 items-end">
                 <Field label="প্রারম্ভিক মূলধন (৳)">
                   <input type="number" inputMode="decimal" value={partnerForm.initialInvestment} onChange={e => setPartnerForm({ ...partnerForm, initialInvestment: e.target.value })} className={inputClass} />
                 </Field>
+                <div>
+                  <FormLabel info={`নিজের মূলধন ${moneyText(prospective.capital)}${prospective.existingInvestment > 0 ? ` (প্রারম্ভিক ${moneyText(prospective.initial)} + আগের বিনিয়োগ ${moneyText(prospective.existingInvestment)})` : ''} ÷ এই মোডের সবার মোট মূলধন ${moneyText(prospective.totalCapital)}। ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট ব্যবসায়িক লাভ × এই অনুপাত। অনুপাত হিসাব করা — হাতে বসাতে হয় না।`}>
+                    মূলধন-অনুপাত
+                  </FormLabel>
+                  <p className="font-black text-lg text-da-depotBlue border border-da-cardBorder bg-da-depotBg rounded-lg px-2 py-1">{percentText(prospective.ratioPercent)}</p>
+                </div>
               </div>
 
-              <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3">
-                <p className="text-[11px] font-bold text-da-textMuted">মূলধন-অনুপাত (হিসাব করা — হাতে বসাতে হয় না)</p>
-                <p className="font-black text-lg text-da-depotBlue mt-0.5">{percentText(prospective.ratioPercent)}</p>
-                <p className="text-[11px] leading-relaxed text-da-textDark mt-1">
-                  নিজের মূলধন {moneyText(prospective.capital)}
-                  {prospective.existingInvestment > 0 ? ` (প্রারম্ভিক ${moneyText(prospective.initial)} + আগের বিনিয়োগ ${moneyText(prospective.existingInvestment)})` : ''}
-                  {' '}÷ এই মোডের সবার মোট মূলধন {moneyText(prospective.totalCapital)}।
-                  {modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট ব্যবসায়িক লাভ × এই অনুপাত (ডিপো ও দোকান মোডের লাভ আলাদা)।
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <Field label="মোবাইল নম্বর ১">
                   <input type="tel" inputMode="numeric" placeholder="01XXXXXXXXX" value={partnerForm.phone} onChange={e => setPartnerForm({ ...partnerForm, phone: e.target.value })} className={inputClass} />
                 </Field>
@@ -1600,27 +1779,32 @@ export default function PartnersPage({ onBack }: Props) {
                 </Field>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <Field label="ইমেইল">
                   <input type="email" inputMode="email" placeholder="name@example.com" value={partnerForm.email} onChange={e => setPartnerForm({ ...partnerForm, email: e.target.value })} className={inputClass} />
                 </Field>
-                <Field label={isEditing ? 'এনআইডি নম্বর' : 'এনআইডি নম্বর *'}>
+                <div>
+                  <FormLabel info={isEditing && !partnerForm.nid.trim()
+                    ? 'এই পুরনো পার্টনারের এনআইডি দেওয়া হয়নি — সেভ আটকাবে না, তবে এনআইডি যোগ করে দেওয়া ভালো। নতুন পার্টনারের ক্ষেত্রে এনআইডি আবশ্যক।'
+                    : 'নতুন পার্টনারের ক্ষেত্রে এনআইডি নম্বর আবশ্যক।'}>
+                    {isEditing ? 'এনআইডি নম্বর' : 'এনআইডি নম্বর *'}
+                  </FormLabel>
                   <input type="text" inputMode="numeric" value={partnerForm.nid} onChange={e => setPartnerForm({ ...partnerForm, nid: e.target.value })} className={inputClass} />
-                  {isEditing && !partnerForm.nid.trim() && (
-                    <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5 mt-1 leading-relaxed">
-                      সতর্কতা: এই পুরনো পার্টনারের এনআইডি দেওয়া হয়নি — সেভ আটকাবে না, তবে এনআইডি যোগ করে দেওয়া ভালো।
-                    </p>
-                  )}
-                </Field>
+                </div>
               </div>
 
               <Field label="ঠিকানা">
                 <input type="text" value={partnerForm.address} onChange={e => setPartnerForm({ ...partnerForm, address: e.target.value })} className={inputClass} />
               </Field>
 
+              <div>
+                <FormLabel info="নোট শুধু প্রোফাইলে থাকবে — আইডি কার্ডে আসবে না।">নোট</FormLabel>
+                <textarea rows={2} value={partnerForm.note} onChange={e => setPartnerForm({ ...partnerForm, note: e.target.value })} className={inputClass} />
+              </div>
+
               <div className="border border-da-cardBorder rounded-xl p-3 flex flex-col gap-3 bg-da-depotBg/40">
-                <h3 className="font-bold text-xs text-da-textDark flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য (ঐচ্ছিক)</h3>
-                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+                <h3 className="font-bold text-xs text-da-textDark flex items-center gap-1.5"><Users size={14} /> নমিনির তথ্য</h3>
+                <div className="grid grid-cols-2 gap-2">
                   <Field label="নমিনির নাম">
                     <input type="text" value={partnerForm.nominee_name} onChange={e => setPartnerForm({ ...partnerForm, nominee_name: e.target.value })} className={inputClass} />
                   </Field>
@@ -1631,34 +1815,23 @@ export default function PartnersPage({ onBack }: Props) {
                 <Field label="নমিনির ঠিকানা">
                   <input type="text" value={partnerForm.nominee_address} onChange={e => setPartnerForm({ ...partnerForm, nominee_address: e.target.value })} className={inputClass} />
                 </Field>
-                <Field label="নমিনির এনআইডি">
-                  <input type="text" inputMode="numeric" value={partnerForm.nominee_nid} onChange={e => setPartnerForm({ ...partnerForm, nominee_nid: e.target.value })} className={inputClass} />
-                </Field>
+                <div className="grid grid-cols-2 gap-2 items-end">
+                  <Field label="নমিনির এনআইডি">
+                    <input type="text" inputMode="numeric" value={partnerForm.nominee_nid} onChange={e => setPartnerForm({ ...partnerForm, nominee_nid: e.target.value })} className={inputClass} />
+                  </Field>
+                  <button type="button" onClick={() => nomineeImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex items-center justify-center gap-1.5 text-da-textMuted bg-white">
+                    {nomineeImage || (isEditing && selectedPartner?.nominee_photo_url)
+                      ? <img src={nomineeImage ? URL.createObjectURL(nomineeImage) : selectedPartner!.nominee_photo_url!} alt="" className="w-6 h-6 rounded-full object-cover" />
+                      : <ImageIcon size={16} />}
+                    <span className="text-[11px] font-bold truncate">{nomineeImage ? nomineeImage.name : 'নমিনির ছবি'}</span>
+                  </button>
+                  <input type="file" ref={nomineeImageInputRef} onChange={e => setNomineeImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
+                </div>
               </div>
 
-              <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 mt-1">
-                <button onClick={() => imageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  {partnerImage || (isEditing && selectedPartner?.image_url)
-                    ? <img src={partnerImage ? URL.createObjectURL(partnerImage) : selectedPartner!.image_url!} alt="" className="w-10 h-10 rounded-full object-cover" />
-                    : <ImageIcon size={18} />}
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{partnerImage ? partnerImage.name : 'পার্টনারের ছবি'}</span>
-                </button>
-                <input type="file" ref={imageInputRef} onChange={e => setPartnerImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-
-                <button onClick={() => nomineeImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  {nomineeImage || (isEditing && selectedPartner?.nominee_photo_url)
-                    ? <img src={nomineeImage ? URL.createObjectURL(nomineeImage) : selectedPartner!.nominee_photo_url!} alt="" className="w-10 h-10 rounded-full object-cover" />
-                    : <ImageIcon size={18} />}
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{nomineeImage ? nomineeImage.name : 'নমিনির ছবি'}</span>
-                </button>
-                <input type="file" ref={nomineeImageInputRef} onChange={e => setNomineeImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-
-                <button onClick={() => docInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <FileText size={18} className={partnerDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{partnerDoc ? partnerDoc.name : 'ডকুমেন্ট (PDF)'}</span>
-                </button>
-                <input type="file" ref={docInputRef} onChange={e => setPartnerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
+              {/* ডকুমেন্ট সবার নিচে, একাধিক ফাইল (2026-12-22) */}
+              <DocumentFilesField files={partnerDocs} onChange={setPartnerDocs}
+                existingCount={isEditing && selectedPartner ? partnerDocuments(selectedPartner).length : 0} />
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               {isEditing && selectedPartner && <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>}
@@ -1680,10 +1853,10 @@ export default function PartnersPage({ onBack }: Props) {
             <div className="p-4 flex flex-col gap-3">
               <div className="bg-da-depotBg border border-da-cardBorder p-2 text-center rounded-lg">
                 <p className="text-[11px] text-da-textMuted font-bold">পার্টনার: {selectedPartner.name}</p>
-                <p className="text-[11px] font-black text-da-depotBlue mt-0.5">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ): {moneyText(selectedMetrics.balance)}</p>
-                {txType === 'withdrawal' && (
-                  <p className="text-[11px] font-bold text-da-red mt-0.5">সর্বোচ্চ উত্তোলন: {moneyText(Math.max(0, Math.floor(selectedMetrics.balance)))}</p>
-                )}
+                <p className="text-[11px] font-black text-da-depotBlue mt-0.5 flex items-center justify-center gap-1">
+                  বর্তমান ব্যালান্স: {moneyText(selectedMetrics.balance)}
+                  <InfoTip title="ব্যালান্স" text={`ব্যালান্সে ${modeLabel} মোডের লাভের ভাগ ধরা আছে।${txType === 'withdrawal' ? ` সর্বোচ্চ উত্তোলন: ${moneyText(Math.max(0, Math.floor(selectedMetrics.balance)))} — ব্যালান্সের বেশি উত্তোলন করা যাবে না।` : ''}`} />
+                </p>
               </div>
               <Field label="টাকার পরিমাণ *">
                 <input type="number" inputMode="decimal" value={txForm.amount} onChange={e => setTxForm({ ...txForm, amount: e.target.value })} placeholder="0" className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-lg font-bold outline-none focus:border-da-depotBlue" />
@@ -1700,7 +1873,12 @@ export default function PartnersPage({ onBack }: Props) {
                   </select>
                 </Field>
               </div>
-              <Field label="নোট (ঐচ্ছিক)">
+              {txForm.payment_method === 'bank' && (
+                <BankSelect value={txForm.bank_name}
+                  onChange={bank_name => setTxForm({ ...txForm, bank_name })}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
+              <Field label="নোট">
                 <input type="text" value={txForm.note} onChange={e => setTxForm({ ...txForm, note: e.target.value })} placeholder="লেনদেনের কারণ..." className="w-full bg-white border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
               </Field>
             </div>
@@ -1727,7 +1905,7 @@ export default function PartnersPage({ onBack }: Props) {
                 <p className="flex justify-between"><span className="text-da-textMuted">ধরন</span><span>{txConfirmation.type === 'investment' ? 'বিনিয়োগ' : 'উত্তোলন'}</span></p>
                 <p className="flex justify-between"><span className="text-da-textMuted">পরিমাণ</span><span>{moneyText(txConfirmation.amount)}</span></p>
                 <p className="flex justify-between"><span className="text-da-textMuted">তারিখ</span><span>{formatDate(txConfirmation.date)}</span></p>
-                <p className="flex justify-between"><span className="text-da-textMuted">মাধ্যম</span><span>{paymentMethodLabel(txConfirmation.paymentMethod)}</span></p>
+                <p className="flex justify-between"><span className="text-da-textMuted">মাধ্যম</span><span>{paymentMethodLabel(txConfirmation.paymentMethod, txConfirmation.bankName)}</span></p>
                 <p className="flex justify-between gap-2"><span className="text-da-textMuted">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ)</span><span className="text-da-depotBlue">{moneyText(metricsOf(txConfirmation.partner, txConfirmation.partners).balance)}</span></p>
               </div>
               <p className="text-[11px] text-da-textMuted font-bold mt-2.5 leading-relaxed">
@@ -1754,7 +1932,7 @@ export default function PartnersPage({ onBack }: Props) {
               </div>
               <h3 className="font-black text-base text-da-textDark">পার্টনার যোগ হয়েছে</h3>
               <p className="text-sm font-bold text-da-depotBlue mt-1">{confirmation.partner.name}</p>
-              <p className="text-[11px] text-da-textMuted font-bold">{confirmation.partner.position || 'পদ দেওয়া হয়নি'}{confirmation.partner.phone ? ` • ${confirmation.partner.phone}` : ''}</p>
+              <p className="text-[11px] text-da-textMuted font-bold">{confirmation.partner.position ? labelBn(confirmation.partner.position) : 'পদ দেওয়া হয়নি'}{confirmation.partner.phone ? ` • ${confirmation.partner.phone}` : ''}</p>
 
               <div className="bg-da-depotBg border border-da-cardBorder rounded-xl p-3 mt-3 text-left text-[11px] font-bold flex flex-col gap-1">
                 <p className="flex justify-between"><span className="text-da-textMuted">মূলধন</span><span>{moneyText(confirmationMetrics.capital)}</span></p>
@@ -1821,12 +1999,19 @@ export default function PartnersPage({ onBack }: Props) {
                 <button onClick={() => setDocView('document')} className={`py-1.5 rounded-lg font-bold text-[11px] ${docView === 'document' ? 'bg-white text-da-depotNavy' : 'bg-white/20 text-white'}`}>ডকুমেন্ট</button>
                 <button onClick={() => setDocView('idcard')} className={`py-1.5 rounded-lg font-bold text-[11px] ${docView === 'idcard' ? 'bg-white text-da-depotNavy' : 'bg-white/20 text-white'}`}>আইডি কার্ড</button>
               </div>
-              <InfoTip text="শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে ওই ফরম্যাটেই (PDF/PNG) ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।" />
+              {docView === 'idcard' && (
+                <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                  {([1, 2] as IdCardDesign[]).map(d => (
+                    <button key={d} onClick={() => setIdCardDesign(d)} className={`py-1.5 rounded-lg font-bold text-[11px] ${idCardDesign === d ? 'bg-amber-400 text-da-depotNavy' : 'bg-white/20 text-white'}`}>ডিজাইন {toBangla(d)}</button>
+                  ))}
+                </div>
+              )}
+              <InfoTip text="আইডি কার্ডে সামনে ও পেছনে — দুই পাশই একসাথে আসে; ডিজাইন ১ বা ২ বেছে PDF/PNG/শেয়ার করুন, প্রিন্ট করে দুই পাশ মিলিয়ে বুকে লাগানো যাবে। শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে ওই ফরম্যাটেই (PDF/PNG) ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।" />
             </div>
             <div className="flex-1 overflow-auto bg-slate-100 p-2 sm:p-4">
               <div className="w-full max-w-[760px] mx-auto shadow-md">
                 {docView === 'idcard' ? (
-                  <PartnerIdCard partner={documentSnapshot.partner} businessName={businessName} docRef={documentRef} />
+                  <PartnerIdCard partner={documentSnapshot.partner} businessName={businessName} design={idCardDesign} docRef={documentRef} />
                 ) : (
                 <PartnerDocument
                   partner={documentSnapshot.partner}

@@ -7,12 +7,13 @@ import {
   Map, Table, Users, Shield, Trash2,
   ChevronDown, ChevronRight, CheckSquare, Square, UserPlus, ExternalLink
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney, formatDate, friendlyErrorMessage, roleLabelBn, commissionTypeLabelBn } from '../../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, friendlyErrorMessage, roleLabelBn, commissionTypeLabelBn, labelBn } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { demoOfficers, demoOfficerTxRows, demoDeleteOfficerTx } from '../../lib/demoData';
-import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
+import { uploadImageToSupabase, uploadDocumentFiles, getUpstashFileUrl } from '../../lib/upload';
+import { PersonPhotoField, DocumentFilesField, NidScanField } from '../../components/FormKit';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import { PageHeader, InfoTip } from '../../components/ui';
@@ -73,7 +74,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
   // অফিসার ফর্ম স্টেট (Wave 2 (6e): পাসওয়ার্ড ফিল্ডটি ডেড ছিল — ইনসার্টে
   // কখনো যেত না, মডালেও ইনপুট ছিল না — তাই সরানো হয়েছে।)
   const [newOfficer, setNewOfficer] = useState({ 
-    name: '', phone: '', phone_2: '', designation: '', email: '', nid: '', area: '', target_amount: '', commission_rate: '', 
+    name: '', phone: '', phone_2: '', designation: '', email: '', nid: '', address: '', area: '', target_amount: '', commission_rate: '', 
     status: 'Active', commission_type: 'Officer Commission', role: 'Default Officer', 
     isAdvanced: false, company_access: 'All Companies', market_access: 'All Markets'
   });
@@ -82,14 +83,11 @@ export default function DepotOfficerPage({ onBack }: Props) {
   
   // আপলোড স্টেট
   const [officerImage, setOfficerImage] = useState<File | null>(null);
-  const [officerDoc, setOfficerDoc] = useState<File | null>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
+  const [officerDocs, setOfficerDocs] = useState<File[]>([]);
 
   const [editOfficerImage, setEditOfficerImage] = useState<File | null>(null);
-  const [editOfficerDoc, setEditOfficerDoc] = useState<File | null>(null);
+  const [editOfficerDocs, setEditOfficerDocs] = useState<File[]>([]);
   const editImageInputRef = useRef<HTMLInputElement>(null);
-  const editDocInputRef = useRef<HTMLInputElement>(null);
   
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
@@ -244,22 +242,14 @@ export default function DepotOfficerPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       let imageUrl = '';
-      let docKey = '';
+      let docKeys: string[] = [];
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — অফিসার সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (officerImage) imageUrl = await uploadImageToSupabase(officerImage, 'officers');
-        
-        if (officerDoc) {
-          if (officerDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(officerDoc);
-            docKey = fileKey;
-          } else {
-            // ধাপ ৫: ডকুমেন্টের ছবি documents-এ — প্রোফাইল ছবি বদলাবে না।
-            docKey = await uploadImageToSupabase(officerDoc, 'officer_docs');
-          }
-        }
+        // ডকুমেন্ট একাধিক (2026-12-22) — প্রোফাইল ছবি বদলাবে না।
+        if (officerDocs.length) docKeys = await uploadDocumentFiles(officerDocs, 'officer_docs');
 
-        const { error } = await supabase.from('employees').insert([{
+        const payload: Record<string, any> = {
           business_id: activeBusiness.id,
           name: newOfficer.name,
           phone: newOfficer.phone,
@@ -267,6 +257,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
           designation: newOfficer.designation.trim() || null,
           email: newOfficer.email.trim() || null,
           nid: newOfficer.nid.trim() || null,
+          address: newOfficer.address.trim() || null,
           // Wave 2 (6c): আগে এখানে সবসময় 'sr' লেখা হতো — এখন সিলেক্ট করা
           // রোলটাই সেভ হয়। ডেমো ডাটায় রোলের মান 'Default Officer'-এর মতো
           // নামই থাকে; employees.role-এ অন্য কোনো সীমা থাকলে insert-এর
@@ -278,11 +269,18 @@ export default function DepotOfficerPage({ onBack }: Props) {
           commission_type: newOfficer.commission_type,
           status: newOfficer.status,
           image_url: imageUrl,
-          documents: docKey ? [docKey] : [],
+          documents: docKeys,
           company_access: newOfficer.company_access,
           market_access: newOfficer.market_access,
           is_advanced: newOfficer.isAdvanced
-        }]);
+        };
+        let { error } = await supabase.from('employees').insert([payload]);
+        if (error && /address/i.test(String(error.message || ''))) {
+          // SQL ১৮ চালানো না থাকলে ঠিকানার ঘর ছাড়াই সেভ।
+          delete payload.address;
+          ({ error } = await supabase.from('employees').insert([payload]));
+          if (!error) showToast('অফিসার সেভ হয়েছে, তবে ঠিকানা রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
         await fetchOfficers();
       } else {
@@ -292,13 +290,13 @@ export default function DepotOfficerPage({ onBack }: Props) {
           commission_rate: Math.min(100, Math.max(0, Number(newOfficer.commission_rate) || 0)),
           designation: newOfficer.designation.trim(), email: newOfficer.email.trim(), nid: newOfficer.nid.trim(),
           image_url: officerImage ? URL.createObjectURL(officerImage) : '',
-          documents: officerDoc ? [officerDoc.name] : []
+          documents: officerDocs.map(f => f.name)
         };
         setOfficers([newO, ...officers]);
       }
       setIsAddModalOpen(false);
-      setNewOfficer({ name: '', phone: '', phone_2: '', designation: '', email: '', nid: '', area: '', target_amount: '', commission_rate: '', status: 'Active', commission_type: 'Officer Commission', role: 'Default Officer', isAdvanced: false, company_access: 'All Companies', market_access: 'All Markets' });
-      setOfficerImage(null); setOfficerDoc(null);
+      setNewOfficer({ name: '', phone: '', phone_2: '', designation: '', email: '', nid: '', address: '', area: '', target_amount: '', commission_rate: '', status: 'Active', commission_type: 'Officer Commission', role: 'Default Officer', isAdvanced: false, company_access: 'All Companies', market_access: 'All Markets' });
+      setOfficerImage(null); setOfficerDocs([]);
       showToast('নতুন অফিসার যোগ হয়েছে!');
     } catch (error: any) {
       showToast(officerSaveError(error), 'error');
@@ -311,7 +309,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
     if (e) e.stopPropagation();
     setSelectedOfficer(officer);
     setEditOfficerData({ ...officer });
-    setEditOfficerImage(null); setEditOfficerDoc(null);
+    setEditOfficerImage(null); setEditOfficerDocs([]);
     setIsEditingProfile(startEditing);
     setIsProfileModalOpen(true);
   };
@@ -322,27 +320,23 @@ export default function DepotOfficerPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       let imageUrl = selectedOfficer.image_url || '';
-      let docKey = selectedOfficer.documents?.[0] || '';
+      // আগের ডকুমেন্টের সঙ্গে নতুনগুলো যোগ হয় (2026-12-22)।
+      let docKeys: string[] = Array.isArray(selectedOfficer.documents) ? [...selectedOfficer.documents] : [];
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — অফিসার আপডেট করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (editOfficerImage) imageUrl = await uploadImageToSupabase(editOfficerImage, 'officers');
-        
-        if (editOfficerDoc) {
-          if (editOfficerDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(editOfficerDoc);
-            docKey = fileKey;
-          } else {
-            docKey = await uploadImageToSupabase(editOfficerDoc, 'officer_docs');
-          }
+        if (editOfficerDocs.length) {
+          docKeys = [...docKeys, ...(await uploadDocumentFiles(editOfficerDocs, 'officer_docs'))];
         }
 
-        const { error } = await supabase.from('employees').update({
+        const payload: Record<string, any> = {
           name: editOfficerData.name,
           phone: editOfficerData.phone,
           phone_2: editOfficerData.phone_2,
           designation: (editOfficerData.designation || '').trim() || null,
           email: (editOfficerData.email || '').trim() || null,
           nid: (editOfficerData.nid || '').trim() || null,
+          address: (editOfficerData.address || '').trim() || null,
           area: editOfficerData.area,
           target_amount: toMoney(editOfficerData.target_amount),
           commission_rate: Math.min(100, Math.max(0, Number(editOfficerData.commission_rate) || 0)),
@@ -352,19 +346,24 @@ export default function DepotOfficerPage({ onBack }: Props) {
           status: editOfficerData.status,
           commission_type: editOfficerData.commission_type,
           image_url: imageUrl,
-          documents: docKey ? [docKey] : []
-        }).eq('id', selectedOfficer.id);
-          
+          documents: docKeys
+        };
+        let { error } = await supabase.from('employees').update(payload).eq('id', selectedOfficer.id);
+        if (error && /address/i.test(String(error.message || ''))) {
+          delete payload.address;
+          ({ error } = await supabase.from('employees').update(payload).eq('id', selectedOfficer.id));
+          if (!error) showToast('আপডেট হয়েছে, তবে ঠিকানা রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
         await fetchOfficers();
-        setSelectedOfficer({ ...selectedOfficer, ...editOfficerData, image_url: imageUrl, documents: docKey ? [docKey] : [] });
+        setSelectedOfficer({ ...selectedOfficer, ...editOfficerData, image_url: imageUrl, documents: docKeys });
       } else {
         const updated = officers.map(o => o.id === selectedOfficer.id ? {
           ...o, ...editOfficerData,
           target_amount: toMoney(editOfficerData.target_amount),
           commission_rate: Math.min(100, Math.max(0, Number(editOfficerData.commission_rate) || 0)),
           image_url: editOfficerImage ? URL.createObjectURL(editOfficerImage) : o.image_url,
-          documents: editOfficerDoc ? [editOfficerDoc.name] : o.documents
+          documents: [...(o.documents || []), ...editOfficerDocs.map(f => f.name)]
         } : o);
         setOfficers(updated); setSelectedOfficer(updated.find(o => o.id === selectedOfficer.id));
       }
@@ -513,7 +512,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                           </div>
                         </div>
                         <div className="text-right shrink-0 pl-2 max-w-[35%]">
-                          {officer.designation && <p className="font-bold text-[11px] text-da-depotBlue truncate">{officer.designation}</p>}
+                          {officer.designation && <p className="font-bold text-[11px] text-da-depotBlue truncate">{labelBn(officer.designation)}</p>}
                           {officer.area && <p className="font-bold text-[11px] text-da-textMuted truncate">{officer.area}</p>}
                         </div>
                       </div>
@@ -547,10 +546,11 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 </div>
                 <h2 className="font-black text-lg text-da-textDark group-hover:text-da-depotBlue transition-colors">{selectedOfficer.name}</h2>
               </div>
-              {selectedOfficer.designation && <p className="text-sm font-bold text-da-depotBlue flex items-center gap-1 mt-1"><Briefcase size={12}/> {selectedOfficer.designation}</p>}
+              {selectedOfficer.designation && <p className="text-sm font-bold text-da-depotBlue flex items-center gap-1 mt-1"><Briefcase size={12}/> {labelBn(selectedOfficer.designation)}</p>}
               <p className="text-sm text-da-textMuted flex items-center gap-1 mt-1"><Phone size={12}/> {selectedOfficer.phone} {selectedOfficer.phone_2 ? ` / ${selectedOfficer.phone_2}` : ''}</p>
               {selectedOfficer.email && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1 break-all"><Mail size={12}/> {selectedOfficer.email}</p>}
               {selectedOfficer.nid && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><Hash size={12}/> এনআইডি: {selectedOfficer.nid}</p>}
+              {selectedOfficer.address && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><MapPin size={12}/> {selectedOfficer.address}</p>}
               {selectedOfficer.area && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><MapPin size={12}/> {selectedOfficer.area}</p>}
               <button onClick={() => openProfileModal(selectedOfficer, undefined, true)} className="mt-3 bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition"><Edit3 size={14}/> সম্পাদনা করুন</button>
               
@@ -635,6 +635,13 @@ export default function DepotOfficerPage({ onBack }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5">
+              <PersonPhotoField label="অফিসারের ছবি" file={officerImage} onChange={setOfficerImage} />
+              <NidScanField onResult={r => setNewOfficer(prev => ({
+                ...prev,
+                name: r.name || prev.name,
+                nid: r.nid || prev.nid,
+                address: r.address || prev.address,
+              }))} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">নাম <span className="text-da-red">*</span></label><input type="text" value={newOfficer.name} onChange={e => setNewOfficer({...newOfficer, name: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন ১ <span className="text-da-red">*</span></label><input type="tel" inputMode="numeric" value={newOfficer.phone} onChange={e => setNewOfficer({...newOfficer, phone: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -648,6 +655,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">এনআইডি (NID)</label><input type="text" inputMode="numeric" value={newOfficer.nid} onChange={e => setNewOfficer({...newOfficer, nid: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">Gmail</label><input type="email" inputMode="email" placeholder="name@gmail.com" value={newOfficer.email} onChange={e => setNewOfficer({...newOfficer, email: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+              <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={newOfficer.address} onChange={e => setNewOfficer({...newOfficer, address: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">স্ট্যাটাস</label><select value={newOfficer.status} onChange={e => setNewOfficer({...newOfficer, status: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue"><option value="Active">সক্রিয়</option><option value="Inactive">নিষ্ক্রিয়</option></select></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন রেট (%)</label><input type="number" value={newOfficer.commission_rate} onChange={e => setNewOfficer({...newOfficer, commission_rate: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -671,18 +679,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                <button onClick={() => imageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center text-da-textMuted hover:bg-da-depotBg transition">
-                  <ImageIcon size={18} className={officerImage ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{officerImage ? officerImage.name : 'অফিসারের ছবি'}</span>
-                </button>
-                <input type="file" ref={imageInputRef} onChange={e => setOfficerImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                <button onClick={() => docInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center text-da-textMuted hover:bg-da-depotBg transition">
-                  <FileText size={18} className={officerDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{officerDoc ? officerDoc.name : 'ডকুমেন্ট (PDF)'}</span>
-                </button>
-                <input type="file" ref={docInputRef} onChange={e => setOfficerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
+              <DocumentFilesField files={officerDocs} onChange={setOfficerDocs} />
             </div>
 
             <div className="p-2.5 bg-da-depotBg border-t border-da-cardBorder flex gap-2 shrink-0">
@@ -736,7 +733,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                       <Briefcase className="text-da-depotNavy" size={18} />
                       <div>
                         <p className="text-[11px] text-da-textMuted font-bold">পদবী</p>
-                        <p className="text-sm font-bold text-da-textDark">{selectedOfficer.designation || '—'}</p>
+                        <p className="text-sm font-bold text-da-textDark">{selectedOfficer.designation ? labelBn(selectedOfficer.designation) : '—'}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 bg-da-depotBg p-3 rounded-lg border border-da-cardBorder">
@@ -753,6 +750,15 @@ export default function DepotOfficerPage({ onBack }: Props) {
                         <p className="text-sm font-bold text-da-textDark">{selectedOfficer.nid || '—'}</p>
                       </div>
                     </div>
+                    {selectedOfficer.address && (
+                      <div className="flex items-center gap-3 bg-da-depotBg p-3 rounded-lg border border-da-cardBorder">
+                        <MapPin className="text-da-depotNavy" size={18} />
+                        <div>
+                          <p className="text-[11px] text-da-textMuted font-bold">ঠিকানা</p>
+                          <p className="text-sm font-bold text-da-textDark">{selectedOfficer.address}</p>
+                        </div>
+                      </div>
+                    )}
                     {selectedOfficer.area && (
                       <div className="flex items-center gap-3 bg-da-depotBg p-3 rounded-lg border border-da-cardBorder">
                         <MapPin className="text-da-depotNavy" size={18} />
@@ -792,6 +798,12 @@ export default function DepotOfficerPage({ onBack }: Props) {
                 </>
               ) : (
                 <div className="w-full mt-2 flex flex-col gap-3">
+                  <NidScanField onResult={r => setEditOfficerData((prev: any) => ({
+                    ...prev,
+                    name: r.name || prev.name,
+                    nid: r.nid || prev.nid,
+                    address: r.address || prev.address,
+                  }))} />
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">অফিসারের নাম</label><input type="text" value={editOfficerData.name || ''} onChange={e => setEditOfficerData({...editOfficerData, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                     <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ফোন ১</label><input type="tel" inputMode="numeric" value={editOfficerData.phone || ''} onChange={e => setEditOfficerData({...editOfficerData, phone: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -802,6 +814,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                     <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">এনআইডি (NID)</label><input type="text" inputMode="numeric" value={editOfficerData.nid || ''} onChange={e => setEditOfficerData({...editOfficerData, nid: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                   </div>
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">Gmail</label><input type="email" inputMode="email" placeholder="name@gmail.com" value={editOfficerData.email || ''} onChange={e => setEditOfficerData({...editOfficerData, email: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
+                  <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={editOfficerData.address || ''} onChange={e => setEditOfficerData({...editOfficerData, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                     <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">এলাকা / রুট</label><input type="text" value={editOfficerData.area || ''} onChange={e => setEditOfficerData({...editOfficerData, area: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                     <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">মাসিক টার্গেট</label><input type="number" value={editOfficerData.target_amount || ''} onChange={e => setEditOfficerData({...editOfficerData, target_amount: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -814,17 +827,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
                   </div>
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={editOfficerData.commission_type || 'Officer Commission'} onChange={e => setEditOfficerData({...editOfficerData, commission_type: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option value="Officer Commission">অফিসার কমিশন</option><option value="Fixed">নির্দিষ্ট পরিমাণ</option></select></div>
 
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                    <button onClick={() => editImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center text-da-textMuted hover:bg-da-depotBg transition">
-                      <ImageIcon size={18} className={editOfficerImage ? 'text-da-green' : ''} />
-                      <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{editOfficerImage ? editOfficerImage.name : 'ছবি পরিবর্তন করুন'}</span>
-                    </button>
-                    <button onClick={() => editDocInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center text-da-textMuted hover:bg-da-depotBg transition">
-                      <FileText size={18} className={editOfficerDoc ? 'text-da-green' : ''} />
-                      <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{editOfficerDoc ? editOfficerDoc.name : 'ডকুমেন্ট পরিবর্তন করুন'}</span>
-                    </button>
-                    <input type="file" ref={editDocInputRef} onChange={e => setEditOfficerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-                  </div>
+                  <DocumentFilesField files={editOfficerDocs} onChange={setEditOfficerDocs}
+                    existingCount={Array.isArray(selectedOfficer.documents) ? selectedOfficer.documents.length : 0} />
                 </div>
               )}
             </div>
@@ -939,7 +943,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
                  rolesList.map(r => (
                    <div key={r.id} className="bg-white border border-da-cardBorder p-2 rounded-lg shadow-sm flex items-center gap-2">
                      <Shield size={16} className="text-da-depotBlue" />
-                     <span className="font-bold text-xs text-da-textDark">{r.name}</span>
+                     <span className="font-bold text-xs text-da-textDark">{roleLabelBn(r.name)}</span>
                    </div>
                  ))
                )}

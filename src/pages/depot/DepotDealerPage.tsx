@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { ModeBadge, InfoTip } from '../../components/ui';
+import { PersonPhotoField, DocumentFilesField, BankSelect } from '../../components/FormKit';
 import { 
   ArrowLeft, Search, Plus, X, Loader2, 
   User, Phone, MapPin, Wallet, 
@@ -7,7 +8,7 @@ import {
   Image as ImageIcon, FileText, Truck, Edit3, Store, Building2, Trash2, ExternalLink,
   RotateCcw, LayoutGrid, List, Hash
 } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, clampQty, moneyInputError, qtyInputError, formatMoney, dueAdvanceTotals, formatDate } from '../../lib/utils';
+import { toBangla, toMoney, toSignedMoney, clampQty, moneyInputError, qtyInputError, formatMoney, dueAdvanceTotals, formatDate , PAYMENT_METHODS, paymentMethodLabel } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -17,7 +18,7 @@ import {
   demoDealerLedgerRows, demoRecordDealerLedgerAction, demoCollectOrPayDue,
   demoUpsertDealer, demoDeleteDealer, demoUpsertDepot, demoDeleteDepot,
 } from '../../lib/demoData';
-import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl } from '../../lib/upload';
+import { uploadImageToSupabase, getUpstashFileUrl , uploadDocumentFiles } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
 
@@ -62,25 +63,22 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   
   // ডিপো আপলোড স্টেট
   const [depotImage, setDepotImage] = useState<File | null>(null);
-  const [depotDoc, setDepotDoc] = useState<File | null>(null);
-  const depotImageInputRef = useRef<HTMLInputElement>(null);
-  const depotDocInputRef = useRef<HTMLInputElement>(null);
+  const [depotDocs, setDepotDocs] = useState<File[]>([]);
 
   // ডিলার ফর্ম স্টেট
   const [newDealer, setNewDealer] = useState({ name: '', phone: '', phone_2: '', area: '', dealer_code: '', previous_due: '', shop_name: '', trade_license: '' });
   const [dealerImage, setDealerImage] = useState<File | null>(null);
-  const [dealerDoc, setDealerDoc] = useState<File | null>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const docInputRef = useRef<HTMLInputElement>(null);
+  const [dealerDocs, setDealerDocs] = useState<File[]>([]);
   
   // ডিলার এডিট স্টেট
   const [editDealerImage, setEditDealerImage] = useState<File | null>(null);
-  const [editDealerDoc, setEditDealerDoc] = useState<File | null>(null);
+  const [editDealerDocs, setEditDealerDocs] = useState<File[]>([]);
   const editImageInputRef = useRef<HTMLInputElement>(null);
-  const editDocInputRef = useRef<HTMLInputElement>(null);
 
   const [editDealerData, setEditDealerData] = useState({ name: '', phone: '', phone_2: '', area: '', dealer_code: '', previous_due: '', shop_name: '', trade_license: '' });
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [paymentBank, setPaymentBank] = useState('');
   const [deleteConfirmType, setDeleteConfirmType] = useState<'dealer' | 'depot' | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -513,18 +511,11 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     try {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       let uploadedImageUrl = '';
-      let uploadedDocKey = '';
+      let uploadedDocs: string[] = [];
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ডিপো সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (dealerImage) uploadedImageUrl = await uploadImageToSupabase(dealerImage, 'dealers');
-        if (dealerDoc) {
-          if (dealerDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(dealerDoc);
-            uploadedDocKey = fileKey;
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(dealerDoc, 'dealer_docs'); // ধাপ ৫: প্রোফাইল ছবি নয়
-          }
-        }
+        if (dealerDocs.length) uploadedDocs = await uploadDocumentFiles(dealerDocs, 'dealer_docs');
 
         const { error } = await supabase.from('dealers').insert([{
           business_id: activeBusiness.id,
@@ -537,7 +528,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           area: newDealer.area,
           due_balance: toSignedMoney(newDealer.previous_due),
           image_url: uploadedImageUrl,
-          documents: uploadedDocKey ? [uploadedDocKey] : []
+          documents: uploadedDocs
         }]);
         if (error) throw error;
         fetchData();
@@ -547,7 +538,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           shop_name: newDealer.shop_name.trim(), trade_license: newDealer.trade_license.trim(),
           due_balance: toSignedMoney(newDealer.previous_due),
           image_url: dealerImage ? URL.createObjectURL(dealerImage) : '',
-          documents: dealerDoc ? [dealerDoc.name] : []
+          documents: dealerDocs.map(f => f.name)
         };
         demoUpsertDealer(newD);
         setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
@@ -555,7 +546,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       
       setIsAddDealerModalOpen(false);
       setNewDealer({ name: '', phone: '', phone_2: '', area: '', dealer_code: '', previous_due: '', shop_name: '', trade_license: '' });
-      setDealerImage(null); setDealerDoc(null);
+      setDealerImage(null); setDealerDocs([]);
       showToast('নতুন ডিলার যোগ হয়েছে!');
     } catch (error: any) { showToast(dealerSaveError(error), 'error'); } finally { setIsSaving(false); }
   };
@@ -569,7 +560,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       shop_name: dealer.shop_name || '', trade_license: dealer.trade_license || ''
     });
     setEditDealerImage(null);
-    setEditDealerDoc(null);
+    setEditDealerDocs([]);
     setIsEditingProfile(false);
     setIsProfileModalOpen(true);
   };
@@ -583,30 +574,25 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     try {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       let uploadedImageUrl = selectedDealer.image_url || '';
-      let uploadedDocKey = selectedDealer.documents?.[0] || '';
+      // আগের ডকুমেন্ট থাকে, নতুনগুলো যোগ হয়।
+      let uploadedDocs: string[] = Array.isArray(selectedDealer.documents) ? [...selectedDealer.documents] : [];
 
       if (!isDemoMode && activeBusiness?.id) {
         if (editDealerImage) uploadedImageUrl = await uploadImageToSupabase(editDealerImage, 'dealers');
-        
-        if (editDealerDoc) {
-          if (editDealerDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(editDealerDoc);
-            uploadedDocKey = fileKey;
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(editDealerDoc, 'dealer_docs');
-          }
+        if (editDealerDocs.length) {
+          uploadedDocs = [...uploadedDocs, ...(await uploadDocumentFiles(editDealerDocs, 'dealer_docs'))];
         }
 
         const { error } = await supabase.from('dealers').update({
           name: editDealerData.name, phone: editDealerData.phone, phone_2: editDealerData.phone_2, area: editDealerData.area,
           shop_name: editDealerData.shop_name.trim() || null, trade_license: editDealerData.trade_license.trim() || null,
           dealer_code: editDealerData.dealer_code, due_balance: toSignedMoney(editDealerData.previous_due),
-          image_url: uploadedImageUrl, documents: uploadedDocKey ? [uploadedDocKey] : []
+          image_url: uploadedImageUrl, documents: uploadedDocs
         }).eq('id', selectedDealer.id);
 
         if (error) throw error;
         fetchData();
-        setSelectedDealer({ ...selectedDealer, name: editDealerData.name, phone: editDealerData.phone, phone_2: editDealerData.phone_2, area: editDealerData.area, shop_name: editDealerData.shop_name.trim(), trade_license: editDealerData.trade_license.trim(), dealer_code: editDealerData.dealer_code, due_balance: toSignedMoney(editDealerData.previous_due), image_url: uploadedImageUrl, documents: uploadedDocKey ? [uploadedDocKey] : [] });
+        setSelectedDealer({ ...selectedDealer, name: editDealerData.name, phone: editDealerData.phone, phone_2: editDealerData.phone_2, area: editDealerData.area, shop_name: editDealerData.shop_name.trim(), trade_license: editDealerData.trade_license.trim(), dealer_code: editDealerData.dealer_code, due_balance: toSignedMoney(editDealerData.previous_due), image_url: uploadedImageUrl, documents: uploadedDocs });
         // Wave 2 (5d): পূর্বের বাকি বদলে থাকলে পার্থক্যটা লেজারে 'adjustment'
         // এন্ট্রি হিসাবে লেখা হয় — চুপচাপ due_balance বদলানো হয় না।
         // 'adjustment' ধরনটি ডাটাবেজে গৃহীত কি না, তা লাইভে যাচাই হয়নি
@@ -653,7 +639,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           dealer_code: editDealerData.dealer_code,
           due_balance: toSignedMoney(editDealerData.previous_due),
           image_url: editDealerImage ? URL.createObjectURL(editDealerImage) : selectedDealer.image_url,
-          documents: editDealerDoc ? [editDealerDoc.name] : selectedDealer.documents,
+          documents: [...(selectedDealer.documents || []), ...editDealerDocs.map(f => f.name)],
         });
         setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
         setSelectedDealer({ ...updatedRow });
@@ -668,6 +654,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     // Step 2 — MONEY: পেমেন্টের অঙ্ক পূর্ণ টাকায় গোল করা হয়।
     const amount = toMoney(paymentAmount);
     if (!paymentAmount || amount <= 0) return showToast('সঠিক টাকার পরিমাণ দিন', 'error');
+    if (paymentMethod === 'bank' && !paymentBank.trim()) return showToast('কোন ব্যাংক তা বেছে নিন', 'error');
     const payErr = moneyInputError(paymentAmount);
     if (payErr) return showToast(payErr, 'error');
     setIsSaving(true);
@@ -689,7 +676,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         }
         demoCollectOrPayDue({
           kind: 'dealer', partyId: String(selectedDealer.id), amount, isDepot: true,
-          note: 'ডিলার পেমেন্ট জমা',
+          note: `ডিলার পেমেন্ট জমা | মাধ্যম: ${paymentMethodLabel(paymentMethod, paymentBank)}`,
         });
         const fresh = demoDepotDealers.find((d: any) => String(d.id) === String(selectedDealer.id));
         setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
@@ -700,14 +687,21 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         // এইমাত্র ঢোকানো লেজার রোটি মুছে ফেলা হয় (ক্ষতিপূরণমূলক রোলব্যাক)।
         let ledgerId: string | null = null;
         try {
-          const { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([{
+          const ledPayload: Record<string, any> = {
             business_id: activeBusiness?.id,
             dealer_id: selectedDealer.id,
             entry_type: 'payment',
             total_amount: amount,
-            notes: 'ডিলার পেমেন্ট জমা',
+            payment_method: paymentMethod,
+            bank_name: paymentMethod === 'bank' ? paymentBank.trim() : null,
+            notes: `ডিলার পেমেন্ট জমা | মাধ্যম: ${paymentMethodLabel(paymentMethod, paymentBank)}`,
             entry_date: new Date().toISOString().split('T')[0]
-          }]).select('id').single();
+          };
+          let { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([ledPayload]).select('id').single();
+          if (ledErr && /bank_name|payment_method/i.test(String(ledErr.message || ''))) {
+            delete ledPayload.bank_name; delete ledPayload.payment_method;
+            ({ data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([ledPayload]).select('id').single());
+          }
           if (ledErr) throw ledErr;
           ledgerId = (ledData as any)?.id ?? null;
 
@@ -721,7 +715,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
         fetchDealerDetailsData(selectedDealer.id);
         setSelectedDealer({ ...selectedDealer, due_balance: newDue });
       }
-      setIsPaymentModalOpen(false); setPaymentAmount(''); showToast('টাকা জমা সফল হয়েছে!');
+      setIsPaymentModalOpen(false); setPaymentAmount(''); setPaymentMethod('cash'); setPaymentBank(''); showToast('টাকা জমা সফল হয়েছে!');
     } catch (error: any) {
       // Step 2 item 4: আংশিক সেভ হয়ে থাকলে তাজা অবস্থা আবার টানা হয়; সাকসেস নয়।
       if (!isDemoMode && activeBusiness?.id) {
@@ -774,18 +768,11 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
     setIsSaving(true);
     try {
       let uploadedImageUrl = '';
-      let uploadedDocKey = '';
+      let uploadedDocs: string[] = [];
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — ডিপো সেভ করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (depotImage) uploadedImageUrl = await uploadImageToSupabase(depotImage, 'depots');
-        if (depotDoc) {
-          if (depotDoc.type === 'application/pdf') {
-            const { fileKey } = await uploadPdfToUpstash(depotDoc);
-            uploadedDocKey = fileKey;
-          } else {
-            uploadedDocKey = await uploadImageToSupabase(depotDoc, 'depot_docs');
-          }
-        }
+        if (depotDocs.length) uploadedDocs = await uploadDocumentFiles(depotDocs, 'depot_docs');
 
         const { error } = await supabase.from('depots').insert([{
           business_id: activeBusiness.id,
@@ -796,7 +783,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           owner_phone_2: newDepotForm.owner_phone_2,
           address: newDepotForm.address,
           image_url: uploadedImageUrl,
-          documents: uploadedDocKey ? [uploadedDocKey] : []
+          documents: uploadedDocs
         }]);
         if (error) throw error;
         fetchData();
@@ -806,7 +793,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           ...newDepotForm,
           phone: newDepotForm.owner_phone,
           image_url: depotImage ? URL.createObjectURL(depotImage) : '',
-          documents: depotDoc ? [depotDoc.name] : []
+          documents: depotDocs.map(f => f.name)
         };
         demoUpsertDepot(newD);
         setDepots(demoDepots.map((d: any) => ({ ...d, documents: d.documents || [] })));
@@ -814,7 +801,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       
       setIsAddDepotModalOpen(false);
       setNewDepotForm({ name: '', depot_code: '', owner_name: '', owner_phone: '', owner_phone_2: '', address: '' });
-      setDepotImage(null); setDepotDoc(null);
+      setDepotImage(null); setDepotDocs([]);
       showToast('নতুন ডিপো যোগ হয়েছে!');
     } catch (error: any) { showToast(error.message, 'error'); } finally { setIsSaving(false); }
   };
@@ -1261,6 +1248,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               <button onClick={() => setIsAddDealerModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+              <PersonPhotoField label="ডিলারের ছবি" file={dealerImage} onChange={setDealerImage} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডিলারের নাম *</label><input type="text" value={newDealer.name} onChange={e => setNewDealer({...newDealer, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডিলার আইডি <span className="text-da-red">*</span></label><input type="text" value={newDealer.dealer_code} onChange={e => setNewDealer({...newDealer, dealer_code: e.target.value})} placeholder="DLR-001" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -1278,18 +1266,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা / এলাকা</label><input type="text" value={newDealer.area} onChange={e => setNewDealer({...newDealer, area: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                <button onClick={() => imageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <ImageIcon size={18} className={dealerImage ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{dealerImage ? dealerImage.name : 'ডিলারের ছবি'}</span>
-                </button>
-                <input type="file" ref={imageInputRef} onChange={e => setDealerImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                <button onClick={() => docInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <FileText size={18} className={dealerDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{dealerDoc ? dealerDoc.name : 'ডকুমেন্ট (PDF)'}</span>
-                </button>
-                <input type="file" ref={docInputRef} onChange={e => setDealerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
+              <DocumentFilesField files={dealerDocs} onChange={setDealerDocs} />
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               <button onClick={() => setIsAddDealerModalOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
@@ -1308,6 +1285,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               <button onClick={() => setIsAddDepotModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={16}/></button>
             </div>
             <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+              <PersonPhotoField label="ডিপোর ছবি" file={depotImage} onChange={setDepotImage} />
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডিপোর নাম *</label><input type="text" value={newDepotForm.name} onChange={e => setNewDepotForm({...newDepotForm, name: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডিপো কোড</label><input type="text" value={newDepotForm.depot_code} onChange={e => setNewDepotForm({...newDepotForm, depot_code: e.target.value})} placeholder="DP-001" className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
@@ -1319,18 +1297,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={newDepotForm.address} onChange={e => setNewDepotForm({...newDepotForm, address: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
               </div>
               
-              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 mt-1">
-                <button onClick={() => depotImageInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <ImageIcon size={18} className={depotImage ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{depotImage ? depotImage.name : 'ডিপোর ছবি'}</span>
-                </button>
-                <input type="file" ref={depotImageInputRef} onChange={e => setDepotImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
-                <button onClick={() => depotDocInputRef.current?.click()} className="border border-dashed border-da-cardBorder rounded-lg p-2 flex flex-col items-center text-da-textMuted">
-                  <FileText size={18} className={depotDoc ? 'text-da-green' : ''} />
-                  <span className="text-[11px] font-bold mt-1 truncate w-full text-center">{depotDoc ? depotDoc.name : 'ডকুমেন্ট (PDF)'}</span>
-                </button>
-                <input type="file" ref={depotDocInputRef} onChange={e => setDepotDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
-              </div>
+              <DocumentFilesField files={depotDocs} onChange={setDepotDocs} />
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               <button onClick={() => setIsAddDepotModalOpen(false)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বাতিল</button>
@@ -1474,21 +1441,9 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                   </div>
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">ঠিকানা</label><input type="text" value={editDealerData.area} onChange={e => setEditDealerData({...editDealerData, area: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" /></div>
 
-                  <div>
-                    <label className="text-[11px] font-bold text-da-textMuted mb-1 block">ডকুমেন্ট (PDF / ছবি)</label>
-                    <button
-                      type="button"
-                      onClick={() => editDocInputRef.current?.click()}
-                      className="w-full border border-dashed border-da-cardBorder rounded-lg p-2.5 flex items-center justify-center gap-2 text-da-textMuted hover:border-da-depotBlue transition"
-                    >
-                      <FileText size={16} className={editDealerDoc ? 'text-da-green' : ''} />
-                      <span className="text-xs font-bold truncate">
-                        {editDealerDoc
-                          ? editDealerDoc.name
-                          : (Array.isArray(selectedDealer.documents) && selectedDealer.documents.length > 0 ? 'ডকুমেন্ট পরিবর্তন করুন' : 'ডকুমেন্ট (PDF) আপলোড করুন')}
-                      </span>
-                    </button>
-                    <input type="file" ref={editDocInputRef} onChange={e => setEditDealerDoc(e.target.files?.[0] || null)} accept=".pdf,image/*" className="hidden" />
+                  <div className="text-left w-full">
+                    <DocumentFilesField files={editDealerDocs} onChange={setEditDealerDocs}
+                      existingCount={Array.isArray(selectedDealer.documents) ? selectedDealer.documents.length : 0} />
                   </div>
                 </div>
               )}
@@ -1530,6 +1485,16 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <label className="text-xs font-bold text-da-textMuted mb-1 block">টাকার পরিমাণ</label>
                 <input type="number" value={paymentAmount} onChange={e => setPaymentAmount(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2.5 text-lg font-bold outline-none focus:border-da-green" placeholder="৳ 0" />
               </div>
+              <div>
+                <label className="text-xs font-bold text-da-textMuted mb-1 block">মাধ্যম</label>
+                <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)} className="w-full border border-da-cardBorder rounded-lg p-2.5 text-sm outline-none focus:border-da-green bg-white">
+                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+              {paymentMethod === 'bank' && (
+                <BankSelect value={paymentBank} onChange={setPaymentBank}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
               <div className="flex gap-2">
                 <button onClick={() => setPaymentAmount(selectedDealer?.due_balance.toString() || '0')} className="flex-1 py-1.5 bg-da-green/10 text-da-green text-xs font-bold rounded border border-da-green/30">পুরো বাকি</button>
                 <button onClick={() => setPaymentAmount('')} className="flex-1 py-1.5 bg-gray-100 text-gray-600 text-xs font-bold rounded border border-gray-300">রিসেট</button>

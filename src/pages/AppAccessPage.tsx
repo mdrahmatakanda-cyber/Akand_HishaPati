@@ -10,11 +10,12 @@ import { toBangla, friendlyErrorMessage, roleLabelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, demoForMode } from '../lib/demoData';
+import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, demoForMode, demoPartners, demoOfficers, demoSetStaffPermission, demoSetStaffAccessStatus, demoSetOfficerTarget, demoOfficerTargetFor } from '../lib/demoData';
+import { permissionDefsFor, hasPermission, auditReal, isMissingAccessTable, SQL17_HINT, getDemoIdentity } from '../lib/access';
 import { showAppToast } from '../components/PremiumToast';
 import { MIN_PASSWORD_LENGTH } from './AuthPage';
 
-interface Props { onBack: () => void; }
+interface Props { onBack: () => void; onNavigate?: (screen: string) => void; }
 
 // ধাপ ৪ (M-29): App.tsx-র ROLE_SCREEN_MAP-এর সাথে হুবহু একই বিভাগ —
 // সব স্ক্রিনই কোনো না কোনো বিভাগে আছে (reports/cashbox/partners/
@@ -37,6 +38,7 @@ const featureCategories = [
   { title: 'রিসাইকেল বিন', items: ['মোছা ডাটা ফেরত', 'চিরতরে মোছা'] },
   { title: 'প্রিন্টার', items: ['প্রিন্টার সেটিংস'] },
   { title: 'অ্যাপ অ্যাক্সেস', items: ['শুধু মালিক/OWNER — রোল দিয়ে খোলে না'] },
+  { title: 'অনুমোদন', items: ['পেন্ডিং অর্ডার ও ইতিহাস'] },
 ];
 const settingItems = ['Shop Reset', 'রিসাইকেল বিন', 'শপ এডিট', 'বিকাশ/নগদ কিউ আর'];
 
@@ -51,7 +53,7 @@ const statusLabel = (s: any) => {
   return s ? String(s) : 'সক্রিয়';
 };
 
-export default function AppAccessPage({ onBack }: Props) {
+export default function AppAccessPage({ onBack, onNavigate }: Props) {
   const { isDemoMode } = useAppContext();
   const { user, activeBusiness, businesses, ownedBusinessIds, canAccessAppAccess } = useAuth();
   const isDepotBiz = isDemoMode ? storedAppMode() === 'depot' : activeBusiness?.type === 'depot';
@@ -80,7 +82,11 @@ export default function AppAccessPage({ onBack }: Props) {
   // ধাপ ৪ (M-26): দুই পথ — 'invite' স্টাফ নিজে রেজিস্টার করে pending হবে;
   // 'create' দ্বিতীয় Supabase client দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
   const [addMode, setAddMode] = useState<'invite' | 'create'>('invite');
-  const [newUser, setNewUser] = useState({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER' });
+  const [newUser, setNewUser] = useState({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', officer_id: '', target_amount: '' });
+  // SQL ১৭: লগইনের সঙ্গে যুক্ত করার পার্টনার/অফিসার তালিকা (চলতি মোডেরই)
+  const [linkPartners, setLinkPartners] = useState<any[]>([]);
+  const [linkOfficers, setLinkOfficers] = useState<any[]>([]);
+  const [targetDraft, setTargetDraft] = useState('');
   const [newRoleName, setNewRoleName] = useState('');
 
   const [rolePermissions, setRolePermissions] = useState<Record<string, boolean>>({});
@@ -101,6 +107,8 @@ export default function AppAccessPage({ onBack }: Props) {
         const demoRoleRows = demoForMode(demoRoles, isDepotBiz).filter((r: any) => !r.deleted_at);
         setUsers(demoStaff);
         setRoles(demoRoleRows);
+        setLinkPartners(demoPartners.filter((x: any) => (x.is_depot !== false) === isDepotBiz));
+        setLinkOfficers(isDepotBiz ? demoOfficers : []);
         setPendingUsers([]);
         applyRoleData(demoRoleRows, 'OWNER');
       } else {
@@ -117,6 +125,12 @@ export default function AppAccessPage({ onBack }: Props) {
         const roleRows = (roleRes.data || []).filter((r: any) => !r.deleted_at);
         setUsers(staffRows);
         setRoles(roleRows);
+        const [partnerRes, officerRes] = await Promise.all([
+          supabase.from('partners').select('id, name, phone, is_depot').eq('business_id', activeBusiness.id).is('deleted_at', null),
+          supabase.from('employees').select('id, name, phone, target_amount, commission_rate').eq('business_id', activeBusiness.id).is('deleted_at', null),
+        ]);
+        setLinkPartners(partnerRes.error ? [] : (partnerRes.data || []));
+        setLinkOfficers(officerRes.error ? [] : (officerRes.data || []));
         applyRoleData(roleRows, 'OWNER');
         setActiveRoleTab('OWNER');
 
@@ -212,6 +226,52 @@ export default function AppAccessPage({ onBack }: Props) {
     if (!isDemoMode && users.some(u => normEmail(u.email) === finalEmail && u.business_id === activeBusiness?.id)) {
       return showToast('এই ইমেইলের স্টাফ এই ব্যবসায় আগেই আছে', 'error');
     }
+    const roleUpper = String(newUser.role).toUpperCase();
+    if (roleUpper === 'PARTNER' && !newUser.partner_id) {
+      return showToast('কোন পার্টনারের লগইন, তা সিলেক্ট করুন — নইলে তিনি নিজের হিসাব দেখতে পাবেন না', 'error');
+    }
+    if (roleUpper === 'OFFICER' && !newUser.officer_id) {
+      return showToast('কোন অফিসারের লগইন, তা সিলেক্ট করুন — নইলে তিনি নিজের অর্ডার/টার্গেট দেখতে পাবেন না', 'error');
+    }
+    const linkFields: any = {
+      partner_id: roleUpper === 'PARTNER' ? newUser.partner_id : null,
+      officer_id: roleUpper === 'OFFICER' ? newUser.officer_id : null,
+      permissions: {},
+    };
+    // SQL ১৭-এর কলাম না থাকলে ধাপে ধাপে বাদ দিয়ে সেভ — তবে পার্টনার/
+    // অফিসার যোগসূত্র বাদ গেলে স্পষ্ট সতর্কবার্তা (নীরবে ভুল নয়)।
+    const insertStaffRow = async (row: any) => {
+      let payload = { ...row };
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const { error } = await supabase.from('staff_members').insert([payload]);
+        if (!error) return { error: null as any, stripped: Object.keys(row).filter(k => !(k in payload)) };
+        const msg = String(error.message || '');
+        const missing = msg.match(/Could not find the '([^']+)' column/i)?.[1]
+          || msg.match(/column "?([a-z_]+)"? (?:of relation [^ ]+ )?does not exist/i)?.[1];
+        if (missing && missing in payload) { delete payload[missing]; continue; }
+        if (/column|schema cache/i.test(msg)) {
+          const droppable = ['partner_id', 'officer_id', 'permissions', 'user_id'].filter(k => k in payload);
+          if (droppable.length) { droppable.forEach(k => delete payload[k]); continue; }
+        }
+        return { error, stripped: [] as string[] };
+      }
+      return { error: new Error('staff_members-এ সেভ হয়নি'), stripped: [] as string[] };
+    };
+    const saveOfficerTarget = async () => {
+      const amount = Math.round(Number(newUser.target_amount) || 0);
+      if (roleUpper !== 'OFFICER' || !newUser.officer_id || amount <= 0) return;
+      if (isDemoMode) {
+        demoSetOfficerTarget({ officerId: newUser.officer_id, month: new Date().toISOString().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
+        return;
+      }
+      const month = `${new Date().toISOString().slice(0, 7)}-01`;
+      const { error } = await supabase.from('officer_monthly_targets').upsert(
+        [{ business_id: activeBusiness?.id, officer_id: newUser.officer_id, month, target_amount: amount }],
+        { onConflict: 'business_id,officer_id,month' });
+      await supabase.from('employees').update({ target_amount: amount }).eq('id', newUser.officer_id);
+      if (error && isMissingAccessTable(error)) showToast(SQL17_HINT, 'error');
+      await auditReal({ businessId: activeBusiness?.id, action: 'officer_target_set', entityType: 'officer', entityId: newUser.officer_id, details: { actor_role: 'OWNER', month, amount } });
+    };
     setIsSaving(true);
     try {
       if (isDemoMode) {
@@ -224,10 +284,12 @@ export default function AppAccessPage({ onBack }: Props) {
           status: addMode === 'invite' ? 'Invited' : 'Pending',
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
-          business_id: isDepotBiz ? 'demo-depot' : 'demo-shop'
+          business_id: isDepotBiz ? 'demo-depot' : 'demo-shop',
+          ...linkFields,
         };
         demoStaffMembers.unshift(userObj as any);
         setUsers([...users, userObj]);
+        await saveOfficerTarget();
         showToast(addMode === 'invite'
           ? 'আমন্ত্রণ তৈরি হয়েছে (ডেমো) — স্টাফ নিজে রেজিস্টার করলে অনুমোদনের তালিকায় আসবে।'
           : 'ইউজার যুক্ত হয়েছে! (ডেমো)', 'success');
@@ -235,16 +297,22 @@ export default function AppAccessPage({ onBack }: Props) {
         // আমন্ত্রণ-ভিত্তিক: শুধু staff_members এন্ট্রি। স্টাফ নিজে এই
         // ইমেইল দিয়ে রেজিস্টার করলে pending তালিকায় আসবে, মালিক
         // অনুমোদন করলেই এই ব্যবসায় যুক্ত হবে। মালিকের সেশন ছোঁয়া হয় না।
-        const { error: staffErr } = await supabase.from('staff_members').insert([{
+        const { error: staffErr, stripped } = await insertStaffRow({
           name: newUser.name.trim(),
           phone: newUser.phone.trim(),
           email: finalEmail,
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
           status: 'Invited',
-          business_id: activeBusiness?.id
-        }]);
+          business_id: activeBusiness?.id,
+          ...linkFields,
+        });
         if (staffErr) throw new Error('আমন্ত্রণ সেভ হয়নি: ' + staffErr.message);
+        if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
+          showToast(SQL17_HINT + ' যোগসূত্র ছাড়া আমন্ত্রণ সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
+        }
+        await saveOfficerTarget();
+        await auditReal({ businessId: activeBusiness?.id, action: 'staff_created', entityType: 'staff_member', details: { actor_role: 'OWNER', role: newUser.role, email: finalEmail } });
         await fetchData();
         showToast('আমন্ত্রণ তৈরি হয়েছে। স্টাফকে বলুন এই ইমেইল দিয়ে অ্যাপে রেজিস্টার করতে — তারপর এখান থেকে অনুমোদন করুন।', 'success');
       } else {
@@ -281,17 +349,17 @@ export default function AppAccessPage({ onBack }: Props) {
           join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
           role: newUser.role,
           status: alreadyRegistered ? 'Active' : 'Pending',
-          business_id: activeBusiness?.id
+          business_id: activeBusiness?.id,
+          ...linkFields,
         };
         if (newUserId) staffRow.user_id = newUserId;
-        let { error: staffErr } = await supabase.from('staff_members').insert([staffRow]);
-        if (staffErr && /user_id|column|schema cache/i.test(String(staffErr.message))) {
-          // user_id কলাম এখনো না থাকলে (04 SQL-এর আগে) কলাম ছাড়া সেভ —
-          // ইমেইল দিয়েই যোগসূত্র কাজ করবে।
-          const { user_id: _user_id, ...rest } = staffRow;
-          ({ error: staffErr } = await supabase.from('staff_members').insert([rest]));
-        }
+        const { error: staffErr, stripped } = await insertStaffRow(staffRow);
         if (staffErr) throw new Error('লগইন তৈরি হয়েছে, কিন্তু staff_members-এ এন্ট্রি হয়নি: ' + staffErr.message);
+        if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
+          showToast(SQL17_HINT + ' যোগসূত্র ছাড়া লগইন সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
+        }
+        await saveOfficerTarget();
+        await auditReal({ businessId: activeBusiness?.id, action: 'staff_created', entityType: 'staff_member', details: { actor_role: 'OWNER', role: newUser.role, email: finalEmail } });
 
         // মালিকের সেশন সত্যিই অক্ষত কিনা যাচাই
         const { data: sessionCheck } = await supabase.auth.getSession();
@@ -328,7 +396,7 @@ export default function AppAccessPage({ onBack }: Props) {
       }
 
       setView('list');
-      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: assignableRoles[0]?.name || 'MANAGER' });
+      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', officer_id: '', target_amount: '' });
     } catch (error: any) {
       showToast(error.message, 'error');
     } finally {
@@ -436,12 +504,14 @@ export default function AppAccessPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       if (isDemoMode) {
+        demoSetStaffAccessStatus({ staffId: staff.id, active: isBlocked, actorName: 'মালিক (ডেমো)' });
         setUsers(users.map(u => u.id === staff.id ? { ...u, status: nextStatus } : u));
       } else {
         const { data: updated, error } = await supabase
           .from('staff_members').update({ status: nextStatus }).eq('id', staff.id).select('id');
         if (error) throw error;
         if (!updated || updated.length === 0) throw new Error('অবস্থা বদলানো যায়নি — ডাটাবেসের অনুমতি (RLS) আটকাতে পারে।');
+        await auditReal({ businessId: activeBusiness?.id, action: isBlocked ? 'account_enabled' : 'account_disabled', entityType: 'staff_member', entityId: staff.id, details: { actor_role: 'OWNER', staff: staff.name } });
         await fetchData();
       }
       setSelectedStaff((prev: any) => (prev && prev.id === staff.id ? { ...prev, status: nextStatus } : prev));
@@ -453,6 +523,55 @@ export default function AppAccessPage({ onBack }: Props) {
     }
   };
 
+
+  // ব্যক্তিগত অনুমতি চালু/বন্ধ (পার্টনার/অফিসার/ম্যানেজার) — ইতিহাসসহ।
+  const handleTogglePermission = async (staff: any, key: string, value: boolean) => {
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        demoSetStaffPermission({ staffId: staff.id, key, value, actorName: 'মালিক (ডেমো)' });
+        const nextPerms = { ...(staff.permissions || {}), [key]: value };
+        setUsers(users.map(u => u.id === staff.id ? { ...u, permissions: nextPerms } : u));
+        setSelectedStaff((prev: any) => (prev && prev.id === staff.id ? { ...prev, permissions: nextPerms } : prev));
+      } else {
+        const nextPerms = { ...(staff.permissions || {}), [key]: value };
+        const { data: updated, error } = await supabase
+          .from('staff_members').update({ permissions: nextPerms }).eq('id', staff.id).select('id');
+        if (error) throw new Error(isMissingAccessTable(error) ? SQL17_HINT : error.message);
+        if (!updated?.length) throw new Error('অনুমতি সেভ হয়নি — ডাটাবেসের অনুমতি (RLS) আটকাতে পারে।');
+        await auditReal({ businessId: activeBusiness?.id, action: value ? 'permission_granted' : 'permission_revoked', entityType: 'staff_member', entityId: staff.id, details: { actor_role: 'OWNER', staff: staff.name, key } });
+        setUsers(users.map(u => u.id === staff.id ? { ...u, permissions: nextPerms } : u));
+        setSelectedStaff((prev: any) => (prev && prev.id === staff.id ? { ...prev, permissions: nextPerms } : prev));
+      }
+      showToast(value ? 'অনুমতি চালু হয়েছে।' : 'অনুমতি বন্ধ হয়েছে — তিনি আর ওই অংশ দেখতে/করতে পারবেন না।', 'success');
+    } catch (e: any) {
+      showToast(e.message, 'error');
+    } finally { setIsSaving(false); }
+  };
+
+  // অফিসারের মাসিক টার্গেট (মালিক) — চলতি মাসের জন্য।
+  const handleSaveOfficerTarget = async (staff: any) => {
+    const amount = Math.round(Number(targetDraft) || 0);
+    if (!staff.officer_id) return showToast('এই লগইনের সঙ্গে অফিসার যুক্ত নেই', 'error');
+    if (amount <= 0) return showToast('টার্গেটের পরিমাণ দিন', 'error');
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        demoSetOfficerTarget({ officerId: staff.officer_id, month: new Date().toISOString().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
+      } else {
+        const month = `${new Date().toISOString().slice(0, 7)}-01`;
+        const { error } = await supabase.from('officer_monthly_targets').upsert(
+          [{ business_id: activeBusiness?.id, officer_id: staff.officer_id, month, target_amount: amount }],
+          { onConflict: 'business_id,officer_id,month' });
+        if (error) throw new Error(isMissingAccessTable(error) ? SQL17_HINT : error.message);
+        await supabase.from('employees').update({ target_amount: amount }).eq('id', staff.officer_id);
+        await auditReal({ businessId: activeBusiness?.id, action: 'officer_target_set', entityType: 'officer', entityId: staff.officer_id, details: { actor_role: 'OWNER', month, amount } });
+      }
+      showToast('এই মাসের টার্গেট সেট হয়েছে।', 'success');
+    } catch (e: any) {
+      showToast(e.message, 'error');
+    } finally { setIsSaving(false); }
+  };
 
   const sqlHintIfMissingDeletedAt = (err: any): string | null =>
     /deleted_at/.test(String(err?.message || '')) &&
@@ -654,7 +773,8 @@ export default function AppAccessPage({ onBack }: Props) {
     businesses.find(b => b.id === businessId)?.name || '';
 
   // ধাপ ৪ (C-9): পেজের ভেতরেও রোল-চেক — রুট পেরিয়ে এলেও খুলবে না।
-  if (!isDemoMode && !canAccessAppAccess) {
+  // ডেমোতেও শুধু মালিক পরিচয়েই খোলে (ম্যানেজার/পার্টনার/অফিসার নয়)।
+  if ((isDemoMode && getDemoIdentity() !== 'owner') || (!isDemoMode && !canAccessAppAccess)) {
     return (
       <div className="h-[100dvh] bg-da-depotBg flex flex-col items-center justify-center p-5 text-center font-serif">
         <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mb-4">
@@ -752,6 +872,16 @@ export default function AppAccessPage({ onBack }: Props) {
                       </div>
                     )}
                     <InfoTip text="অনুমোদন করলে ইউজারটি আপনার ব্যবসায় যুক্ত হয়ে অ্যাপে ঢুকতে পারবে। এখানে শুধু আপনার ব্যবসার জন্য অপেক্ষমাণ ইউজারই দেখায়।" />
+                  </div>
+                )}
+
+                {onNavigate && (
+                  <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-sm text-gray-800">অনুমোদন ও ইতিহাস</h3>
+                      <p className="text-[11px] text-gray-500">অফিসারের পেন্ডিং অর্ডার, পার্টনারের বিনিয়োগ আবেদন, লগইন ও অনুমোদনের ইতিহাস</p>
+                    </div>
+                    <button onClick={() => onNavigate('approvals')} className="bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition shrink-0">খুলুন</button>
                   </div>
                 )}
 
@@ -916,13 +1046,48 @@ export default function AppAccessPage({ onBack }: Props) {
                 <div>
                   <label className="text-xs font-bold text-gray-700 mb-1 block">পদবী সিলেক্ট করুন <span className="text-red-500">*</span></label>
                   <select value={newUser.role} onChange={e => setNewUser({...newUser, role: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
-                    {assignableRoles.length === 0 ? (
-                      <option value="MANAGER">MANAGER (পদবী তৈরি হলে বদলানো যাবে)</option>
-                    ) : (
-                      assignableRoles.map(r => <option key={r.id} value={r.name}>{roleLabelBn(r.name)}</option>)
-                    )}
+                    <option value="PARTNER">পার্টনার (শুধু নিজের হিসাব দেখবেন)</option>
+                    <option value="OFFICER">অফিসার (অর্ডার পেন্ডিং থাকবে)</option>
+                    <option value="MANAGER">ম্যানেজার</option>
+                    {assignableRoles
+                      .filter(r => !['PARTNER', 'OFFICER', 'MANAGER'].includes(String(r.name).toUpperCase()))
+                      .map(r => <option key={r.id} value={r.name}>{roleLabelBn(r.name)}</option>)}
                   </select>
                   <p className="text-[11px] text-gray-500 mt-1">OWNER পদবী দেওয়া যায় না — ব্যবসার মালিকই OWNER।</p>
+                  {String(newUser.role).toUpperCase() === 'PARTNER' && (
+                    <div className="mt-2">
+                      <label className="text-xs font-bold text-gray-700 mb-1 block">কোন পার্টনার <span className="text-red-500">*</span></label>
+                      <select value={newUser.partner_id} onChange={e => {
+                          const partner = linkPartners.find((x: any) => String(x.id) === e.target.value);
+                          setNewUser({ ...newUser, partner_id: e.target.value, name: partner?.name || newUser.name, phone: partner?.phone || newUser.phone });
+                        }} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
+                        <option value="">পার্টনার সিলেক্ট করুন (চলতি মোডের)</option>
+                        {linkPartners.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                      </select>
+                      {linkPartners.length === 0 && <p className="text-[11px] text-amber-700 font-bold mt-1">চলতি মোডে কোনো পার্টনার নেই — আগে পার্টনার পাতা থেকে পার্টনার যোগ করুন।</p>}
+                      <InfoTip text="পার্টনার লগইন করে শুধু নিজের মূলধন/লাভ/ব্যালান্স আর এই মোডের সামষ্টিক হিসাব দেখবেন; বিনিয়োগের আবেদন পেন্ডিং থাকবে, আপনার অনুমোদনেই হিসাবে উঠবে।" />
+                    </div>
+                  )}
+                  {String(newUser.role).toUpperCase() === 'OFFICER' && (
+                    <div className="mt-2 flex flex-col gap-2">
+                      <div>
+                        <label className="text-xs font-bold text-gray-700 mb-1 block">কোন অফিসার <span className="text-red-500">*</span></label>
+                        <select value={newUser.officer_id} onChange={e => {
+                            const officer = linkOfficers.find((x: any) => String(x.id) === e.target.value);
+                            setNewUser({ ...newUser, officer_id: e.target.value, name: officer?.name || newUser.name, phone: officer?.phone || newUser.phone, target_amount: officer?.target_amount ? String(officer.target_amount) : newUser.target_amount });
+                          }} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
+                          <option value="">অফিসার সিলেক্ট করুন</option>
+                          {linkOfficers.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                        </select>
+                        {linkOfficers.length === 0 && <p className="text-[11px] text-amber-700 font-bold mt-1">কোনো অফিসার নেই — আগে অফিসার পাতা থেকে অফিসার যোগ করুন (অফিসার ডিপো মোডে থাকে)।</p>}
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-gray-700 mb-1 block">এই মাসের টার্গেট (টাকা)</label>
+                        <input type="number" inputMode="numeric" value={newUser.target_amount} onChange={e => setNewUser({...newUser, target_amount: e.target.value})} placeholder="যেমন: ১০০০০০" className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue" />
+                      </div>
+                      <InfoTip text="অফিসার নিজের অর্ডার, আদায়, কমিশন আর টার্গেট দেখবেন। অর্ডার কাটলে পেন্ডিং থাকবে — আপনি বা অনুমতিপ্রাপ্ত ম্যানেজার অনুমোদন দিলে তবেই স্টক ও বাকিতে উঠবে।" />
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1114,7 +1279,7 @@ export default function AppAccessPage({ onBack }: Props) {
           const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(u.status || '').toLowerCase());
           return (
             <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-              <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl">
+              <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl max-h-[92dvh] overflow-y-auto">
                 <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
                   <h2 className="font-bold text-sm flex items-center gap-2"><ShieldCheck size={16} /> স্টাফের বিস্তারিত</h2>
                   <button onClick={() => setSelectedStaff(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
@@ -1156,6 +1321,47 @@ export default function AppAccessPage({ onBack }: Props) {
                       </div>
                     )}
                   </div>
+                  {permissionDefsFor(u.role).length > 0 && !isOwner && (
+                    <div className="bg-white rounded-xl border border-gray-200 p-3">
+                      <h3 className="text-xs font-black text-gray-800 mb-2">ব্যক্তিগত অনুমতি — যেকোনো সময় বন্ধ/চালু করুন</h3>
+                      {permissionDefsFor(u.role).map(def => {
+                        const on = hasPermission(u.permissions, u.role, def.key);
+                        return (
+                          <div key={def.key} className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 last:border-b-0">
+                            <span className="text-xs font-bold text-gray-700">{def.label}</span>
+                            <button
+                              onClick={() => handleTogglePermission(u, def.key, !on)}
+                              disabled={isSaving}
+                              aria-label={def.label}
+                              className={`w-10 h-5 rounded-full relative transition-colors shrink-0 disabled:opacity-50 ${on ? 'bg-da-depotBlue' : 'bg-gray-300'}`}
+                            >
+                              <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${on ? 'left-5' : 'left-0.5'}`}></div>
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {String(u.role).toUpperCase() === 'OFFICER' && u.officer_id && (
+                        <div className="mt-3">
+                          <label className="text-xs font-bold text-gray-700 mb-1 block">
+                            এই মাসের টার্গেট (টাকা){isDemoMode ? ` — এখন ${toBangla(demoOfficerTargetFor(String(u.officer_id)))}` : ''}
+                          </label>
+                          <div className="flex gap-2">
+                            <input type="number" inputMode="numeric" value={targetDraft} onChange={e => setTargetDraft(e.target.value)}
+                              placeholder="টার্গেটের পরিমাণ" className="flex-1 min-w-0 border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
+                            <button onClick={() => handleSaveOfficerTarget(u)} disabled={isSaving}
+                              className="bg-da-depotBlue text-white px-3 py-2 rounded-lg font-bold text-xs active:scale-95 transition disabled:opacity-50 shrink-0">টার্গেট সেট</button>
+                          </div>
+                        </div>
+                      )}
+                      {(u.partner_id || u.officer_id) && (
+                        <p className="text-[11px] text-gray-500 mt-2">
+                          যুক্ত: {u.partner_id
+                            ? (linkPartners.find((x: any) => String(x.id) === String(u.partner_id))?.name || 'পার্টনার')
+                            : (linkOfficers.find((x: any) => String(x.id) === String(u.officer_id))?.name || 'অফিসার')}
+                        </p>
+                      )}
+                    </div>
+                  )}
                   <div className="flex gap-2">
                     <button onClick={() => { setSelectedStaff(null); openResponsibility(u.role); }} className="flex-1 text-xs bg-da-depotBg border border-gray-200 text-da-depotBlue px-2.5 py-2 rounded-lg font-bold active:scale-95 transition">দায়িত্ব দেখুন</button>
                     {!isOwner && !u.isOwnerRow && (

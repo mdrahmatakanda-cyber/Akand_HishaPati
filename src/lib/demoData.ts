@@ -786,7 +786,7 @@ function pushActivity(list: AnyRow[], type: string, amount: number, details: str
 export function demoRecordSale(input: {
   isDepot: boolean; partyId?: string; partyName?: string; partyPhone?: string; partyAddress?: string;
   cart: AnyRow[]; total: number; paid: number; discount?: number; delivery?: number;
-  paymentMethod?: string; receiptNo?: string; remarks?: string; transportPaidBy?: string;
+  paymentMethod?: string; bankName?: string; receiptNo?: string; remarks?: string; transportPaidBy?: string;
 }): AnyRow {
   const total = money(input.total);
   const paid = money(input.paid);
@@ -833,7 +833,7 @@ export function demoRecordSale(input: {
     party_name: partyName || 'সাধারণ কাস্টমার',
     total_amount: total, paid_amount: paid,
     discount: input.discount, delivery_charge: input.delivery,
-    payment_method: input.paymentMethod,
+    payment_method: input.paymentMethod, bank_name: input.bankName || null,
     note: input.isDepot
       ? `ডিলার: ${partyName} | রিসিপ্ট ${input.receiptNo || ''}${input.remarks ? ` | ${input.remarks}` : ''}`
       : (input.remarks || ''),
@@ -863,7 +863,7 @@ export function demoRecordPurchase(input: {
   isDepot: boolean; partyId?: string; partyName?: string; partyPhone?: string; partyAddress?: string;
   companyId?: string; companyName?: string;
   cart: AnyRow[]; total: number; paid: number; discount?: number; delivery?: number;
-  paymentMethod?: string; receiptNo?: string; challan?: string; batch?: string;
+  paymentMethod?: string; bankName?: string; receiptNo?: string; challan?: string; batch?: string;
   remarks?: string; transportPaidBy?: string; tonCommission?: number; totalTon?: number;
 }): AnyRow {
   const total = money(input.total);
@@ -930,7 +930,7 @@ export function demoRecordPurchase(input: {
     party_name: partyName || 'অজানা সাপ্লায়ার',
     total_amount: total, paid_amount: paid,
     discount: input.discount, delivery_charge: input.delivery,
-    payment_method: input.paymentMethod, note, items,
+    payment_method: input.paymentMethod, bank_name: input.bankName || null, note, items,
   });
   demoPurchases.unshift(row);
   if (paid > 0) {
@@ -1174,7 +1174,7 @@ export function demoPartnerCapitalTotal(isDepot?: boolean): number {
 }
 export function demoRecordPartnerTx(input: {
   partnerId: string; amount: number; note?: string; date?: string;
-  paymentMethod?: string; isDepot?: boolean;
+  paymentMethod?: string; bankName?: string; isDepot?: boolean;
 }): AnyRow {
   const partner = partners.find((p) => String(p.id) === String(input.partnerId));
   if (!partner) throw new Error('পার্টনার পাওয়া যায়নি।');
@@ -1183,8 +1183,9 @@ export function demoRecordPartnerTx(input: {
   const row: AnyRow = {
     id: nextId('ptx'), partner_id: String(partner.id), amount: amt,
     transaction_date: input.date || dayStrOf(Date.now()), rawDate: t,
-    note: input.note || (amt >= 0 ? 'মূলধন বিনিয়োগ' : 'ব্যক্তিগত উত্তোলন'),
-    payment_method: input.paymentMethod || 'cash',
+    // নোট নোটের জায়গাতেই (2026-12-22): না দিলে খালি, শিরোনাম হয় না।
+    note: input.note || '',
+    payment_method: input.paymentMethod || 'cash', bank_name: input.bankName || null,
   };
   partnerTxs.unshift(row);
   pushCash(input.isDepot ?? (partner.is_depot !== false), {
@@ -2287,6 +2288,284 @@ export function demoRenameMasterData(kind: 'category' | 'company', oldName: stri
   products.filter((x) => Boolean(x.is_depot) === isDepot).forEach((x) => {
     if (kind === 'category' && x.category === oldName) x.category = newName;
     if (kind === 'company' && x.company === oldName) x.company = newName;
+  });
+  notifyDemoStore();
+}
+
+// ---- লগইন ও অনুমতি (পার্টনার/অফিসার/ম্যানেজার) ডেমো -----------------------
+// SQL ১৭-এর রিয়েল কাঠামোরই ডেমো রূপ: staff_members-এ PARTNER/OFFICER
+// রোল + partner_id/officer_id যোগসূত্র + ব্যক্তিগত permissions;
+// বিনিয়োগ আবেদন ও অফিসার অর্ডার পেন্ডিং থাকে — অনুমোদনেই হিসাবে ওঠে।
+const demoPerm = (staff: AnyRow | undefined, key: string): boolean => {
+  if (!staff) return false;
+  if (String(staff.role || '').toUpperCase() === 'OWNER') return true;
+  const p = staff.permissions;
+  if (p && typeof p === 'object' && key in p) return p[key] === true;
+  return true; // ডিফল্ট চালু (access.ts-এর একই নিয়ম)
+};
+const demoStaffActive = (staff: AnyRow | undefined): boolean =>
+  Boolean(staff) && !staff!.deleted_at &&
+  ['active', 'approved', ''].includes(String(staff!.status || '').trim().toLowerCase());
+
+function ensureDemoAccessStaff(): void {
+  const rows: AnyRow[] = [
+    { id: 's-partner-depot', is_depot: true, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p1', officer_id: null, phone: '01711223344', email: 'partner@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-depot', permissions: {} },
+    { id: 's-partner-shop', is_depot: false, name: 'করিম মিয়া', role: 'PARTNER', partner_id: 'p2', officer_id: null, phone: '01811223344', email: 'partner-shop@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-shop', permissions: {} },
+    { id: 's-officer', is_depot: true, name: 'রফিকুল ইসলাম', role: 'OFFICER', partner_id: null, officer_id: 'o1', phone: '01911000001', email: 'officer@demo.com', status: 'Active', join_date: '2026-05-15', business_id: 'demo-depot', permissions: {} },
+  ];
+  rows.forEach((r) => {
+    if (!demoStaffMembers.some((s: any) => String(s.id) === String(r.id))) {
+      demoStaffMembers.push(r as any);
+    }
+  });
+  // বিদ্যমান ডেমো ম্যানেজারদের ব্যক্তিগত অনুমতির ঘর
+  demoStaffMembers.forEach((s: any) => {
+    if (String(s.role || '').toUpperCase() === 'MANAGER' && !s.permissions) s.permissions = {};
+  });
+}
+ensureDemoAccessStaff();
+
+export function demoStaffById(id: string): AnyRow | undefined {
+  ensureDemoAccessStaff();
+  return demoStaffMembers.find((s: any) => String(s.id) === String(id)) as AnyRow | undefined;
+}
+/** ডেমো পরিচয় → staff row (owner হলে OWNER row)। */
+export function demoIdentityStaff(identity: string): AnyRow | undefined {
+  ensureDemoAccessStaff();
+  if (identity === 'partner-depot') return demoStaffById('s-partner-depot');
+  if (identity === 'partner-shop') return demoStaffById('s-partner-shop');
+  if (identity === 'officer') return demoStaffById('s-officer');
+  if (identity === 'manager') return demoStaffMembers.find((s: any) => String(s.id) === 's4') as AnyRow;
+  return demoStaffMembers.find((s: any) => String(s.id) === 's3') as AnyRow;
+}
+
+export const demoAuditLog: AnyRow[] = [
+  { id: 'demo-audit-1', business_id: 'demo-depot', is_depot: true, actor_name: 'মিওয়ান', actor_role: 'OWNER', action: 'login', entity_type: null, entity_id: null, details: {}, created_at: new Date(Date.now() - 3600000).toISOString(), rawDate: Date.now() - 3600000 },
+];
+export function demoAudit(input: {
+  isDepot: boolean; actorName: string; actorRole: string; action: string;
+  entityType?: string; entityId?: string; details?: AnyRow;
+}): AnyRow {
+  const row: AnyRow = {
+    id: nextId('audit'), is_depot: input.isDepot,
+    business_id: input.isDepot ? 'demo-depot' : 'demo-shop',
+    actor_name: input.actorName, actor_role: input.actorRole,
+    action: input.action, entity_type: input.entityType || null,
+    entity_id: input.entityId || null, details: input.details || {},
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoAuditLog.unshift(row);
+  return row;
+}
+
+// পার্টনারের বিনিয়োগ আবেদন — পেন্ডিং; মালিক অনুমোদন দিলেই
+// partner_transactions-এ ওঠে, তার আগে মূলধন/ব্যালান্সে নয়।
+export const demoInvestmentRequests: AnyRow[] = [
+  {
+    id: 'demo-invreq-1', is_depot: true, business_id: 'demo-depot', partner_id: 'p1',
+    partner_name: 'আব্দুর রহিম', staff_member_id: 's-partner-depot', amount: 100000,
+    payment_method: 'bank', note: 'নতুন মাল কেনার জন্য বিনিয়োগ', requested_date: dayStrOf(Date.now()),
+    status: 'pending', decision_reason: '', decided_by_name: '', created_at: new Date().toISOString(), rawDate: Date.now(),
+  },
+];
+export function demoSubmitInvestmentRequest(input: {
+  staffId: string; amount: number; paymentMethod?: string; bankName?: string; note?: string; date?: string;
+}): AnyRow {
+  const staff = demoStaffById(input.staffId);
+  if (!demoStaffActive(staff)) throw new Error('আপনার অ্যাকাউন্ট বন্ধ আছে — আবেদন করা যাবে না। মালিকের সঙ্গে যোগাযোগ করুন।');
+  if (String(staff!.role).toUpperCase() !== 'PARTNER' || !staff!.partner_id) throw new Error('শুধু পার্টনারই বিনিয়োগের আবেদন করতে পারবেন।');
+  if (!demoPerm(staff, 'partner_invest_request')) throw new Error('বিনিয়োগের আবেদনের অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const amount = money(input.amount);
+  if (amount <= 0) throw new Error('বিনিয়োগের পরিমাণ দিন।');
+  const partner = partners.find((p) => String(p.id) === String(staff!.partner_id));
+  if (!partner) throw new Error('পার্টনারের রেকর্ড পাওয়া যায়নি।');
+  const row: AnyRow = {
+    id: nextId('invreq'), is_depot: Boolean(staff!.is_depot),
+    business_id: staff!.business_id, partner_id: String(staff!.partner_id),
+    partner_name: partner.name, staff_member_id: staff!.id, amount,
+    payment_method: input.paymentMethod || 'cash', bank_name: input.bankName || null, note: input.note || '',
+    requested_date: input.date || dayStrOf(Date.now()),
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoInvestmentRequests.unshift(row);
+  demoAudit({ isDepot: row.is_depot, actorName: staff!.name, actorRole: 'PARTNER', action: 'investment_request', entityType: 'partner_investment_request', entityId: row.id, details: { amount } });
+  notifyDemoStore();
+  return row;
+}
+export function demoDecideInvestmentRequest(input: {
+  id: string; approve: boolean; reason?: string; actorName: string; actorRole: string;
+}): AnyRow {
+  if (String(input.actorRole).toUpperCase() !== 'OWNER') throw new Error('বিনিয়োগের আবেদন শুধু মূল মালিকই অনুমোদন/বাতিল করতে পারবেন।');
+  const row = demoInvestmentRequests.find((r) => String(r.id) === String(input.id));
+  if (!row) throw new Error('আবেদনটি পাওয়া যাচ্ছে না।');
+  if (row.status !== 'pending') throw new Error('আবেদনটি আগেই সিদ্ধান্ত হয়েছে।');
+  if (!input.approve && !String(input.reason || '').trim()) throw new Error('বাতিলের কারণ লিখুন।');
+  if (input.approve) {
+    const tx = demoRecordPartnerTx({
+      partnerId: String(row.partner_id), amount: money(row.amount),
+      note: row.note ? `বিনিয়োগ আবেদন অনুমোদিত — ${row.note}` : 'বিনিয়োগ আবেদন অনুমোদিত',
+      date: row.requested_date, paymentMethod: row.payment_method, isDepot: row.is_depot,
+    });
+    row.partner_transaction_id = tx.id;
+    row.status = 'approved';
+  } else {
+    row.status = 'rejected';
+    row.decision_reason = String(input.reason).trim();
+  }
+  row.decided_by_name = input.actorName;
+  row.decided_at = new Date().toISOString();
+  demoAudit({ isDepot: row.is_depot, actorName: input.actorName, actorRole: input.actorRole, action: input.approve ? 'investment_approved' : 'investment_rejected', entityType: 'partner_investment_request', entityId: row.id, details: { amount: row.amount, reason: row.decision_reason || '' } });
+  notifyDemoStore();
+  return row;
+}
+
+// অফিসারের অর্ডার — পেন্ডিং; স্টক/বাকি/লেজারে ওঠে না। মালিক বা
+// অনুমতিপ্রাপ্ত ম্যানেজার অনুমোদন দিলেই বিক্রি ফাইনাল হয়।
+export const demoOfficerOrders: AnyRow[] = [
+  {
+    id: 'demo-order-1', is_depot: true, business_id: 'demo-depot', officer_id: 'o1',
+    officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer', party_type: 'dealer',
+    party_id: 'd1', party_name: 'ভাই ভাই এগ্রো',
+    items: [{ product_id: '101', name: 'গ্রোয়ার ফিড', quantity: 10, rate: 2000, total: 20000 }],
+    total_amount: 20000, paid_amount: 5000, due_amount: 15000, discount: 0, delivery_charge: 0,
+    payment_method: 'cash', note: '', status: 'pending', decision_reason: '',
+    decided_by_name: '', commission_amount: 0, sale_id: null,
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  },
+];
+export const demoOfficerCollections: AnyRow[] = [
+  { id: 'demo-col-1', officer_id: 'o1', party_name: 'ভাই ভাই এগ্রো', amount: 35000, payment_date: dayStrOf(atDaysAgo(0)), note: 'বিক্রি DA-1001-এর জমা', rawDate: atDaysAgo(0, 12) },
+  { id: 'demo-col-2', officer_id: 'o1', party_name: 'মোল্লা পোল্ট্রি', amount: 20000, payment_date: dayStrOf(atDaysAgo(3)), note: 'বিক্রি DA-0995-এর জমা', rawDate: atDaysAgo(3, 12) },
+];
+export const demoOfficerTargets: AnyRow[] = [
+  { id: 'demo-target-1', officer_id: 'o1', month: `${dayStrOf(Date.now()).slice(0, 7)}-01`, target_amount: 100000 },
+  { id: 'demo-target-2', officer_id: 'o2', month: `${dayStrOf(Date.now()).slice(0, 7)}-01`, target_amount: 80000 },
+];
+export function demoOfficerTargetFor(officerId: string, month?: string): number {
+  const m = month || `${dayStrOf(Date.now()).slice(0, 7)}-01`;
+  const row = demoOfficerTargets.find((t) => String(t.officer_id) === String(officerId) && String(t.month) === m);
+  if (row) return money(row.target_amount);
+  const officer = demoOfficers.find((o: any) => String(o.id) === String(officerId));
+  return money((officer as any)?.target_amount);
+}
+export function demoSetOfficerTarget(input: { officerId: string; month: string; amount: number; actorName: string }): AnyRow {
+  const month = `${String(input.month).slice(0, 7)}-01`;
+  let row = demoOfficerTargets.find((t) => String(t.officer_id) === String(input.officerId) && String(t.month) === month);
+  if (row) row.target_amount = money(input.amount);
+  else { row = { id: nextId('target'), officer_id: input.officerId, month, target_amount: money(input.amount) }; demoOfficerTargets.unshift(row); }
+  const officer = demoOfficers.find((o: any) => String(o.id) === String(input.officerId)) as AnyRow | undefined;
+  if (officer && month === `${dayStrOf(Date.now()).slice(0, 7)}-01`) officer.target_amount = money(input.amount);
+  demoAudit({ isDepot: true, actorName: input.actorName, actorRole: 'OWNER', action: 'officer_target_set', entityType: 'officer', entityId: input.officerId, details: { month, amount: money(input.amount) } });
+  notifyDemoStore();
+  return row;
+}
+export function demoSubmitOfficerOrder(input: {
+  staffId: string; partyId: string; partyName: string;
+  items: { product_id: string; name: string; quantity: number; rate: number }[];
+  paid: number; discount?: number; delivery?: number; paymentMethod?: string; bankName?: string; note?: string;
+}): AnyRow {
+  const staff = demoStaffById(input.staffId);
+  if (!demoStaffActive(staff)) throw new Error('আপনার অ্যাকাউন্ট বন্ধ আছে — অর্ডার কাটা যাবে না। মালিকের সঙ্গে যোগাযোগ করুন।');
+  if (String(staff!.role).toUpperCase() !== 'OFFICER' || !staff!.officer_id) throw new Error('শুধু অফিসারই অর্ডার কাটতে পারবেন।');
+  if (!demoPerm(staff, 'officer_create_order')) throw new Error('অর্ডার কাটার অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const items = (input.items || []).filter((i) => Number(i.quantity) > 0 && Number(i.rate) > 0)
+    .map((i) => ({ product_id: String(i.product_id), name: i.name, quantity: Math.round(Number(i.quantity)), rate: money(i.rate), total: Math.round(Number(i.quantity)) * money(i.rate) }));
+  if (items.length === 0) throw new Error('অর্ডারে অন্তত একটি পণ্য দিন।');
+  if (!input.partyId) throw new Error('ডিলার সিলেক্ট করুন।');
+  const subtotal = items.reduce((a, i) => a + i.total, 0);
+  const total = Math.max(0, subtotal - money(input.discount) + money(input.delivery));
+  const paid = money(input.paid);
+  const row: AnyRow = {
+    id: nextId('order'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff!.officer_id), officer_name: staff!.name, staff_member_id: staff!.id,
+    party_type: 'dealer', party_id: input.partyId, party_name: input.partyName,
+    items, total_amount: total, paid_amount: paid, due_amount: Math.max(0, total - paid),
+    discount: money(input.discount), delivery_charge: money(input.delivery),
+    payment_method: input.paymentMethod || 'cash', bank_name: input.bankName || null, note: input.note || '',
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    commission_amount: 0, sale_id: null,
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoOfficerOrders.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff!.name, actorRole: 'OFFICER', action: 'officer_order_submitted', entityType: 'officer_order', entityId: row.id, details: { total, party: input.partyName } });
+  notifyDemoStore();
+  return row;
+}
+export function demoDecideOfficerOrder(input: {
+  id: string; approve: boolean; reason?: string;
+  actorName: string; actorRole: string; actorStaffId?: string;
+}): AnyRow {
+  const role = String(input.actorRole).toUpperCase();
+  if (role === 'MANAGER') {
+    const staff = input.actorStaffId ? demoStaffById(input.actorStaffId) : undefined;
+    if (!demoStaffActive(staff) || !demoPerm(staff, 'manager_approve_orders')) {
+      throw new Error('অর্ডার অনুমোদনের অনুমতি আপনার নেই/বন্ধ আছে।');
+    }
+  } else if (role !== 'OWNER') {
+    throw new Error('অর্ডার শুধু মালিক বা অনুমতিপ্রাপ্ত ম্যানেজারই অনুমোদন/বাতিল করতে পারবেন।');
+  }
+  const row = demoOfficerOrders.find((r) => String(r.id) === String(input.id));
+  if (!row) throw new Error('অর্ডারটি পাওয়া যাচ্ছে না।');
+  if (row.status !== 'pending') throw new Error('অর্ডারটি আগেই সিদ্ধান্ত হয়েছে।');
+  if (!input.approve && !String(input.reason || '').trim()) throw new Error('বাতিলের কারণ লিখুন।');
+  if (input.approve) {
+    // ফাইনাল বিক্রি: এখানেই স্টক কমে, ডিলারের বাকি ও লেজার ওঠে।
+    const sale = demoRecordSale({
+      isDepot: true, partyId: String(row.party_id), partyName: row.party_name,
+      cart: (row.items || []).map((i: AnyRow) => ({ id: i.product_id, name: i.name, quantity: i.quantity, rate: i.rate })),
+      total: money(row.total_amount), paid: money(row.paid_amount),
+      discount: money(row.discount), delivery: money(row.delivery_charge),
+      paymentMethod: row.payment_method, receiptNo: `ORD-${String(row.id).slice(-6).toUpperCase()}`,
+      remarks: `অফিসার অর্ডার অনুমোদিত (${row.officer_name})`,
+    });
+    row.sale_id = sale.id;
+    const officer = demoOfficers.find((o: any) => String(o.id) === String(row.officer_id)) as AnyRow | undefined;
+    const rate = Number(officer?.commission_rate || 0);
+    row.commission_amount = Math.round(money(row.total_amount) * rate / 100);
+    if (money(row.paid_amount) > 0) {
+      demoOfficerCollections.unshift({
+        id: nextId('col'), officer_id: String(row.officer_id), party_name: row.party_name,
+        amount: money(row.paid_amount), payment_date: dayStrOf(Date.now()),
+        note: 'অনুমোদিত অর্ডারের জমা', rawDate: Date.now(),
+      });
+    }
+    row.status = 'approved';
+  } else {
+    row.status = 'rejected';
+    row.decision_reason = String(input.reason).trim();
+  }
+  row.decided_by_name = input.actorName;
+  row.decided_by_role = role;
+  row.decided_at = new Date().toISOString();
+  demoAudit({ isDepot: true, actorName: input.actorName, actorRole: role, action: input.approve ? 'officer_order_approved' : 'officer_order_rejected', entityType: 'officer_order', entityId: row.id, details: { total: row.total_amount, reason: row.decision_reason || '' } });
+  notifyDemoStore();
+  return row;
+}
+
+// অনুমতি/অ্যাকাউন্ট বন্ধ-চালু (মালিক) — ইতিহাসসহ।
+export function demoSetStaffPermission(input: { staffId: string; key: string; value: boolean; actorName: string }): AnyRow {
+  const staff = demoStaffById(input.staffId);
+  if (!staff) throw new Error('ইউজার পাওয়া যাচ্ছে না।');
+  staff.permissions = { ...(staff.permissions || {}), [input.key]: input.value };
+  demoAudit({ isDepot: Boolean(staff.is_depot), actorName: input.actorName, actorRole: 'OWNER', action: input.value ? 'permission_granted' : 'permission_revoked', entityType: 'staff_member', entityId: staff.id, details: { staff: staff.name, key: input.key } });
+  notifyDemoStore();
+  return staff;
+}
+export function demoSetStaffAccessStatus(input: { staffId: string; active: boolean; actorName: string }): AnyRow {
+  const staff = demoStaffById(input.staffId);
+  if (!staff) throw new Error('ইউজার পাওয়া যাচ্ছে না।');
+  staff.status = input.active ? 'Active' : 'Blocked';
+  demoAudit({ isDepot: Boolean(staff.is_depot), actorName: input.actorName, actorRole: 'OWNER', action: input.active ? 'account_enabled' : 'account_disabled', entityType: 'staff_member', entityId: staff.id, details: { staff: staff.name } });
+  notifyDemoStore();
+  return staff;
+}
+export function demoRecordLogin(identity: string): void {
+  const staff = demoIdentityStaff(identity);
+  if (!staff) return;
+  demoAudit({
+    isDepot: Boolean(staff.is_depot), actorName: staff.name,
+    actorRole: String(staff.role || '').toUpperCase(), action: 'login',
   });
   notifyDemoStore();
 }

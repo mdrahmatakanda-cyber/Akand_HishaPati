@@ -82,3 +82,24 @@ export const getUpstashFileUrl = async (fileKey: string): Promise<string> => {
 
   return data.url;
 };
+
+// ==========================================
+// ৩খ. একাধিক ডকুমেন্ট আপলোড (ছবি/PDF মিশিয়ে) — 2026-12-22
+// PDF গেলে Upstash fileKey, ছবি গেলে Supabase public URL ফেরত আসে;
+// দুটোই handleViewDocument দিয়ে খোলা যায় (http হলে সরাসরি, নইলে key)।
+// ==========================================
+export const uploadDocumentFile = async (file: File, folder: string): Promise<string> => {
+  if (file.type === 'application/pdf') {
+    const { fileKey } = await uploadPdfToUpstash(file);
+    return fileKey;
+  }
+  return uploadImageToSupabase(file, folder);
+};
+
+export const uploadDocumentFiles = async (files: File[], folder: string): Promise<string[]> => {
+  const keys: string[] = [];
+  for (const file of files) {
+    keys.push(await uploadDocumentFile(file, folder));
+  }
+  return keys;
+};

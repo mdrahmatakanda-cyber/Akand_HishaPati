@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { FileText, Search, Clock, Plus, Loader2, X, Check, CalendarDays, Trash2, ChevronRight } from 'lucide-react';
-import { toBangla, toMoney, toSignedMoney, moneyInputError, inPeriod, formatMoney, formatDate, friendlyErrorMessage, localDateStr } from '../lib/utils';
+import { toBangla, toMoney, toSignedMoney, moneyInputError, inPeriod, formatMoney, formatDate, friendlyErrorMessage, localDateStr, PAYMENT_METHODS, paymentMethodLabel } from '../lib/utils';
+import { BankSelect } from '../components/FormKit';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -43,6 +44,8 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   // আদায়/পরিশোধের এডিট নেই — লাইনে চাপ দিলে বিস্তারিত মোডাল, ডিলিট ভিতরে।
   const [selectedPayment, setSelectedPayment] = useState<any | null>(null);
   const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('cash');
+  const [payBank, setPayBank] = useState('');
   const [isPaying, setIsPaying] = useState(false);
 
   // fix16: ডিপোর বাকি ডিলার/কোম্পানি/সাপ্লায়ারের — কাস্টমার নয়;
@@ -386,6 +389,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
     const payNum = toMoney(payAmount);
     if (!payAmount || payNum <= 0) return showAppToast('সঠিক পরিমাণ লিখুন', 'error');
     const payErr = moneyInputError(payAmount);
+    if (payMethod === 'bank' && !payBank.trim()) return showAppToast('কোন ব্যাংক তা বেছে নিন', 'error');
     if (payErr) return showAppToast(payErr, 'error');
     // M-19: পার্টি/কোম্পানি/ডিলারে বাকির বেশি দিলে বাড়তি অগ্রিম হয়।
     // শুধু মালিকহীন দলিলে (sale/purchase row) বেশি দেওয়া যাবে না।
@@ -445,16 +449,22 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             const freshDue = toSignedMoney((coRow as any)?.due_balance);
             const isAdvance = dueColumnMissing ? !!payItem.isAdvance : freshDue < 0;
             const delta = isAdvance ? payNum : -payNum;
-            const { data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([{
+            const ledPayload: Record<string, any> = {
               business_id: activeBusiness.id, company_id: payItem.recordId,
               dealer_id: null, product_id: null,
-              entry_type: 'payment', category: 'payment', payment_method: 'cash',
+              entry_type: 'payment', category: 'payment', payment_method: payMethod,
+              bank_name: payMethod === 'bank' ? payBank.trim() : null,
               // লেজারের payment ধনাত্মক = বাকি কমে; অগ্রিম ফেরতে ঋণাত্মক
               // যাতে আনুমানিক হিসাবেও ব্যালেন্স শূন্যের দিকে যায়।
               quantity: 0, amount: -delta,
               notes: isAdvance ? `বাকির খাতা থেকে অগ্রিম ফেরত: ৳${payNum}` : `বাকির খাতা থেকে পরিশোধ: ৳${payNum}`,
               entry_date: today,
-            }]).select('id').single();
+            };
+            let { data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([ledPayload]).select('id').single();
+            if (ledErr && /bank_name/i.test(String(ledErr.message || ''))) {
+              delete ledPayload.bank_name;
+              ({ data: ledData, error: ledErr } = await supabase.from('depot_company_ledger').insert([ledPayload]).select('id').single());
+            }
             if (ledErr) throw ledErr;
             ledgerId = (ledData as any)?.id ?? null;
             if (!dueColumnMissing) {
@@ -494,7 +504,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
               dealer_id: payItem.recordId,
               entry_type: 'payment',
               total_amount: -delta,
-              notes: isAdvance ? `অগ্রিম ফেরত (বাকির খাতা): ৳${payNum}` : `বাকি আদায় (বাকির খাতা): ৳${payNum}`,
+              notes: `${isAdvance ? `অগ্রিম ফেরত (বাকির খাতা): ৳${payNum}` : `বাকি আদায় (বাকির খাতা): ৳${payNum}`} | মাধ্যম: ${paymentMethodLabel(payMethod, payBank)}`,
               entry_date: today
             }]).select('id').single();
             if (ledErr) throw ledErr;
@@ -567,6 +577,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 allocations,
                 paymentDate: today,
                 note: payItem.type === 'receivable' ? 'বাকি আদায় (বাকির খাতা)' : 'বাকি পরিশোধ (বাকির খাতা)',
+                paymentMethod: payMethod, bankName: payBank,
               });
               if (!recId) {
                 warningMsg = 'আদায় হয়েছে, কিন্তু আদায়ের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল দলিলের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।';
@@ -587,7 +598,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             // সাপ্লায়ারের কাছ থেকে ফেরত = ক্যাশ ইন। এন্ট্রি ফেল করলে
             // ব্যালেন্স আগের অবস্থায় ফিরিয়ে দেওয়া হয়।
             const isIncome = payItem.type === 'payable';
-            const { error: cashErr } = await supabase.from('cashbox_transactions').insert([{
+            const cashPayload: Record<string, any> = {
               business_id: activeBusiness.id,
               is_depot: isDepotBiz,
               tx_type: isIncome ? 'manual_in' : 'manual_out',
@@ -595,8 +606,15 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
               amount: payNum,
               is_income: isIncome,
               note: isIncome ? 'অগ্রিম ফেরত পাওয়া (বাকির খাতা)' : 'অগ্রিম ফেরত দেওয়া (বাকির খাতা)',
+              payment_method: payMethod,
+              bank_name: payMethod === 'bank' ? payBank.trim() : null,
               tx_date: today,
-            }]);
+            };
+            let { error: cashErr } = await supabase.from('cashbox_transactions').insert([cashPayload]);
+            if (cashErr && /bank_name|payment_method/i.test(String(cashErr.message || ''))) {
+              delete cashPayload.bank_name; delete cashPayload.payment_method;
+              ({ error: cashErr } = await supabase.from('cashbox_transactions').insert([cashPayload]));
+            }
             if (cashErr) {
               await supabase.from(partyTable).update({ due_balance: freshDue })
                 .eq('id', payItem.recordId).eq('due_balance', freshDue + delta);
@@ -634,6 +652,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
               allocations: [{ doc_id: String(payItem.recordId), amount: payNum }],
               paymentDate: today,
               note: payItem.source === 'sale' ? 'বাকি আদায় (বাকির খাতা)' : 'বাকি পরিশোধ (বাকির খাতা)',
+              paymentMethod: payMethod, bankName: payBank,
             });
             if (!recId) {
               warningMsg = 'আদায় হয়েছে, কিন্তু আদায়ের রেকর্ডের টেবিল ডাটাবেজে নেই বলে ক্যাশবক্সে টাকাটা মূল দলিলের তারিখে উঠবে — সর্বশেষ SQL (১০) চালানো হয়েছে কিনা দেখুন।';
@@ -656,7 +675,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         showAppToast(payItem.type === 'receivable' ? 'টাকা আদায় হয়েছে!' : 'টাকা পরিশোধ হয়েছে!', 'success');
       }
       setPayItem(null);
-      setPayAmount('');
+      setPayAmount(''); setPayMethod('cash'); setPayBank('');
     } catch (error: any) {
       showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
@@ -791,7 +810,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         ) : filteredList.length > 0 ? (
           <div className="flex flex-col gap-2 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:items-start">
             {filteredList.map((item) => (
-              <div key={item.id} onClick={() => { setPayItem(item); setPayAmount(''); }} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center cursor-pointer active:scale-[0.98] transition-transform">
+              <div key={item.id} onClick={() => { setPayItem(item); setPayAmount(''); setPayMethod('cash'); setPayBank(''); }} className="bg-white rounded-xl p-3 border border-gray-200 shadow-sm flex justify-between items-center cursor-pointer active:scale-[0.98] transition-transform">
                 <div>
                   <h3 className="font-bold text-sm text-gray-800">{item.name}</h3>
                   <p className="text-[11px] text-gray-500 mt-0.5">{item.phone || 'মোবাইল নেই'} | {item.date}</p>
@@ -920,6 +939,12 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                   <span className="text-gray-500 font-bold shrink-0">তারিখ:</span>
                   <span className="font-bold text-gray-800 text-right">{formatDate(selectedPayment.payment_date)}</span>
                 </div>
+                {selectedPayment.payment_method && (
+                  <div className="flex justify-between gap-2 border-b pb-1.5">
+                    <span className="text-gray-500 font-bold shrink-0">মাধ্যম:</span>
+                    <span className="font-bold text-gray-800 text-right">{paymentMethodLabel(selectedPayment.payment_method, selectedPayment.bank_name)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <span className="text-gray-500 font-bold shrink-0">নোট:</span>
                   <span className="font-bold text-gray-800 text-right">{selectedPayment.note || 'কোনো নোট নেই'}</span>
@@ -958,6 +983,16 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
                 <label className="text-xs font-bold text-gray-600 mb-1 block">পরিমাণ (টাকা) <span className="text-red-500">*</span></label>
                 <input type="number" value={payAmount} onChange={e => setPayAmount(e.target.value)} placeholder="0" className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />
               </div>
+              <div>
+                <label className="text-xs font-bold text-gray-600 mb-1 block">মাধ্যম</label>
+                <select value={payMethod} onChange={e => setPayMethod(e.target.value)} className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white">
+                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+              {payMethod === 'bank' && (
+                <BankSelect value={payBank} onChange={setPayBank}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setPayItem(null)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold">বাতিল</button>

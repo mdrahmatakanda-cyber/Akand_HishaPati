@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
 import { supabase } from '../lib/supabase';
+import { auditReal } from '../lib/access';
 
 interface Business {
   id: string;
@@ -34,6 +35,8 @@ interface AuthContextType {
   accessKind: AccessKind;
   ownedBusinessIds: string[];
   staffRole: string | null;
+  // SQL ১৭: সক্রিয় ব্যবসায় নিজের staff row (PARTNER/OFFICER যোগসূত্রসহ)
+  staffMember: any | null;
   isOwnerOfActiveBusiness: boolean;
   canAccessAppAccess: boolean;
   refreshBusinesses: () => Promise<void>;
@@ -78,6 +81,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [accessKind, setAccessKind] = useState<AccessKind>('none');
   const [ownedBusinessIds, setOwnedBusinessIds] = useState<string[]>([]);
   const [staffRole, setStaffRole] = useState<string | null>(null);
+  const [staffMember, setStaffMember] = useState<any | null>(null);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState(() => parseAuthHash().recovery);
   const [authLinkError, setAuthLinkError] = useState<string | null>(() => parseAuthHash().error);
 
@@ -92,6 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setActiveBusiness(null);
         setOwnedBusinessIds([]);
         setStaffRole(null);
+        setStaffMember(null);
         setAccessKind('none');
         setProfileLoadError(false);
         setIsLoading(false);
@@ -125,29 +130,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let staffQueryError = false;
       // safe delete করা স্টাফের অ্যাক্সেস বন্ধ — deleted_at থাকলে
       // ওই row ধরা হয় না (কলাম না থাকলে পুরনো select-এ fallback)।
-      let staffByUser: any = await supabase
-        .from('staff_members')
-        .select('business_id, role, status, email, user_id, deleted_at')
-        .eq('user_id', session.user.id);
-      if (staffByUser.error && /deleted_at/.test(String(staffByUser.error.message || ''))) {
-        staffByUser = await supabase
-          .from('staff_members')
-          .select('business_id, role, status, email, user_id')
-          .eq('user_id', session.user.id);
+      // SQL ১৭-এর কলাম (partner_id/officer_id/permissions) থাকলে পড়া হয়;
+      // না থাকলে ধাপে ধাপে পুরনো select — লগইন কখনো আটকায় না।
+      const staffCols = [
+        'id, business_id, role, status, email, user_id, deleted_at, partner_id, officer_id, permissions, name, phone',
+        'id, business_id, role, status, email, user_id, deleted_at, name, phone',
+        'business_id, role, status, email, user_id, deleted_at',
+        'business_id, role, status, email, user_id',
+      ];
+      let staffByUser: any = null;
+      for (const cols of staffCols) {
+        staffByUser = await supabase.from('staff_members').select(cols).eq('user_id', session.user.id);
+        if (!staffByUser.error) break;
+        if (!/column|schema cache|does not exist/i.test(String(staffByUser.error.message || ''))) break;
       }
       if (!staffByUser.error && staffByUser.data) staffRows = staffByUser.data;
       if (email) {
         // ইমেইল-মিল case-insensitive (পুরনো row-তে বড় হাতের অক্ষর থাকতে পারে)
         const escaped = email.replace(/[%_\\]/g, '\\$&');
-        let staffByEmail: any = await supabase
-          .from('staff_members')
-          .select('business_id, role, status, email, deleted_at')
-          .ilike('email', escaped);
-        if (staffByEmail.error && /deleted_at/.test(String(staffByEmail.error.message || ''))) {
-          staffByEmail = await supabase
-            .from('staff_members')
-            .select('business_id, role, status, email')
-            .ilike('email', escaped);
+        let staffByEmail: any = null;
+        for (const cols of staffCols) {
+          staffByEmail = await supabase.from('staff_members').select(cols).ilike('email', escaped);
+          if (!staffByEmail.error) break;
+          if (!/column|schema cache|does not exist/i.test(String(staffByEmail.error.message || ''))) break;
         }
         if (!staffByEmail.error && staffByEmail.data) {
           for (const row of staffByEmail.data) {
@@ -209,6 +214,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? activeStaffRows.find(r => r.business_id === active.id)
         : activeStaffRows[0];
       setStaffRole(roleRow?.role ? String(roleRow.role).trim().toUpperCase() : null);
+      setStaffMember(roleRow || null);
+      // লগইন ইতিহাস (SQL ১৭): সেশনে একবার; টেবিল না থাকলে নীরবে বাদ।
+      if (active && (roleRow || owned.length > 0)) {
+        try {
+          const key = `hisabpati-login-audit:${session.user.id}:${active.id}`;
+          if (!sessionStorage.getItem(key)) {
+            sessionStorage.setItem(key, '1');
+            await auditReal({
+              businessId: active.id, action: 'login',
+              details: { actor_role: roleRow?.role ? String(roleRow.role).trim().toUpperCase() : 'OWNER' },
+            });
+          }
+        } catch { /* ইতিহাস না লিখলেও লগইন চলবে */ }
+      }
 
       if (owned.length > 0) setAccessKind('owner');
       else if (staffBiz.length > 0) setAccessKind('staff');
@@ -304,7 +323,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user, userStatus, businesses, activeBusiness, business: activeBusiness,
       isLoading, isPasswordRecovery, clearPasswordRecovery: () => setIsPasswordRecovery(false),
       authLinkError, clearAuthLinkError: () => setAuthLinkError(null),
-      profileLoadError, accessKind, ownedBusinessIds, staffRole,
+      profileLoadError, accessKind, ownedBusinessIds, staffRole, staffMember,
       isOwnerOfActiveBusiness, canAccessAppAccess,
       refreshBusinesses, refreshBusiness: refreshBusinesses, refreshAuth: fetchData,
       switchBusiness, signOut

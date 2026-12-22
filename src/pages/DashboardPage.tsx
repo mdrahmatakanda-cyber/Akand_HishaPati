@@ -24,6 +24,7 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoDashboardStatsFor } from '../lib/demoData';
+import { getDemoIdentity } from '../lib/access';
 
 type TimePeriod = 'TODAY' | 'WEEK' | 'MONTH';
 
@@ -62,7 +63,7 @@ function shade(hex: string, amount: number): string {
 export default function DashboardPage({ onNavigate, currentMode, modeConfig, onToggleMode }: DashboardProps) {
   const { isDemoMode, demoVersion, t } = useAppContext();
   const { activeBusiness, canAccessAppAccess } = useAuth();
-  const showAppAccess = isDemoMode || canAccessAppAccess;
+  const showAppAccess = isDemoMode ? getDemoIdentity() === 'owner' : canAccessAppAccess;
 
   const [selectedPeriod, setSelectedPeriod] = useState<TimePeriod>('TODAY');
   const [selectedNavIndex, setSelectedNavIndex] = useState(0);

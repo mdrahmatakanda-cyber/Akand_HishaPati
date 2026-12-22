@@ -11,6 +11,8 @@ import { supabase } from '../lib/supabase';
 import { demoOfficers } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
+import { PersonPhotoField, DocumentFilesField, NidScanField } from '../components/FormKit';
+import { uploadImageToSupabase, uploadDocumentFiles } from '../lib/upload';
 
 interface Props {
   onBack: () => void;
@@ -57,12 +59,14 @@ export default function OfficerPage({ onBack }: Props) {
   // তাদের অ্যাপ অ্যাক্সেস দিতে হয় AppAccessPage থেকে। তাই এখানে পাসওয়ার্ড
   // সংগ্রহ/সংরক্ষণ করা হয় না (আগে ফর্মে থাকলেও তা Auth-এ পাঠানো হতো না)।
   const [officerForm, setOfficerForm] = useState({
-    name: '', phone: '', target: '', 
+    name: '', phone: '', phone_2: '', designation: '', nid: '', address: '', email: '', target: '',
     status: 'Active', commissionRate: '0', commissionType: 'Officer Commission',
     role: 'Default Officer', isAdvanced: false, companyAccess: 'All Companies (Full Access)', marketAccess: 'All Routes & Markets (Full Access)'
   });
 
   // সার্চ ও ফিল্টার
+  const [officerImage, setOfficerImage] = useState<File | null>(null);
+  const [officerDocs, setOfficerDocs] = useState<File[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All Status');
 
@@ -146,13 +150,26 @@ export default function OfficerPage({ onBack }: Props) {
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        setOfficerList(prev => [{ id: Date.now().toString(), ...officerForm }, ...prev]);
+        setOfficerList(prev => [{
+          id: Date.now().toString(), ...officerForm,
+          image_url: officerImage ? URL.createObjectURL(officerImage) : '',
+          documents: officerDocs.map(f => f.name),
+        }, ...prev]);
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
-        const { error } = await supabase.from('employees').insert([{
+        const imageUrl = officerImage ? await uploadImageToSupabase(officerImage, 'officers') : '';
+        const docKeys = officerDocs.length ? await uploadDocumentFiles(officerDocs, 'officer_docs') : [];
+        const payload: Record<string, any> = {
           business_id: activeBusiness.id,
           name: officerForm.name.trim(),
           phone: officerForm.phone.trim(),
+          phone_2: officerForm.phone_2.trim() || null,
+          designation: officerForm.designation.trim() || null,
+          nid: officerForm.nid.trim() || null,
+          address: officerForm.address.trim() || null,
+          email: officerForm.email.trim() || null,
+          image_url: imageUrl,
+          documents: docKeys,
           target_amount: toMoney(officerForm.target),
           status: officerForm.status,
           commission_rate: rate,
@@ -161,14 +178,22 @@ export default function OfficerPage({ onBack }: Props) {
           company_access: officerForm.isAdvanced ? officerForm.companyAccess : null,
           market_access: officerForm.isAdvanced ? officerForm.marketAccess : null,
           is_advanced: officerForm.isAdvanced,
-        }]);
+        };
+        let { error } = await supabase.from('employees').insert([payload]);
+        if (error && /address|designation|\bnid\b|email/i.test(String(error.message || ''))) {
+          // SQL ১৮/update6 চালানো না থাকলে ওই ঘরগুলো বাদ দিয়ে সেভ।
+          for (const col of ['address', 'designation', 'nid', 'email']) delete payload[col];
+          ({ error } = await supabase.from('employees').insert([payload]));
+          if (!error) showAppToast('অফিসার সেভ হয়েছে, তবে ঠিকানা/পদবি/এনআইডি রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
         await load();
       }
       showAppToast(isDemoMode ? 'অফিসার যোগ হয়েছে (ডেমো)!' : 'অফিসার যোগ হয়েছে!', 'success');
       setIsOfficerModalOpen(false);
+      setOfficerImage(null); setOfficerDocs([]);
       setOfficerForm({
-        name: '', phone: '', target: '',
+        name: '', phone: '', phone_2: '', designation: '', nid: '', address: '', email: '', target: '',
         status: 'Active', commissionRate: '0', commissionType: 'Officer Commission',
         role: 'Default Officer', isAdvanced: false, companyAccess: 'All Companies (Full Access)', marketAccess: 'All Routes & Markets (Full Access)'
       });
@@ -358,13 +383,44 @@ export default function OfficerPage({ onBack }: Props) {
             </div>
             
             <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5">
+              <PersonPhotoField label="অফিসারের ছবি" file={officerImage} onChange={setOfficerImage} />
+              <NidScanField onResult={r => setOfficerForm(prev => ({
+                ...prev,
+                name: r.name || prev.name,
+                nid: r.nid || prev.nid,
+                address: r.address || prev.address,
+              }))} />
               <div>
                 <label className="text-[11px] font-bold text-da-textDark mb-1 block">নাম <span className="text-da-red">*</span></label>
                 <input type="text" value={officerForm.name} onChange={e => setOfficerForm({...officerForm, name: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
               </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-da-textDark mb-1 block">ফোন ১ <span className="text-da-red">*</span></label>
+                  <input type="tel" inputMode="numeric" value={officerForm.phone} onChange={e => setOfficerForm({...officerForm, phone: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-da-textDark mb-1 block">ফোন ২</label>
+                  <input type="tel" inputMode="numeric" value={officerForm.phone_2} onChange={e => setOfficerForm({...officerForm, phone_2: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-bold text-da-textDark mb-1 block">পদবি</label>
+                  <input type="text" placeholder="উদাহরণ: সেলস অফিসার" value={officerForm.designation} onChange={e => setOfficerForm({...officerForm, designation: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+                </div>
+                <div>
+                  <label className="text-[11px] font-bold text-da-textDark mb-1 block">এনআইডি নম্বর</label>
+                  <input type="text" inputMode="numeric" value={officerForm.nid} onChange={e => setOfficerForm({...officerForm, nid: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+                </div>
+              </div>
               <div>
-                <label className="text-[11px] font-bold text-da-textDark mb-1 block">ফোন <span className="text-da-red">*</span></label>
-                <input type="text" value={officerForm.phone} onChange={e => setOfficerForm({...officerForm, phone: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+                <label className="text-[11px] font-bold text-da-textDark mb-1 block">ঠিকানা</label>
+                <input type="text" value={officerForm.address} onChange={e => setOfficerForm({...officerForm, address: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-da-textDark mb-1 block">ইমেইল</label>
+                <input type="email" inputMode="email" placeholder="name@example.com" value={officerForm.email} onChange={e => setOfficerForm({...officerForm, email: e.target.value})} className="w-full bg-white border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-green" />
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
@@ -436,6 +492,7 @@ export default function OfficerPage({ onBack }: Props) {
                   </div>
                 )}
               </div>
+              <DocumentFilesField files={officerDocs} onChange={setOfficerDocs} />
             </div>
 
             <div className="p-2.5 bg-da-innerBg border-t border-da-cardBorder flex gap-2 shrink-0">
@@ -461,7 +518,7 @@ export default function OfficerPage({ onBack }: Props) {
                  rolesList.map(r => (
                    <div key={r.id} className="bg-white border border-da-cardBorder p-2 rounded-lg shadow-sm flex items-center gap-2">
                      <Shield size={16} className="text-da-blue" />
-                     <span className="font-bold text-xs text-da-textDark">{r.name}</span>
+                     <span className="font-bold text-xs text-da-textDark">{roleLabelBn(r.name)}</span>
                    </div>
                  ))
                )}

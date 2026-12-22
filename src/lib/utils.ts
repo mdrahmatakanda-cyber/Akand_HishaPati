@@ -159,8 +159,10 @@ export const PAYMENT_METHODS = [
   { value: 'bank', label: 'ব্যাংক' },
 ];
 
-export function paymentMethodLabel(v: string | null | undefined): string {
-  return PAYMENT_METHODS.find(m => m.value === v)?.label || 'বাকি';
+export function paymentMethodLabel(v: string | null | undefined, bankName?: string | null): string {
+  const label = PAYMENT_METHODS.find(m => m.value === v)?.label || 'বাকি';
+  // মাধ্যম ব্যাংক হলে কোন ব্যাংক তাও দেখায় (2026-12-22)।
+  return v === 'bank' && bankName?.trim() ? `${label} — ${bankName.trim()}` : label;
 }
 
 // টাকা: হাজার-বিভাজক (কমা) + বাংলা অঙ্ক — যেমন 15000 → "১৫,০০০"।
@@ -605,6 +607,34 @@ const ROLE_LABELS_BN: Record<string, string> = {
   'staff': 'স্টাফ',
   'driver': 'ড্রাইভার',
   'delivery man': 'ডেলিভারি কর্মী',
+  'founder': 'প্রতিষ্ঠাতা',
+  'co-founder': 'সহ-প্রতিষ্ঠাতা',
+  'chairman': 'চেয়ারম্যান',
+  'vice chairman': 'ভাইস চেয়ারম্যান',
+  'director': 'পরিচালক',
+  'executive director': 'নির্বাহী পরিচালক',
+  'deputy director': 'উপ-পরিচালক',
+  'assistant director': 'সহকারী পরিচালক',
+  'ceo': 'প্রধান নির্বাহী',
+  'chief executive officer': 'প্রধান নির্বাহী কর্মকর্তা',
+  'general secretary': 'সাধারণ সম্পাদক',
+  'treasurer': 'কোষাধ্যক্ষ',
+  'member': 'সদস্য',
+  'shareholder': 'শেয়ারহোল্ডার',
+  'investor': 'বিনিয়োগকারী',
+  'dealer': 'ডিলার',
+  'distributor': 'পরিবেশক',
+  'supplier': 'সাপ্লায়ার',
+  'customer': 'কাস্টমার',
+  'fish feed': 'মাছের খাদ্য',
+  'poultry feed': 'মুরগির খাদ্য',
+  'cattle feed': 'গবাদি পশুর খাদ্য',
+  'feed': 'খাদ্য',
+  'medicine': 'ওষুধ',
+  'vaccine': 'টিকা',
+  'general': 'সাধারণ',
+  'others': 'অন্যান্য',
+  'other': 'অন্যান্য',
 };
 export function roleLabelBn(role: string | null | undefined): string {
   const raw = String(role || '').trim();
@@ -621,4 +651,43 @@ export function commissionTypeLabelBn(type: string | null | undefined): string {
     'percent': 'শতকরা হার',
   };
   return map[raw.toLowerCase()] || raw;
+}
+
+// রয়ে যাওয়া ইংরেজি লেবেল বাংলায় (2026-12-22): পদবী/ক্যাটাগরিতে পুরনো
+// ইংরেজি মান থাকলে (founder, marketing director, fish feed জাতীয়)
+// পর্দায় বাংলা দেখায়। পুরো মিল না হলে অংশ অংশ করে বদলায়
+// (যেমন "Founder & Marketing Director" → "প্রতিষ্ঠাতা ও মার্কেটিং পরিচালক")।
+// অজানা শব্দ যেমন আছে তেমনই থাকে — নামের ক্ষেত্রে এটি ব্যবহার হয় না।
+const LABEL_WORDS_BN: Record<string, string> = {
+  founder: 'প্রতিষ্ঠাতা', chairman: 'চেয়ারম্যান', director: 'পরিচালক',
+  marketing: 'মার্কেটিং', sales: 'বিক্রয়', manager: 'ম্যানেজার',
+  officer: 'অফিসার', executive: 'নির্বাহী', assistant: 'সহকারী',
+  deputy: 'উপ', general: 'সাধারণ', chief: 'প্রধান', head: 'প্রধান',
+  fish: 'মাছের', poultry: 'মুরগির', cattle: 'গবাদি পশুর', feed: 'খাদ্য',
+  medicine: 'ওষুধ', vaccine: 'টিকা', owner: 'মালিক', partner: 'পার্টনার',
+  proprietor: 'প্রোপ্রাইটর', member: 'সদস্য', secretary: 'সম্পাদক',
+  treasurer: 'কোষাধ্যক্ষ', accountant: 'হিসাবরক্ষক', cashier: 'ক্যাশিয়ার',
+  supervisor: 'সুপারভাইজার', staff: 'স্টাফ', employee: 'কর্মচারী',
+  dealer: 'ডিলার', distributor: 'পরিবেশক', supplier: 'সাপ্লায়ার',
+  area: 'এরিয়া', regional: 'আঞ্চলিক', store: 'স্টোর', warehouse: 'গুদাম',
+  senior: 'সিনিয়র', junior: 'জুনিয়র', and: 'ও', '&': 'ও',
+};
+export function labelBn(raw: string | null | undefined): string {
+  const text = String(raw || '').trim();
+  if (!text) return text;
+  const whole = ROLE_LABELS_BN[text.toLowerCase()];
+  if (whole) return whole;
+  if (!/[A-Za-z]/.test(text)) return text;
+  // দুই শব্দের পরিচিত জোড়া আগে, তারপর এক শব্দ করে।
+  let out = text;
+  const pairs = Object.keys(ROLE_LABELS_BN).filter(k => k.includes(' '))
+    .sort((a, b) => b.length - a.length);
+  for (const pair of pairs) {
+    out = out.replace(new RegExp(pair.replace(/[.*+?^${'{}'}()|[\]\\]/g, '\\$&'), 'gi'), ROLE_LABELS_BN[pair]);
+  }
+  return out.split(/(\s+)/).map(part => {
+    const key = part.toLowerCase().replace(/[^a-z&]/g, '');
+    const bn = LABEL_WORDS_BN[key];
+    return bn ? part.replace(/[A-Za-z&]+/, bn) : part;
+  }).join('');
 }

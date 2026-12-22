@@ -3,7 +3,8 @@ import {
   Filter, X, Plus, Minus, CalendarDays, Search,
   Loader2, WalletCards, ArrowDownLeft, ArrowUpRight, Trash2, ChevronRight, FileText
 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel, formatDate } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, inPeriod, periodRangeLabel, formatMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel, formatDate, PAYMENT_METHODS } from '../lib/utils';
+import { BankSelect } from '../components/FormKit';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -57,6 +58,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
   const [deleteConfirmTx, setDeleteConfirmTx] = useState<CashTx | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [cashAmount, setCashAmount] = useState('');
+  const [cashMethod, setCashMethod] = useState('cash');
+  const [cashBank, setCashBank] = useState('');
   const [note, setNote] = useState('');
 
   const fetchCashboxData = async () => {
@@ -248,11 +251,19 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       if (partnerErr) throw partnerErr;
       const partnerNameById = new Map((partnerRows || []).filter((r: any) => (r.is_depot !== false) === isDepot).map((r: any) => [String(r.id), r.name || 'পার্টনার']));
       if (partnerNameById.size > 0) {
-        const { data: partnerTxs, error: partnerTxErr } = await supabase
+        let { data: partnerTxs, error: partnerTxErr }: { data: any[] | null; error: any } = await supabase
           .from('partner_transactions')
-          .select('id, partner_id, amount, transaction_date, note, payment_method')
+          .select('id, partner_id, amount, transaction_date, note, payment_method, bank_name')
           .in('partner_id', [...partnerNameById.keys()])
           .is('deleted_at', null);
+        if (partnerTxErr && /bank_name/i.test(String(partnerTxErr.message || ''))) {
+          // SQL ১৮ চালানো না থাকলে ব্যাংকের ঘর ছাড়াই পড়া হয়।
+          ({ data: partnerTxs, error: partnerTxErr } = await supabase
+            .from('partner_transactions')
+            .select('id, partner_id, amount, transaction_date, note, payment_method')
+            .in('partner_id', [...partnerNameById.keys()])
+            .is('deleted_at', null));
+        }
         if (partnerTxErr) throw partnerTxErr;
         (partnerTxs || []).forEach((pt: any) => {
           const signed = Number(pt.amount || 0);
@@ -272,7 +283,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
             isIncome,
             rawDate: d.getTime(),
             date: formatDate(d),
-            note: [pt.note, pt.payment_method && pt.payment_method !== 'cash' ? paymentMethodLabel(pt.payment_method) : ''].filter(Boolean).join(' • ')
+            note: [pt.note, pt.payment_method && pt.payment_method !== 'cash' ? paymentMethodLabel(pt.payment_method, pt.bank_name) : ''].filter(Boolean).join(' • ')
           });
         });
       }
@@ -287,7 +298,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         ]);
         if (!loanRes.error && !loanPayRes.error) {
           const loanById = new Map((loanRes.data || []).map((l: any) => [String(l.id), l]));
-          const pushLoan = (id: string, title: string, amount: number, isIncome: boolean, dateStr: string, note: string, method: string) => {
+          const pushLoan = (id: string, title: string, amount: number, isIncome: boolean, dateStr: string, note: string, method: string, bankName?: string) => {
             const d = /^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).slice(0, 10))
               ? new Date(`${String(dateStr).slice(0, 10)}T00:00:00`) : new Date(dateStr);
             if (isNaN(d.getTime()) || amount <= 0) return;
@@ -295,20 +306,20 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
               id, source: 'loan', type: 'ঋণ', title, amount, isIncome,
               rawDate: d.getTime(),
               date: formatDate(d),
-              note: [note, method && method !== 'cash' ? paymentMethodLabel(method) : ''].filter(Boolean).join(' • '),
+              note: [note, method && method !== 'cash' ? paymentMethodLabel(method, bankName) : ''].filter(Boolean).join(' • '),
             });
           };
           (loanRes.data || []).forEach((l: any) => {
             const taken = l.direction === 'taken';
             pushLoan(`loan_${l.id}`, taken ? `ঋণ নিয়েছি (${l.party_name})` : `ঋণ দিয়েছি (${l.party_name})`,
-              Number(l.amount || 0), taken, l.loan_date, l.note || '', l.payment_method || '');
+              Number(l.amount || 0), taken, l.loan_date, l.note || '', l.payment_method || '', l.bank_name || '');
           });
           (loanPayRes.data || []).forEach((pay: any) => {
             const loan = loanById.get(String(pay.loan_id));
             if (!loan) return;
             const taken = loan.direction === 'taken';
             pushLoan(`loanpay_${pay.id}`, taken ? `ঋণ পরিশোধ (${loan.party_name})` : `ঋণ ফেরত পেয়েছি (${loan.party_name})`,
-              Number(pay.amount || 0), !taken, pay.payment_date, pay.note || '', pay.payment_method || '');
+              Number(pay.amount || 0), !taken, pay.payment_date, pay.note || '', pay.payment_method || '', pay.bank_name || '');
           });
         }
       } catch { /* ঋণের টেবিল না থাকলে বাকি ক্যাশবক্স ঠিক থাকে */ }
@@ -352,6 +363,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
     // Step 2 — MONEY: ম্যানুয়াল ক্যাশ এন্ট্রির অঙ্ক পূর্ণ টাকায় গোল করা হয়।
     const amt = toMoney(cashAmount);
     if (!amt || amt <= 0) return showAppToast('সঠিক টাকার পরিমাণ দিন', 'error');
+    if (cashMethod === 'bank' && !cashBank.trim()) return showAppToast('কোন ব্যাংক তা বেছে নিন', 'error');
     const isIncome = cashModalMode === 'in';
     setIsSaving(true);
 
@@ -359,23 +371,32 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       if (isDemoMode) {
         demoRecordCash({
           isDepot, isIncome, amount: amt,
-          title: note || (isIncome ? 'নগদ জমা' : 'নগদ উত্তোলন / খরচ'),
-          note,
+          // নোট শিরোনাম নয় — শিরোনাম ধরন থেকে, নোট নোটের জায়গায়।
+          title: isIncome ? 'নগদ জমা' : 'নগদ উত্তোলন / খরচ',
+          note: [note, cashMethod !== 'cash' ? paymentMethodLabel(cashMethod, cashBank) : ''].filter(Boolean).join(' • '),
         });
         setTransactions(demoCashboxRows(isDepot) as CashTx[]);
       } else if (!activeBusiness?.id) {
         throw new Error('ব্যবসা লোড হয়নি — ক্যাশ এন্ট্রি সেভ করা যাবে না।');
       } else {
-        const { error } = await supabase.from('cashbox_transactions').insert([{
+        const payload: Record<string, any> = {
           business_id: activeBusiness.id,
           is_depot: isDepot,
           tx_type: isIncome ? 'manual_in' : 'manual_out',
-          title: note || (isIncome ? 'নগদ জমা' : 'নগদ উত্তোলন / খরচ'),
+          title: isIncome ? 'নগদ জমা' : 'নগদ উত্তোলন / খরচ',
           amount: amt,
           is_income: isIncome,
           note,
+          payment_method: cashMethod,
+          bank_name: cashMethod === 'bank' ? cashBank.trim() : null,
           tx_date: localDateStr()
-        }]);
+        };
+        let { error } = await supabase.from('cashbox_transactions').insert([payload]);
+        if (error && /bank_name|payment_method/i.test(String(error.message || ''))) {
+          delete payload.bank_name; delete payload.payment_method;
+          ({ error } = await supabase.from('cashbox_transactions').insert([payload]));
+          if (!error) showAppToast('সেভ হয়েছে, তবে মাধ্যম/ব্যাংকের নাম রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
         await fetchCashboxData();
       }
@@ -384,6 +405,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       setCashModalMode(null);
       setCashAmount('');
       setNote('');
+      setCashMethod('cash'); setCashBank('');
     } catch (error: any) {
       showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
@@ -662,7 +684,17 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
                 <input type="number" value={cashAmount} onChange={e => setCashAmount(e.target.value)} placeholder="0" className="w-full border border-gray-300 rounded-xl p-2.5 text-lg font-bold outline-none focus:border-da-depotBlue" />
               </div>
               <div>
-                <label className="text-xs font-bold text-gray-600 mb-1 block">বিবরণ / নোট</label>
+                <label className="text-xs font-bold text-gray-600 mb-1 block">মাধ্যম</label>
+                <select value={cashMethod} onChange={e => setCashMethod(e.target.value)} className="w-full border border-gray-300 rounded-xl p-2.5 text-sm outline-none focus:border-da-depotBlue bg-white">
+                  {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                </select>
+              </div>
+              {cashMethod === 'bank' && (
+                <BankSelect value={cashBank} onChange={setCashBank}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
+              <div>
+                <label className="text-xs font-bold text-gray-600 mb-1 block">নোট</label>
                 <input type="text" value={note} onChange={e => setNote(e.target.value)} placeholder="যেমন: মালিকের জমা / ব্যাংক থেকে উত্তোলন" className="w-full border border-gray-300 rounded-xl p-2.5 text-sm outline-none focus:border-da-depotBlue" />
               </div>
             </div>

@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase';
 import { formatMoney, formatDate, toBangla, toMoney, friendlyErrorMessage, localDateStr, paymentMethodLabel } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, ConfirmDialog, InfoTip } from '../components/ui';
+import { BankSelect } from '../components/FormKit';
 import {
   demoLoans, demoLoanPayments, demoAddLoan, demoAddLoanPayment,
   demoDeleteLoan, demoDeleteLoanPayment, demoForMode,
@@ -40,8 +41,8 @@ export default function LoanPage({ onBack }: Props) {
   const [deletePay, setDeletePay] = useState<any>(null);
   const [selectedPay, setSelectedPay] = useState<any>(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ direction: 'taken', party_name: '', party_phone: '', amount: '', loan_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
-  const [payForm, setPayForm] = useState({ amount: '', payment_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
+  const [form, setForm] = useState({ direction: 'taken', party_name: '', party_phone: '', amount: '', loan_date: localDateStr(new Date()), payment_method: 'cash', bank_name: '', note: '' });
+  const [payForm, setPayForm] = useState({ amount: '', payment_date: localDateStr(new Date()), payment_method: 'cash', bank_name: '', note: '' });
 
   const load = async () => {
     setIsLoading(true); setLoadError('');
@@ -96,23 +97,31 @@ export default function LoanPage({ onBack }: Props) {
     if (!form.party_name.trim()) { showAppToast('নাম দিন।', 'error'); return; }
     if (amount <= 0) { showAppToast('পরিমাণ দিন।', 'error'); return; }
     if (!form.loan_date) { showAppToast('তারিখ দিন।', 'error'); return; }
+    if (form.payment_method === 'bank' && !form.bank_name.trim()) { showAppToast('কোন ব্যাংক তা বেছে নিন।', 'error'); return; }
     setSaving(true);
     try {
       if (isDemoMode) {
         demoAddLoan({ ...form, party_name: form.party_name.trim(), amount, is_depot: isDepotBiz });
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
-        const { error } = await supabase.from('loans').insert([{
+        const payload: Record<string, any> = {
           business_id: activeBusiness.id, direction: form.direction,
           party_name: form.party_name.trim(), party_phone: form.party_phone.trim(),
           amount, loan_date: form.loan_date, payment_method: form.payment_method,
+          bank_name: form.payment_method === 'bank' ? form.bank_name.trim() : null,
           note: form.note.trim(),
-        }]);
+        };
+        let { error } = await supabase.from('loans').insert([payload]);
+        if (error && /bank_name/i.test(String(error.message || ''))) {
+          delete payload.bank_name;
+          ({ error } = await supabase.from('loans').insert([payload]));
+          if (!error) showAppToast('সেভ হয়েছে, তবে ব্যাংকের নাম রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
       }
       showAppToast(form.direction === 'taken' ? 'ঋণ নেওয়া সেভ হয়েছে — ক্যাশে যোগ হয়েছে।' : 'ঋণ দেওয়া সেভ হয়েছে — ক্যাশ থেকে বাদ গেছে।', 'success');
       setShowAdd(false);
-      setForm({ direction: 'taken', party_name: '', party_phone: '', amount: '', loan_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
+      setForm({ direction: 'taken', party_name: '', party_phone: '', amount: '', loan_date: localDateStr(new Date()), payment_method: 'cash', bank_name: '', note: '' });
       await load();
     } catch (err: any) {
       showAppToast(friendlyErrorMessage(err, 'সেভ করা যায়নি।'), 'error');
@@ -124,21 +133,30 @@ export default function LoanPage({ onBack }: Props) {
     const amount = toMoney(payForm.amount);
     if (amount <= 0) { showAppToast('পরিমাণ দিন।', 'error'); return; }
     if (amount > dueOf(selectedFresh)) { showAppToast('বাকির বেশি পরিশোধ করা যাবে না।', 'error'); return; }
+    if (payForm.payment_method === 'bank' && !payForm.bank_name.trim()) { showAppToast('কোন ব্যাংক তা বেছে নিন।', 'error'); return; }
     setSaving(true);
     try {
       if (isDemoMode) {
-        demoAddLoanPayment({ loan_id: selectedFresh.id, amount, payment_date: payForm.payment_date, payment_method: payForm.payment_method, note: payForm.note.trim() });
+        demoAddLoanPayment({ loan_id: selectedFresh.id, amount, payment_date: payForm.payment_date, payment_method: payForm.payment_method, bank_name: payForm.payment_method === 'bank' ? payForm.bank_name.trim() : null, note: payForm.note.trim() });
       } else {
-        const { error } = await supabase.from('loan_payments').insert([{
+        const payload: Record<string, any> = {
           business_id: selectedFresh.business_id || activeBusiness?.id,
           loan_id: selectedFresh.id, amount, payment_date: payForm.payment_date,
-          payment_method: payForm.payment_method, note: payForm.note.trim(),
-        }]);
+          payment_method: payForm.payment_method,
+          bank_name: payForm.payment_method === 'bank' ? payForm.bank_name.trim() : null,
+          note: payForm.note.trim(),
+        };
+        let { error } = await supabase.from('loan_payments').insert([payload]);
+        if (error && /bank_name/i.test(String(error.message || ''))) {
+          delete payload.bank_name;
+          ({ error } = await supabase.from('loan_payments').insert([payload]));
+          if (!error) showAppToast('সেভ হয়েছে, তবে ব্যাংকের নাম রাখতে SQL ১৮ চালাতে হবে।', 'error');
+        }
         if (error) throw error;
       }
       showAppToast(selectedFresh.direction === 'taken' ? 'পরিশোধ সেভ হয়েছে — ক্যাশ থেকে বাদ গেছে।' : 'ফেরত সেভ হয়েছে — ক্যাশে যোগ হয়েছে।', 'success');
       setShowPay(false);
-      setPayForm({ amount: '', payment_date: localDateStr(new Date()), payment_method: 'cash', note: '' });
+      setPayForm({ amount: '', payment_date: localDateStr(new Date()), payment_method: 'cash', bank_name: '', note: '' });
       await load();
     } catch (err: any) {
       showAppToast(friendlyErrorMessage(err, 'সেভ করা যায়নি।'), 'error');
@@ -243,7 +261,7 @@ export default function LoanPage({ onBack }: Props) {
                   <span className="flex-1 min-w-0">
                     <span className="block font-bold text-sm truncate">{loan.party_name}</span>
                     <span className="block text-[11px] text-da-textMuted">
-                      {taken ? 'ঋণ নিয়েছি' : 'ঋণ দিয়েছি'} • {formatDate(loan.loan_date)} • {paymentMethodLabel(loan.payment_method)}
+                      {taken ? 'ঋণ নিয়েছি' : 'ঋণ দিয়েছি'} • {formatDate(loan.loan_date)} • {paymentMethodLabel(loan.payment_method, loan.bank_name)}
                       {loan.party_phone ? ` • ${toBangla(loan.party_phone)}` : ''}
                     </span>
                   </span>
@@ -267,7 +285,7 @@ export default function LoanPage({ onBack }: Props) {
               <div>
                 <h2 className="font-bold">{selectedFresh.party_name}</h2>
                 <p className="text-[11px] text-white/75">
-                  {selectedFresh.direction === 'taken' ? 'ঋণ নিয়েছি' : 'ঋণ দিয়েছি'} • {formatDate(selectedFresh.loan_date)} • {paymentMethodLabel(selectedFresh.payment_method)}
+                  {selectedFresh.direction === 'taken' ? 'ঋণ নিয়েছি' : 'ঋণ দিয়েছি'} • {formatDate(selectedFresh.loan_date)} • {paymentMethodLabel(selectedFresh.payment_method, selectedFresh.bank_name)}
                 </p>
                 {selectedFresh.party_phone && (
                   <a href={`tel:${selectedFresh.party_phone}`} className="text-[11px] text-white/90 flex items-center gap-1 mt-0.5">
@@ -303,7 +321,7 @@ export default function LoanPage({ onBack }: Props) {
                       <div className="flex-1 min-w-0">
                         <p className="font-bold text-sm">৳{formatMoney(toMoney(p.amount))}</p>
                         <p className="text-[11px] text-da-textMuted">
-                          {formatDate(p.payment_date)} • {paymentMethodLabel(p.payment_method)}
+                          {formatDate(p.payment_date)} • {paymentMethodLabel(p.payment_method, p.bank_name)}
                           {p.note ? ` • ${p.note}` : ''}
                         </p>
                       </div>
@@ -358,6 +376,10 @@ export default function LoanPage({ onBack }: Props) {
                 <select value={form.payment_method} onChange={(e) => setForm({ ...form, payment_method: e.target.value })} className={inputCls}>
                   {METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                 </select></div>
+              {form.payment_method === 'bank' && (
+                <BankSelect value={form.bank_name} onChange={(bank_name) => setForm({ ...form, bank_name })}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
               <div><label className={labelCls}>নোট</label>
                 <input value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={inputCls} /></div>
             </div>
@@ -388,6 +410,10 @@ export default function LoanPage({ onBack }: Props) {
                 <select value={payForm.payment_method} onChange={(e) => setPayForm({ ...payForm, payment_method: e.target.value })} className={inputCls}>
                   {METHODS.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                 </select></div>
+              {payForm.payment_method === 'bank' && (
+                <BankSelect value={payForm.bank_name} onChange={(bank_name) => setPayForm({ ...payForm, bank_name })}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
               <div><label className={labelCls}>নোট</label>
                 <input value={payForm.note} onChange={(e) => setPayForm({ ...payForm, note: e.target.value })} className={inputCls} /></div>
               <button onClick={addPayment} disabled={saving} className="w-full bg-da-depotNavy text-white font-bold py-3 rounded-xl disabled:opacity-60">
@@ -407,7 +433,7 @@ export default function LoanPage({ onBack }: Props) {
             </div>
             <div className="p-4 flex flex-col gap-1.5">
               <p className="font-black text-lg">৳{formatMoney(toMoney(selectedPay.amount))}</p>
-              <p className="text-xs text-da-textMuted font-bold">{formatDate(selectedPay.payment_date)} • {paymentMethodLabel(selectedPay.payment_method)}</p>
+              <p className="text-xs text-da-textMuted font-bold">{formatDate(selectedPay.payment_date)} • {paymentMethodLabel(selectedPay.payment_method, selectedPay.bank_name)}</p>
               {selectedPay.note && <p className="text-sm bg-white border border-da-cardBorder rounded-xl p-3 mt-1">{selectedPay.note}</p>}
             </div>
             <div className="p-3 bg-white border-t border-da-cardBorder flex gap-2">

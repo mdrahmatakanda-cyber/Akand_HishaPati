@@ -13,6 +13,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { demoDepotStats, demoSales, demoPurchases, demoDepotExpenses, demoDealerLedger } from '../../lib/demoData';
+import { getDemoIdentity } from '../../lib/access';
 
 interface Props {
   onNavigate: (screen: string, id?: string) => void;
@@ -46,7 +47,7 @@ function shade(hex: string, amount: number): string {
 export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) {
   const { isDemoMode, demoVersion, t } = useAppContext();
   const { activeBusiness, canAccessAppAccess } = useAuth();
-  const showAppAccess = isDemoMode || canAccessAppAccess;
+  const showAppAccess = isDemoMode ? getDemoIdentity() === 'owner' : canAccessAppAccess;
   // ধাপ ২: প্রোডাক্ট/ক্যাটাগরি/কোম্পানি কমন — মালিকের সব ব্যবসা।
   const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const [isLoading, setIsLoading] = useState(true);

@@ -935,10 +935,12 @@ export interface DuePaymentInput {
   allocations: { doc_id: string; amount: number }[];
   paymentDate: string;
   note?: string;
+  paymentMethod?: string;
+  bankName?: string;
 }
 
 export async function insertDuePayment(input: DuePaymentInput): Promise<string | null> {
-  const { data, error } = await supabase.from('due_payments').insert([{
+  const payload: Record<string, any> = {
     business_id: input.businessId,
     is_depot: input.isDepot,
     party_kind: input.partyKind,
@@ -949,7 +951,16 @@ export async function insertDuePayment(input: DuePaymentInput): Promise<string |
     allocations: input.allocations,
     payment_date: input.paymentDate,
     note: input.note || '',
-  }]).select('id').single();
+    payment_method: input.paymentMethod || 'cash',
+    bank_name: input.paymentMethod === 'bank' ? (input.bankName || null) : null,
+  };
+  let { data, error } = await supabase.from('due_payments').insert([payload]).select('id').single();
+  if (error && /bank_name|payment_method/i.test(String(error.message || ''))) {
+    // SQL ১৮ চালানো না থাকলে মাধ্যম/ব্যাংকের ঘর ছাড়াই রেকর্ড থাকে।
+    delete payload.bank_name;
+    delete payload.payment_method;
+    ({ data, error } = await supabase.from('due_payments').insert([payload]).select('id').single());
+  }
   if (error) {
     if (isMissingColumnError(error)) return null;
     throw error;

@@ -12,6 +12,8 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { APP_VERSION } from '../lib/appUpdate';
+import { getDemoIdentity, hasPermission } from '../lib/access';
+import { demoIdentityStaff } from '../lib/demoData';
 
 interface Props {
   onBack: () => void;
@@ -26,8 +28,16 @@ export default function MenuPage({
   onBack, onNavigate, currentMode, setCurrentMode, modeConfig, setModeConfig 
 }: Props) {
   const { isDemoMode, toggleDemoMode, language, setLanguage, t } = useAppContext();
-  const { user, businesses, activeBusiness, refreshBusinesses, switchBusiness, signOut, canAccessAppAccess, ownedBusinessIds } = useAuth();
-  const showAppAccess = isDemoMode || canAccessAppAccess;
+  const { user, businesses, activeBusiness, refreshBusinesses, switchBusiness, signOut, canAccessAppAccess, ownedBusinessIds, staffRole, staffMember, isOwnerOfActiveBusiness } = useAuth();
+  const showAppAccess = isDemoMode ? getDemoIdentity() === 'owner' : canAccessAppAccess;
+  // অনুমোদন ও ইতিহাস: মালিক, অথবা অনুমতিপ্রাপ্ত ম্যানেজার (ডেমো পরিচয়সহ)
+  const demoStaff: any = isDemoMode ? demoIdentityStaff(getDemoIdentity()) : null;
+  const effectiveRole = isDemoMode
+    ? String(demoStaff?.role || 'OWNER').toUpperCase()
+    : (isOwnerOfActiveBusiness ? 'OWNER' : String(staffRole || '').toUpperCase());
+  const showApprovals = effectiveRole === 'OWNER'
+    || (effectiveRole === 'MANAGER' && hasPermission(
+      isDemoMode ? demoStaff?.permissions : staffMember?.permissions, 'MANAGER', 'manager_approve_orders'));
 
   // স্টেট
   // টগলগুলোর পছন্দ স্থায়ী (localStorage) — রিলোডে হারায় না।
@@ -432,6 +442,7 @@ export default function MenuPage({
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
           <MenuItem icon={Printer} color="text-da-depotNavy" bg="bg-da-depotBg" label="প্রিন্টার সেটিংস" onClick={() => onNavigate('printer')} />
           {showAppAccess && <MenuItem icon={ShieldCheck} color="text-green-600" bg="bg-green-50" label="ইউজার ও অ্যাক্সেস ম্যানেজমেন্ট" onClick={() => onNavigate('app_access')} />}
+          {showApprovals && <MenuItem icon={ShieldCheck} color="text-da-depotBlue" bg="bg-da-depotBg" label="অনুমোদন ও ইতিহাস" onClick={() => onNavigate('approvals')} />}
           <MenuItem icon={Trash2} color="text-red-600" bg="bg-red-50" label="রিসাইকেল বিন" onClick={() => onNavigate('recycle_bin')} />
           <MenuItem icon={Calculator} color="text-da-depotNavy" bg="bg-da-depotBg" label="ক্যালকুলেটর" onClick={() => onNavigate('calculator')} />
         </div>

@@ -3,7 +3,7 @@ import {
   FileText, Search, 
   ChevronLeft, ChevronRight, Tag, X, Check, Loader2, ReceiptText
 } from 'lucide-react';
-import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, formatDate } from '../lib/utils';
+import { toBangla, paymentMethodLabel, inPeriod, periodRangeLabel, formatMoney, formatDate , labelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { useAuth } from '../context/AuthContext';
@@ -210,7 +210,7 @@ export default function SaleKhataPage({ onBack, onNavigate }: SaleKhataProps) {
                     <h3 className="font-bold text-sm text-gray-800">রিসিপ্ট #{item.receiptNo}</h3>
                     <p className="text-[11px] text-gray-600 truncate mt-0.5">{item.itemNames}</p>
                     <div className="flex gap-1 mt-1">
-                      <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{item.category}</span>
+                      <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{labelBn(item.category)}</span>
                       <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">{item.company}</span>
                     </div>
                   </div>

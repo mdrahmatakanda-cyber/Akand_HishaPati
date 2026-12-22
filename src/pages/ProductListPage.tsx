@@ -4,7 +4,7 @@ import {
   Plus, X, Trash2, Edit2, Tag, Building2, 
   Layers, Package, Loader2, Image as ImageIcon, ChevronRight
 } from 'lucide-react';
-import { toBangla, moneyInputError, qtyInputError, formatMoney } from '../lib/utils';
+import { toBangla, moneyInputError, qtyInputError, formatMoney , labelBn } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
@@ -509,7 +509,7 @@ export default function ProductListPage({ onBack, onNavigate, currentMode }: Pro
                       <div className="min-w-0">
                         <h3 className="font-bold text-sm text-gray-800 truncate">{prod.name}</h3>
                         <div className="flex flex-wrap gap-1 mt-1">
-                          <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{catName}</span>
+                          <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-[#A5D6A7]">{labelBn(catName)}</span>
                           <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBg px-1.5 py-0.5 rounded border border-da-cardBorder">{compName}</span>
                         </div>
                       </div>

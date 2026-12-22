@@ -4,7 +4,8 @@ import {
   CheckCircle, Truck, X, 
   Filter, Tag, ShoppingBag, ChevronRight, Plus, Image as ImageIcon
 } from 'lucide-react';
-import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney, formatDate } from '../lib/utils';
+import { toBangla, numberToWordsBn, toMoney, clampQty, clampDiscount, PAYMENT_METHODS, moneyInputError, qtyInputError, formatMoney, formatDate, labelBn } from '../lib/utils';
+import { BankSelect } from './FormKit';
 import { useAuth } from '../context/AuthContext';
 import { useAppContext } from '../context/AppContext';
 import { showAppToast } from './PremiumToast';
@@ -138,6 +139,7 @@ export default function TransactionEngine({
   
   const [cashReceived, setCashReceived] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  const [bankName, setBankName] = useState('');
   const [remarks, setRemarks] = useState('');
   
   const [partyId, setPartyId] = useState('');
@@ -271,6 +273,9 @@ export default function TransactionEngine({
       const ce = moneyInputError(cashReceived, mode === 'purchase' ? 'নগদ প্রদান' : 'নগদ গ্রহণ');
       if (ce) { showAppToast(ce, 'error'); return; }
     }
+    if (paymentMethod === 'bank' && toMoney(cashReceived) > 0 && !bankName.trim()) {
+      showAppToast('কোন ব্যাংক তা বেছে নিন', 'error'); return;
+    }
     setIsSaving(true);
     try {
       // Step 2 — MONEY: onFinalize-এ যাওয়ার আগেই কার্টের প্রতিটি লাইন স্যানিটাইজ করা হয়
@@ -288,6 +293,7 @@ export default function TransactionEngine({
         partyPhone: partyPhone.trim(),
         partyAddress: partyAddress.trim(),
         paymentMethod,
+        bankName: paymentMethod === 'bank' ? bankName.trim() : '',
         cashReceived: depotGoodsReceipt ? 0 : toMoney(cashReceived),
         totalWeightKg,
         totalTon,
@@ -311,7 +317,7 @@ export default function TransactionEngine({
       // সফল হলেই রিসিপ্ট নম্বর এগোবে, কার্ট পরিষ্কার হবে
       localStorage.setItem(seqStorageKey, String(nextSeq));
       setStep(1); setCart([]); setPartyId(''); setPartyName(''); setPartyPhone(''); setPartyAddress('');
-      setCashReceived(''); setPaymentMethod('cash'); setRemarks(''); setHasDiscount(false); setHasDelivery(false); setDeliveryCharge(''); setDiscountAmount('');
+      setCashReceived(''); setPaymentMethod('cash'); setBankName(''); setRemarks(''); setHasDiscount(false); setHasDelivery(false); setDeliveryCharge(''); setDiscountAmount('');
       setBatch(''); setChallan(''); setReceiptImage(null);
       setIsGatePassReady(false);
     } catch (err) {
@@ -411,7 +417,7 @@ export default function TransactionEngine({
               </div>
             </div>
             <div className="flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
-              {allCategories.map(cat => <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-2 py-1 rounded-md text-[11px] font-bold border ${selectedCategory === cat ? 'bg-da-depotBlue text-white' : 'bg-white text-gray-500'}`}>{cat}</button>)}
+              {allCategories.map(cat => <button key={cat} onClick={() => setSelectedCategory(cat)} className={`px-2 py-1 rounded-md text-[11px] font-bold border ${selectedCategory === cat ? 'bg-da-depotBlue text-white' : 'bg-white text-gray-500'}`}>{labelBn(cat)}</button>)}
             </div>
             <div className="flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
               {allCompanies.map(comp => <button key={comp} onClick={() => setSelectedCompany(comp)} className={`px-2 py-1 rounded-md text-[11px] font-bold border ${selectedCompany === comp ? 'bg-da-depotNavy text-white' : 'bg-white text-gray-500'}`}>{comp}</button>)}
@@ -576,6 +582,10 @@ export default function TransactionEngine({
                 <select value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)} className="w-full bg-white border rounded-lg p-2.5 outline-none font-bold text-sm shadow-sm">
                   {PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
                 </select>
+                {paymentMethod === 'bank' && (
+                  <BankSelect value={bankName} onChange={setBankName}
+                    businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+                )}
               </div>
             )}
 
@@ -594,9 +604,9 @@ export default function TransactionEngine({
                   হিসাবে যেত। নাম হুবহু মিললে সিলেকশন থাকে। */}
               <input type="text" value={partyName} onChange={e => { setPartyName(e.target.value); if (partyId && e.target.value !== parties.find(x => x.id === partyId)?.name) setPartyId(''); }} placeholder="নাম *" className="w-full border rounded-lg p-2 text-sm outline-none" />
               {isDemoMode && allowTypedPartyCreate && !depotGoodsReceipt && dueAmount > 0 && !partyId && (mode === 'sale' || mode === 'purchase') && (
-                partyName.trim()
-                  ? <p className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1.5">বাকি আছে — “{partyName.trim()}” নামে নতুন {partyLabel} তৈরি হয়ে তার হিসাবে বাকি যাবে।</p>
-                  : <p className="text-[11px] font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-2 py-1.5">বাকি আছে — {partyLabel} তালিকা থেকে সিলেক্ট করুন, অথবা নাম লিখুন (নতুন {partyLabel} তৈরি হবে)।</p>
+                <p className="text-[11px] font-bold text-da-textMuted flex items-center gap-1">বাকি <InfoTip title="বাকি" text={partyName.trim()
+                  ? `বাকি আছে — “${partyName.trim()}” নামে নতুন ${partyLabel} তৈরি হয়ে তার হিসাবে বাকি যাবে।`
+                  : `বাকি আছে — ${partyLabel} তালিকা থেকে সিলেক্ট করুন, অথবা নাম লিখুন (নতুন ${partyLabel} তৈরি হবে)।`} /></p>
               )}
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <input type="text" value={partyPhone} onChange={e => setPartyPhone(e.target.value)} placeholder="মোবাইল" className="w-full border rounded-lg p-2 text-sm outline-none" />
@@ -670,7 +680,7 @@ export default function TransactionEngine({
                 <div className="flex flex-col gap-1.5">
                   {allCategories.map(cat => (
                     <button key={cat} onClick={() => setSelectedCategory(cat)} className={`flex justify-between items-center p-2 rounded-lg border text-sm ${selectedCategory === cat ? 'border-da-depotBlue bg-green-50 text-da-depotBlue font-bold' : 'border-gray-200 text-gray-500'}`}>
-                      {cat} {selectedCategory === cat && <CheckCircle size={16}/>}
+                      {labelBn(cat)} {selectedCategory === cat && <CheckCircle size={16}/>}
                     </button>
                   ))}
                 </div>

@@ -258,7 +258,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
           email: newOfficer.email.trim() || null,
           nid: newOfficer.nid.trim() || null,
           address: newOfficer.address.trim() || null,
-          // Wave 2 (6c): আগে এখানে সবসময় 'sr' লেখা হতো — এখন সিলেক্ট করা
+          // আগে এখানে সবসময় পুরনো নাম লেখা হতো — এখন সিলেক্ট করা
           // রোলটাই সেভ হয়। ডেমো ডাটায় রোলের মান 'Default Officer'-এর মতো
           // নামই থাকে; employees.role-এ অন্য কোনো সীমা থাকলে insert-এর
           // error দেখা যাবে — সাকসেস দেখানো হবে না।

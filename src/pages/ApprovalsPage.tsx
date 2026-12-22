@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { formatMoney, toBangla, formatDate, friendlyErrorMessage } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
-import { PageHeader, InfoTip } from '../components/ui';
+import { PageHeader, InfoTip, storedAppMode } from '../components/ui';
 import { getDemoIdentity, hasPermission, isMissingAccessTable, SQL17_HINT } from '../lib/access';
 import {
   demoIdentityStaff, demoOfficerOrders, demoInvestmentRequests, demoAuditLog,
@@ -29,7 +29,7 @@ const ACTION_BN: Record<string, string> = {
   staff_created: 'লগইন তৈরি করেছেন',
 };
 
-export default function ApprovalsPage({ onBack }: { onBack: () => void }) {
+export default function ApprovalsPage({ onBack, onNavigate }: { onBack: () => void; onNavigate?: (screen: string) => void }) {
   const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness, staffMember, staffRole, isOwnerOfActiveBusiness, user } = useAuth();
   const [orders, setOrders] = useState<any[]>([]);
@@ -40,6 +40,8 @@ export default function ApprovalsPage({ onBack }: { onBack: () => void }) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState('');
 
+  // অফিসার শুধু ডিপোর — দোকান মোডে অফিসার অর্ডারের বিভাগই নয়।
+  const isDepotBiz = isDemoMode ? storedAppMode() === 'depot' : activeBusiness?.type === 'depot';
   const demoStaff: any = isDemoMode ? demoIdentityStaff(getDemoIdentity()) : null;
   const actorRole = isDemoMode
     ? String(demoStaff?.role || 'OWNER').toUpperCase()
@@ -121,7 +123,7 @@ export default function ApprovalsPage({ onBack }: { onBack: () => void }) {
   const pendingOrders = view.orders.filter((o: any) => o.status === 'pending');
   const pendingRequests = view.requests.filter((r: any) => r.status === 'pending');
   const decided = [
-    ...view.orders.filter((o: any) => o.status !== 'pending').map((o: any) => ({ ...o, kind: 'অর্ডার', title: `${o.officer_name || 'অফিসার'} → ${o.party_name}`, amount: o.total_amount })),
+    ...(isDepotBiz ? view.orders : []).filter((o: any) => o.status !== 'pending').map((o: any) => ({ ...o, kind: 'অর্ডার', title: `${o.officer_name || 'অফিসার'} → ${o.party_name}`, amount: o.total_amount })),
     ...view.requests.filter((r: any) => r.status !== 'pending').map((r: any) => ({ ...r, kind: 'বিনিয়োগ আবেদন', title: r.partner_name || 'পার্টনার', amount: r.amount })),
   ].slice(0, 20);
 
@@ -145,13 +147,17 @@ export default function ApprovalsPage({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg flex flex-col overflow-hidden">
-      <PageHeader title="অনুমোদন ও ইতিহাস" subtitle={`পেন্ডিং অর্ডার ${toBangla(pendingOrders.length)}টি, বিনিয়োগ আবেদন ${toBangla(pendingRequests.length)}টি`} onBack={onBack} />
+      <PageHeader title="অনুমোদন ও ইতিহাস" subtitle={isDepotBiz ? `পেন্ডিং অর্ডার ${toBangla(pendingOrders.length)}টি, বিনিয়োগ আবেদন ${toBangla(pendingRequests.length)}টি` : `বিনিয়োগ আবেদন ${toBangla(pendingRequests.length)}টি`} onBack={onBack} />
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24 w-full max-w-3xl mx-auto">
         {error && <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm text-red-700 font-bold">{error}</div>}
         {loading ? <div className="flex justify-center mt-10"><Loader2 className="animate-spin text-da-depotBlue" size={32} /></div> : (
           <>
+            {isDepotBiz && (
             <section className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
-              <h3 className="font-bold text-sm text-da-depotNavy mb-2">অফিসারের পেন্ডিং অর্ডার ({toBangla(pendingOrders.length)})</h3>
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 className="font-bold text-sm text-da-depotNavy">অফিসারের পেন্ডিং অর্ডার ({toBangla(pendingOrders.length)})</h3>
+                {onNavigate && <button onClick={() => onNavigate('officer')} className="shrink-0 bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition">অফিসার ও টার্গেট</button>}
+              </div>
               {!canApproveOrders && <p className="text-sm text-gray-500 font-bold flex gap-1.5 mb-2"><Lock size={15} /> অর্ডার অনুমোদনের অনুমতি আপনার নেই/বন্ধ আছে — শুধু দেখতে পাবেন।</p>}
               {pendingOrders.length === 0 ? <p className="text-sm text-gray-500">কোনো পেন্ডিং অর্ডার নেই।</p>
                 : pendingOrders.map((o: any) => (
@@ -167,6 +173,7 @@ export default function ApprovalsPage({ onBack }: { onBack: () => void }) {
                   </div>
                 ))}
             </section>
+            )}
 
             <section className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
               <h3 className="font-bold text-sm text-da-depotNavy mb-2">পার্টনারের বিনিয়োগ আবেদন ({toBangla(pendingRequests.length)})</h3>

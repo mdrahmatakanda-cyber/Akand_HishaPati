@@ -294,7 +294,7 @@ export const demoReceiptDefaults = {
   footerText2: 'সফটওয়্যার তৈরিতে Akand Smart Solutions',
   defaultNote: 'AGM Mob No: 01774401252 বিল পরিশোধ কোম্পানির কাছে।',
   
-  // এসআর তথ্য
+  // অফিসার তথ্য
   srName: 'মো: রহমতুল্লাহ আকন্দ',
   srPhone: '০১৭১১২২৩৩৪৪',
   

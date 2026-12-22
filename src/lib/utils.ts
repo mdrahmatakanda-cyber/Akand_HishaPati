@@ -591,7 +591,7 @@ const ROLE_LABELS_BN: Record<string, string> = {
   'marketing manager': 'মার্কেটিং ম্যানেজার',
   'sales officer': 'সেলস অফিসার',
   'sales representative': 'বিক্রয় প্রতিনিধি',
-  'sr': 'এসআর',
+  'sr': 'অফিসার', // পুরনো ডাটায় 'sr' থাকলে পর্দায় অফিসার দেখাবে
   'area manager': 'এরিয়া ম্যানেজার',
   'regional manager': 'আঞ্চলিক ম্যানেজার',
   'store manager': 'স্টোর ম্যানেজার',

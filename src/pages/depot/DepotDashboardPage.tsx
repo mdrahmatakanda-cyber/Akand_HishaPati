@@ -4,7 +4,7 @@ import {
   Warehouse, HandCoins, Building2, 
   Boxes, Handshake, Truck, ArrowRightLeft, ReceiptText, Banknote, Gift, BarChart3,
   Loader2, History, LayoutDashboard, BookOpenText, PackageSearch, LayoutGrid, ShoppingBag, WalletCards,
-  Plus, X, Contact, Megaphone, Hourglass, ShieldCheck, Pencil, Eye, EyeOff
+  Plus, X, Contact, Megaphone, Hourglass, Pencil, Eye, EyeOff
 } from 'lucide-react';
 import { formatMoney, cleanBusinessName, stockValueOf, hasNegativeStock, dueAdvanceTotals, periodRange, localDateStr, inPeriod, friendlyErrorMessage, dealerDispatchValueOf, formatDate } from '../../lib/utils';
 import { dedupeProducts, fetchPayableTotals, buildProductRelationMaps, attachProductRelations, fetchDealerLedgerForProfit } from '../../lib/db';
@@ -32,7 +32,8 @@ function loadHiddenCards(): string[] {
   try {
     const raw = localStorage.getItem(DEPOT_DASHBOARD_HIDDEN_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    // পুরনো 'operations.sr' পছন্দ থাকলে অফিসার key-তে বদলে নেওয়া হয়।
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').map(k => k === 'operations.sr' ? 'operations.officer' : k) : [];
   } catch { return []; }
 }
 
@@ -106,7 +107,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         { key: 'operations', label: 'পুরো বিভাগ' },
         { key: 'operations.stock', label: 'স্টক' },
         { key: 'operations.market', label: 'ডিলার' },
-        { key: 'operations.sr', label: 'অফিসার' },
+        { key: 'operations.officer', label: 'অফিসার' },
         { key: 'operations.depot', label: 'ট্রান্সফার' },
         { key: 'operations.sale', label: 'বিক্রি' },
         { key: 'operations.expense_khata', label: 'খরচ' },
@@ -121,7 +122,6 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         { key: 'operations.contacts', label: 'যোগাযোগ' },
         { key: 'operations.marketing', label: 'মার্কেটিং' },
         { key: 'operations.expired', label: 'মেয়াদোত্তীর্ণ' },
-        { key: 'operations.warranty', label: 'ওয়ারেন্টি' },
       ],
     },
     {
@@ -434,7 +434,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         )}
 
         {/* মূল মডিউল গ্রিড */}
-        {isShown('operations') && (['operations.stock', 'operations.market', 'operations.sr', 'operations.depot', 'operations.sale', 'operations.expense_khata', 'operations.cashbox', 'operations.bonus', 'operations.reports', 'operations.partners', 'operations.company', 'operations.loans', 'operations.product_list', 'operations.contacts', 'operations.marketing', 'operations.expired', 'operations.warranty'].some(isShown)) && (
+        {isShown('operations') && (['operations.stock', 'operations.market', 'operations.officer', 'operations.depot', 'operations.sale', 'operations.expense_khata', 'operations.cashbox', 'operations.bonus', 'operations.reports', 'operations.partners', 'operations.company', 'operations.loans', 'operations.product_list', 'operations.contacts', 'operations.marketing', 'operations.expired'].some(isShown)) && (
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm overflow-hidden shrink-0 mt-1">
           <div className="bg-gradient-to-r from-da-depotBg to-white px-3 py-2 border-b border-da-cardBorder flex items-center gap-2">
             <div className="w-1.5 h-4 bg-gradient-to-b from-da-depotAmber to-da-depotBlue rounded-full"></div>
@@ -443,7 +443,7 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
           <div className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
             {isShown('operations.stock') && <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />}
             {isShown('operations.market') && <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />}
-            {isShown('operations.sr') && <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('sr')} />}
+            {isShown('operations.officer') && <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('officer')} />}
             {isShown('operations.depot') && <DepotModuleButton title="ট্রান্সফার" icon={ArrowRightLeft} color="#0891B2" onClick={() => onNavigate('depot')} />}
             
             {isShown('operations.sale') && <DepotModuleButton title="বিক্রি" icon={ReceiptText} color="#2E7D32" onClick={() => onNavigate('sale')} />}
@@ -460,7 +460,6 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
             {isShown('operations.contacts') && <DepotModuleButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />}
             {isShown('operations.marketing') && <DepotModuleButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />}
             {isShown('operations.expired') && <DepotModuleButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />}
-            {isShown('operations.warranty') && <DepotModuleButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#00796B" onClick={() => onNavigate('warranty')} />}
           </div>
         </div>
 

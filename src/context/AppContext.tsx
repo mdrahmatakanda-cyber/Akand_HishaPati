@@ -29,7 +29,6 @@ const LABELS: Record<string, { bn: string; en: string }> = {
   dealer: { bn: 'ডিলার', en: 'Dealer' },
   market: { bn: 'মার্কেট', en: 'Market' },
   officer: { bn: 'অফিসার', en: 'Officer' },
-  sr: { bn: 'এসআর', en: 'SR' },
   company: { bn: 'কোম্পানি', en: 'Company' },
   cashbox: { bn: 'ক্যাশবক্স', en: 'Cashbox' },
   partners: { bn: 'পার্টনার', en: 'Partners' },

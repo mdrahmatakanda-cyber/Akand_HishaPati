@@ -66,7 +66,6 @@ const ContactsPage = lazyWithRetry(() => import('./pages/ContactsPage'));
 const ProductListPage = lazyWithRetry(() => import('./pages/ProductListPage'));
 const StockPage = lazyWithRetry(() => import('./pages/StockPage'));
 const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage'));
-const SrPage = lazyWithRetry(() => import('./pages/SrPage'));
 const MarketPage = lazyWithRetry(() => import('./pages/MarketPage'));
 const CompanyPage = lazyWithRetry(() => import('./pages/CompanyPage'));
 const CashboxPage = lazyWithRetry(() => import('./pages/CashboxPage'));
@@ -190,7 +189,7 @@ export type ScreenKey =
   | 'purchase_details' | 'sale_details'
   | 'expense_history'
   | 'contacts' | 'product_list' | 'stock' | 'reports'
-  | 'depot' | 'sr' | 'market' | 'company'
+  | 'depot' | 'officer' | 'market' | 'company'
   | 'cashbox' | 'partners' | 'marketing' | 'app_access'
   | 'expired' | 'warranty' | 'printer' | 'recycle_bin'
   | 'inbox' | 'help' | 'menu' | 'calculator' | 'bonus' | 'depot_sales_khata' | 'depot_purchase_khata' | 'loans'
@@ -206,8 +205,9 @@ export interface ModeConfig {
 const defaultModeConfig: ModeConfig = {
   khata: { shop: true, depot: true, general: true },
   business: { shop: true, depot: true, general: true },
-  // মার্কেট/কোম্পানি এই বিভাগে — দোকান মোডেও দরকার, তাই সব মোডে খোলা।
-  depot: { shop: true, depot: true, general: true },
+  // ডিপো বিভাগ শুধু ডিপো মোডে — দোকানে ডিপোর কোনো অপশন নয়
+  // (মার্কেট/কোম্পানি দোকান ড্যাশবোর্ডে নিজের বিভাগে আছে)।
+  depot: { shop: false, depot: true, general: false },
   others: { shop: true, depot: true, general: true },
 };
 
@@ -225,7 +225,7 @@ const ROLE_SCREEN_MAP: Record<string, ScreenKey[]> = {
   'বিক্রির খাতা': ['sale_khata', 'depot_sales_khata', 'sale_details'],
   'বাকি': ['due_khata'],
   'খরচ': ['expense_khata', 'expense_history'],
-  'যোগাযোগ': ['contacts', 'market', 'sr', 'company'],
+  'যোগাযোগ': ['contacts', 'market', 'officer', 'company'],
   'প্রোডাক্ট লিস্ট': ['product_list'],
   'স্টকের হিসাব': ['stock', 'depot', 'bonus', 'expired', 'warranty'],
   'মার্কেটিং': ['marketing'],
@@ -424,9 +424,8 @@ function AppContent() {
         for (const key of Object.keys(defaultModeConfig)) {
           merged[key] = { ...defaultModeConfig[key], ...(parsed[key] || {}) };
         }
-        // পুরনো সেভে depot.shop=false থাকলে মার্কেট/কোম্পানি দোকান
-        // গ্রিড থেকে হারিয়ে যেত — এই বিভাগ সব মোডেই খোলা রাখা হয়।
-        merged.depot = { shop: true, depot: true, general: true };
+        // পুরনো সেভ যাই থাকুক, ডিপো বিভাগ দোকানে কখনো খুলবে না।
+        merged.depot = { shop: false, depot: true, general: false };
         return merged;
       }
     } catch { /* ignore */ }
@@ -499,6 +498,21 @@ function AppContent() {
     historyStackRef.current = currentScreen === 'dashboard' ? ['dashboard'] : ['dashboard', currentScreen];
   };
 
+  // মোড-নির্দিষ্ট পেজের বাধা: সরাসরি/পুরনো সেভ থেকে এলেও অন্য
+  // মোডের পেজ খুলবে না — চলতি মোডের ড্যাশবোর্ডে ফিরে যাবে।
+  // ডিপোর পেজ (ট্রান্সফার/বোনাস/অফিসার/ডিপো খাতা) দোকানে নয়,
+  // দোকানের ওয়ারেন্টি ডিপোতে নয়। মার্কেট/কোম্পানি দুই মোডেই
+  // নিজ নিজ রূপে (ডিলার/মার্কেট) আছে বলে বাধার বাইরে।
+  useEffect(() => {
+    const depotOnly: ScreenKey[] = ['depot', 'bonus', 'officer', 'depot_sales_khata', 'depot_purchase_khata'];
+    const shopOnly: ScreenKey[] = ['warranty'];
+    const blocked = currentMode === 'shop' ? depotOnly.includes(currentScreen) : shopOnly.includes(currentScreen);
+    if (blocked) {
+      historyStackRef.current = ['dashboard'];
+      setCurrentScreen('dashboard');
+    }
+  }, [currentMode, currentScreen]);
+
   // Back-navigation-এর নিয়ম (loop বন্ধ):
   //  * ড্যাশবোর্ডে গেলে stack নতুন করে শুরু — আগের ঘোরা পেজগুলো
   //    back-এ আর ফিরে আসবে না।
@@ -511,7 +525,8 @@ function AppContent() {
   //  * পেজের ভিতর থেকে গেলে (খাতা → বিস্তারিত) স্বাভাবিক push —
   //    back আগের মূল পেজেই ফেরে।
   const navigateTo = (screen: string, id?: string) => {
-    const target = screen as ScreenKey;
+    // পুরনো 'sr' নাম এলে অফিসার পেজেই যাবে (এসআর বলে আলাদা কিছু নেই)।
+    const target = (screen === 'sr' ? 'officer' : screen) as ScreenKey;
     if (target === currentScreen) return;
     if (id) setSelectedTransactionId(id);
     if (target === 'dashboard') {
@@ -737,7 +752,7 @@ function AppContent() {
 
     if (currentScreen === 'partner_portal') return <PartnerPortalPage onBack={isPartnerUser ? undefined : goBack} />;
     if (currentScreen === 'officer_portal') return <OfficerPortalPage onBack={isOfficerUser ? undefined : goBack} />;
-    if (currentScreen === 'approvals') return <ApprovalsPage onBack={goBack} />;
+    if (currentScreen === 'approvals') return <ApprovalsPage onBack={goBack} onNavigate={navigateTo} />;
 
     if (currentScreen === 'dashboard') {
       return (
@@ -815,7 +830,7 @@ function AppContent() {
     }
     if (currentScreen === 'reports') {
       return currentMode === 'depot'
-        ? <DepotReportsPage onBack={goBack} />
+        ? <DepotReportsPage onBack={goBack} onNavigate={navigateTo} />
         : <ReportsPage onBack={goBack} onNavigate={navigateTo} />;
     }
 
@@ -824,10 +839,9 @@ function AppContent() {
     }
 
     if (currentScreen === 'bonus') return currentMode === 'depot' ? <DepotBonusPage onBack={goBack} /> : <DashboardPage onNavigate={navigateTo} currentMode={currentMode} modeConfig={modeConfig} onToggleMode={handleToggleMode} />;
-    if (currentScreen === 'sr') {
-      return currentMode === 'depot'
-        ? <DepotOfficerPage onBack={goBack} onNavigate={navigateTo} />
-        : <SrPage onBack={goBack} />;
+    if (currentScreen === 'officer') {
+      // অফিসার মডিউল একটাই (আগের এসআর পেজ এখানেই মিলেছে) — শুধু ডিপো মোডে।
+      return <DepotOfficerPage onBack={goBack} onNavigate={navigateTo} />;
     }
     if (currentScreen === 'company') {
       return currentMode === 'depot'
@@ -914,7 +928,7 @@ function AppContent() {
 
 
 // Desktop sidebar (lg+): মোবাইলের bottom nav-এর একই অপশন প্রশস্ত
-// layout-এ। মোড অনুযায়ী লেবেল বদলায় (ডিলার/মার্কেট, অফিসার/এসআর)।
+// layout-এ। মোড অনুযায়ী লেবেল বদলায় (ডিলার/মার্কেট)।
 function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, onToggleMode, deniedScreens, showAppAccess, showApprovals }: {
   currentScreen: ScreenKey;
   currentMode: BusinessMode;
@@ -939,9 +953,9 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     { screen: 'product_list', label: t('product_list'), icon: PackageSearch },
     { screen: 'stock', label: t('stock'), icon: Boxes },
     { screen: 'reports', label: t('reports'), icon: TrendingUp },
-    { screen: 'depot', label: t('transfer'), icon: ArrowRightLeft },
+    ...(isDepot ? [{ screen: 'depot' as ScreenKey, label: t('transfer'), icon: ArrowRightLeft }] : []),
     { screen: 'market', label: isDepot ? t('dealer') : t('market'), icon: Store },
-    { screen: 'sr', label: isDepot ? t('officer') : t('sr'), icon: Truck },
+    ...(isDepot ? [{ screen: 'officer' as ScreenKey, label: t('officer'), icon: Truck }] : []),
     { screen: 'company', label: t('company'), icon: Building2 },
     { screen: 'cashbox', label: t('cashbox'), icon: WalletCards },
     { screen: 'loans', label: 'ঋণ', icon: HandCoins },
@@ -949,7 +963,7 @@ function DesktopSidebar({ currentScreen, currentMode, businessName, onNavigate, 
     ...(isDepot ? [{ screen: 'bonus' as ScreenKey, label: t('bonus'), icon: Gift }] : []),
     { screen: 'marketing', label: t('marketing'), icon: Megaphone },
     { screen: 'expired', label: t('expired'), icon: Hourglass },
-    { screen: 'warranty', label: t('warranty'), icon: ShieldCheck },
+    ...(isDepot ? [] : [{ screen: 'warranty' as ScreenKey, label: t('warranty'), icon: ShieldCheck }]),
     { screen: 'printer', label: t('printer'), icon: Printer },
     { screen: 'calculator', label: t('calculator'), icon: Calculator },
     ...(showApprovals ? [{ screen: 'approvals' as ScreenKey, label: 'অনুমোদন ও ইতিহাস', icon: ShieldCheck }] : []),

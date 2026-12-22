@@ -3,7 +3,7 @@ import {
   Globe, Calculator, HelpCircle, Share2, Star, LogOut, 
   ChevronRight, ShieldCheck, Trash2, Printer, AlertTriangle, Bell, 
   Sun, Moon, Lock, Store, Building2, Settings, Check, X,
-  Database, Edit2, Loader2, Plus, User, Camera, Mail, HandCoins } from 'lucide-react';
+  Database, Edit2, Loader2, Plus, User, Camera, Mail, HandCoins, Truck } from 'lucide-react';
 import { toBangla, formatPhoneBn, cleanBusinessName } from '../lib/utils';
 import { Modal, PageHeader, InfoTip } from '../components/ui';
 import type { BusinessMode, ModeConfig } from '../App'; 
@@ -252,9 +252,9 @@ export default function MenuPage({
   };
 
   const saveCustomization = () => {
-    // ডিপো বিভাগে মার্কেট/কোম্পানি — সব মোডেই দরকার, লুকানো যাবে না
-    // (App.tsx লোডের সময়ও এটা নিশ্চিত করে)।
-    setModeConfig({ ...tempConfig, depot: { shop: true, depot: true, general: true } });
+    // ডিপো বিভাগ কাস্টমাইজেশনের বাইরে: ডিপোর অপশন শুধু ডিপো
+    // মোডেই থাকবে, দোকানে কোনোভাবেই আসবে না (App.tsx-ও নিশ্চিত করে)।
+    setModeConfig({ ...tempConfig, depot: { shop: false, depot: true, general: false } });
     setIsCustomizeModalOpen(false);
     showToast('মোড সেটিংস সেভ হয়েছে — রিলোডেও থাকবে!');
   };
@@ -435,6 +435,7 @@ export default function MenuPage({
         <SectionTitle title="হিসাব" />
         <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden shrink-0">
           <MenuItem icon={HandCoins} color="text-da-depotNavy" bg="bg-da-depotBg" label="ঋণ" onClick={() => onNavigate('loans')} />
+          {currentMode === 'depot' && <MenuItem icon={Truck} color="text-da-depotBlue" bg="bg-da-depotBg" label="অফিসার ও টার্গেট" onClick={() => onNavigate('officer')} />}
         </div>
 
         {/* সিস্টেম টুলস */}
@@ -625,7 +626,7 @@ export default function MenuPage({
               <button onClick={() => setIsCustomizeModalOpen(false)} className="p-1 bg-white/20 rounded-full"><X size={18}/></button>
             </div>
             <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-3">
-              {[{ key: 'khata', title: 'খাতা সমূহ' },{ key: 'business', title: 'আপনার ব্যবসার জন্য' },{ key: 'depot', title: 'ডিপো ও ডিস্ট্রিবিউশন' },{ key: 'others', title: 'অন্যান্য ফিচার' }].map(section => (
+              {[{ key: 'khata', title: 'খাতা সমূহ' },{ key: 'business', title: 'আপনার ব্যবসার জন্য' },{ key: 'others', title: 'অন্যান্য ফিচার' }].map(section => (
                 <div key={section.key} className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
                   <h3 className="font-bold text-sm text-gray-800 mb-2 border-b pb-1">{section.title}</h3>
                   <div className="grid grid-cols-3 lg:grid-cols-5 gap-2">

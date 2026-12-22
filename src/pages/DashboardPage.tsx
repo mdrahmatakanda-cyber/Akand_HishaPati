@@ -10,8 +10,8 @@ import {
   BadgeDollarSign, HandCoins, Banknote,
   // আপনার ব্যবসার জন্য
   Contact, PackageSearch, ClipboardList, TrendingUp,
-  // ডিপো ও ডিস্ট্রিবিউশন
-  Warehouse, Truck, Store, Building2,
+  // মার্কেট ও কোম্পানি (দোকানের নিজের বিভাগ)
+  Store, Building2,
   // অন্যান্য ফিচার
   WalletCards, Handshake, Megaphone, Hourglass, ShieldCheck, // কুইক অ্যাকশন ও নেভিগেশন
   Calculator, X, Home, BookOpenText, Boxes, LayoutGrid, Plus,
@@ -109,11 +109,11 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       ],
     },
     {
-      title: 'ডিপো ও ডিস্ট্রিবিউশন',
+      // দোকান মোডে ডিপোর অপশন (ডিপো/অফিসার/ট্রান্সফার) নয় —
+      // শুধু দোকানের মার্কেট ও কোম্পানি।
+      title: 'মার্কেট ও কোম্পানি',
       items: [
         { key: 'depot', label: 'পুরো বিভাগ' },
-        { key: 'depot.depot', label: 'ডিপো' },
-        { key: 'depot.sr', label: 'এসআর' },
         { key: 'depot.market', label: 'মার্কেট' },
         { key: 'depot.company', label: 'কোম্পানি' },
       ],
@@ -394,11 +394,9 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
           </DepartmentSection>
         )}
 
-        {/* ================= ৭. বিভাগ ৩: ডিপো ও ডিস্ট্রিবিউশন ================= */}
-        {isSectionVisible('depot') && isShown('depot') && ['depot.depot', 'depot.sr', 'depot.market', 'depot.company'].some(isShown) && (
-          <DepartmentSection title="ডিপো ও ডিস্ট্রিবিউশন">
-            {isShown('depot.depot') && <GridFeatureButton title="ডিপো" icon={Warehouse} color="#0A2540" onClick={() => onNavigate('depot')} />}
-            {isShown('depot.sr') && <GridFeatureButton title="এসআর" icon={Truck} color="#1565C0" onClick={() => onNavigate('sr')} />}
+        {/* ================= ৭. বিভাগ ৩: মার্কেট ও কোম্পানি (শুধু দোকানের) ================= */}
+        {isShown('depot') && ['depot.market', 'depot.company'].some(isShown) && (
+          <DepartmentSection title="মার্কেট ও কোম্পানি">
             {isShown('depot.market') && <GridFeatureButton title="মার্কেট" icon={Store} color="#EF6C00" onClick={() => onNavigate('market')} />}
             {isShown('depot.company') && <GridFeatureButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />}
           </DepartmentSection>

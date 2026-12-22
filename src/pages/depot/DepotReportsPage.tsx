@@ -8,7 +8,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { dedupeNamed, fetchPartyNameMaps, purchasePartyName, purchaseMatchesCompany, fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts, fetchDealerLedgerForProfit, fetchPurchasePriceMap } from '../../lib/db';
-import { demoCompaniesList, demoCategories, demoDepotReportFor, demoForMode } from '../../lib/demoData';
+import { demoCompaniesList, demoCategories, demoDepotReportFor, demoForMode, demoOfficers, demoOfficerOrders, demoOfficerTargetFor } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import TransactionDetailsPage from '../TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from '../ReceiptModal';
@@ -16,9 +16,10 @@ import { PageHeader, InfoTip } from '../../components/ui';
 
 interface Props {
   onBack: () => void;
+  onNavigate?: (screen: string) => void;
 }
 
-export default function DepotReportsPage({ onBack }: Props) {
+export default function DepotReportsPage({ onBack, onNavigate }: Props) {
   const { isDemoMode, demoVersion } = useAppContext();
   const { activeBusiness } = useAuth();
 
@@ -49,6 +50,8 @@ export default function DepotReportsPage({ onBack }: Props) {
   
   // মূল পেজের সাম্প্রতিক লেনদেন স্টেট
   const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
+  // অফিসারভিত্তিক সারাংশ: টার্গেট, অনুমোদিত অর্ডার (নির্বাচিত সময়), পেন্ডিং।
+  const [officerSummary, setOfficerSummary] = useState<any[]>([]);
 
   // ✅ যেকোনো লেনদেনের পূর্ণাঙ্গ বিস্তারিত দেখার স্টেট
   const [selectedTx, setSelectedTx] = useState<{ id: string; type: 'sale' | 'purchase' } | null>(null);
@@ -126,6 +129,41 @@ export default function DepotReportsPage({ onBack }: Props) {
   };
 
   const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { start, end } = getPeriodRange();
+        let officers: any[] = [];
+        let orders: any[] = [];
+        if (isDemoMode) {
+          officers = demoOfficers.map((o: any) => ({ id: o.id, name: o.name, target_amount: demoOfficerTargetFor(String(o.id)) }));
+          orders = demoOfficerOrders;
+        } else if (activeBusiness?.id) {
+          const [empRes, ordRes] = await Promise.all([
+            supabase.from('employees').select('id, name, target_amount').eq('business_id', activeBusiness.id).is('deleted_at', null),
+            supabase.from('officer_orders').select('officer_id, officer_name, total_amount, status, created_at').eq('business_id', activeBusiness.id),
+          ]);
+          officers = empRes.error ? [] : (empRes.data || []);
+          orders = ordRes.error ? [] : (ordRes.data || []);
+        }
+        const rows = officers.map((o: any) => {
+          const mine = orders.filter((x: any) => String(x.officer_id) === String(o.id));
+          const approved = mine.filter((x: any) => x.status === 'approved'
+            && new Date(x.created_at).getTime() >= start.getTime()
+            && new Date(x.created_at).getTime() <= end.getTime())
+            .reduce((a: number, x: any) => a + Number(x.total_amount || 0), 0);
+          const pending = mine.filter((x: any) => x.status === 'pending').length;
+          const target = Number(o.target_amount || 0);
+          return { id: o.id, name: o.name, target, approved, pending, pct: target > 0 ? Math.round((approved / target) * 100) : null };
+        });
+        if (!cancelled) setOfficerSummary(rows);
+      } catch { if (!cancelled) setOfficerSummary([]); }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isDemoMode, demoVersion, activeBusiness?.id, selectedPeriod, tempStartDate, tempEndDate]);
 
   // বিস্তারিত মডাল ডাটা লোড
   useEffect(() => {
@@ -534,6 +572,28 @@ export default function DepotReportsPage({ onBack }: Props) {
           );
         })()}
         <InfoTip text="লাভ = বিক্রিমূল্য − কেনা দাম − খরচ। ডিপো থেকে ডিলারে পাঠানো মালের লাভ ধরা হয়; কোম্পানি থেকে সরাসরি ডিলারে পাঠানো মালে লাভ ধরা হয় না। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।" />
+
+        <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-3 shrink-0 mt-1">
+          <div className="flex items-center justify-between gap-2 mb-2 border-b border-da-cardBorder pb-2">
+            <h3 className="font-bold text-sm text-da-depotNavy">অফিসারভিত্তিক সারাংশ ({periodLabel})</h3>
+            {onNavigate && <button onClick={() => onNavigate('officer')} className="shrink-0 bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition">অফিসার ও টার্গেট</button>}
+          </div>
+          {officerSummary.length === 0 ? (
+            <p className="text-[11px] font-bold text-da-textMuted">কোনো অফিসার নেই — অফিসার পাতা থেকে যোগ করে মাসিক টার্গেট সেট করুন।</p>
+          ) : officerSummary.map((o: any) => (
+            <div key={o.id} className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 last:border-b-0">
+              <div className="min-w-0">
+                <p className="font-bold text-[12px] text-da-textDark truncate">{o.name}</p>
+                <p className="text-[11px] text-da-textMuted">টার্গেট ৳{formatMoney(o.target)} • পেন্ডিং অর্ডার {formatMoney(o.pending)}টি</p>
+              </div>
+              <div className="text-right shrink-0">
+                <p className="font-black text-[12px] text-da-green">৳{formatMoney(o.approved)}</p>
+                <p className="text-[11px] font-bold text-da-textMuted">{o.pct === null ? 'টার্গেট সেট নেই' : `টার্গেটের ${formatMoney(o.pct)}%`}</p>
+              </div>
+            </div>
+          ))}
+          <InfoTip text="অনুমোদিত অর্ডারের মোট নির্বাচিত সময়ের; টার্গেট অফিসারের মাসিক টার্গেট। পেন্ডিং অর্ডার হিসাবে ওঠেনি।" />
+        </div>
 
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm p-3 shrink-0 mt-1">
           <h3 className="font-bold text-sm text-da-depotNavy mb-2 border-b border-da-cardBorder pb-2">সাম্প্রতিক ডিপো লেনদেন</h3>

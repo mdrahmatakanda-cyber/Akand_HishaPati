@@ -14,6 +14,7 @@ export interface NidScanResult {
   nameEn?: string;
   nid?: string;
   dateOfBirth?: string;
+  fatherName?: string;
   address?: string;
   rawText: string;
 }
@@ -146,11 +147,20 @@ export function parseNidText(rawText: string): Omit<NidScanResult, 'rawText'> {
     }
   }
 
+  // পিতার নাম: 'পিতা'/'Father' লেখা লাইন থেকে।
+  let fatherName = '';
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/(?:পিতা|father)\s*[:ঃ.]?\s*(.+)$/i);
+    if (m && m[1].trim().length >= 3) { fatherName = m[1].trim(); break; }
+    if (/^(?:পিতা|father)\s*[:ঃ.]?$/i.test(lines[i]) && lines[i + 1]) { fatherName = lines[i + 1].trim(); break; }
+  }
+
   return {
     name: name || undefined,
     nameEn: nameEn || undefined,
     nid: nid || undefined,
     dateOfBirth: dateOfBirth || undefined,
+    fatherName: fatherName || undefined,
     address: address || undefined,
   };
 }

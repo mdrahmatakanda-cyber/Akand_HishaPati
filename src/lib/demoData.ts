@@ -213,7 +213,7 @@ export const demoCompaniesList = [
 ];
 
 export const demoPartners = [
-  { id: 'p1', is_depot: true, name: 'আব্দুর রহিম', phone: '01711223344', address: 'ঢাকা', share_percentage: 60, initial_capital: 500000, image_url: '', document_url: '' },
+  { id: 'p1', is_depot: true, name: 'আব্দুর রহিম', phone: '01711223344', phone_2: '01811223344', address: 'ঢাকা', share_percentage: 60, initial_capital: 500000, image_url: '', document_url: '', father_name: 'মোঃ করিম উদ্দিন', date_of_birth: '1990-01-15', card_expiry: '2028-12-31', card_terms: '', director_signature_url: '' },
   { id: 'p2', is_depot: false, name: 'করিম মিয়া', phone: '01811223344', address: 'গাজীপুর', share_percentage: 40, initial_capital: 300000, image_url: '', document_url: '' }
 ];
 

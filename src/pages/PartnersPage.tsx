@@ -53,6 +53,11 @@ interface Partner {
   nominee_address?: string | null;
   nominee_nid?: string | null;
   nominee_photo_url?: string | null;
+  father_name?: string | null;
+  date_of_birth?: string | null;
+  card_expiry?: string | null;
+  card_terms?: string | null;
+  director_signature_url?: string | null;
   image_url?: string | null;
   document_url?: string | null;
   transactions?: Transaction[];
@@ -94,6 +99,7 @@ type ExportKind = 'pdf' | 'png';
 const NEW_PARTNER_COLUMNS = [
   'position', 'name_en', 'position_en', 'note', 'documents', 'email', 'nid',
   'nominee_name', 'nominee_mobile', 'nominee_address', 'nominee_nid', 'nominee_photo_url',
+  'father_name', 'date_of_birth', 'card_expiry', 'card_terms', 'director_signature_url',
 ];
 
 const inputClass = 'w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white';
@@ -294,9 +300,18 @@ interface PartnerDocumentProps {
   totalBusinessProfit: number;
   modeLabel: string;
   businessName: string;
+  businessLogo?: string | null;
   documentDate: string;
   docRef: RefObject<HTMLDivElement | null>;
 }
+
+// ব্যবসার নাম বাংলায় (ক্লায়েন্টের নির্দেশ 2026-12-22): কার্ডের পেছনে
+// ও ডকুমেন্টে "ড্রিম এগ্রো এন্ড ফিসারিজ" বাংলায় আসবে।
+function bnBusinessName(name: string): string {
+  if (/dream\s*agro/i.test(name || '')) return 'ড্রিম এগ্রো এন্ড ফিসারিজ';
+  return name || '';
+}
+const DEFAULT_CARD_TERMS = 'কার্ডটি সব সময় সঙ্গে রাখুন ও প্রয়োজনে দেখান। কার্ড হারিয়ে গেলে বা নষ্ট হলে সঙ্গে সঙ্গে ব্যবসার দায়িত্বশীলকে জানান। এই কার্ড অন্য কাউকে ব্যবহার করতে দেওয়া যাবে না। কার্ড পেয়ে থাকলে সামনের মোবাইল নম্বরে যোগাযোগ করুন।';
 
 // পার্টনার আইডি কার্ড (2026-12-22): বুকে লাগানোর লম্বা খাড়া কার্ড
 // (CR80 খাড়া অনুপাত ৫৪×৮৬), দুইটা ডিজাইন — যেকোনো একটা বেছে প্রিন্ট।
@@ -306,202 +321,287 @@ interface PartnerDocumentProps {
 // এই পুরো অংশটা (দুই পাশ) ধরে হয়।
 export type IdCardDesign = 1 | 2;
 
-function PartnerIdCard({ partner, businessName, design, docRef }: {
-  partner: Partner; businessName: string; design: IdCardDesign;
+function PartnerIdCard({ partner, businessName, businessLogo, design, docRef }: {
+  partner: Partner; businessName: string; businessLogo?: string | null; design: IdCardDesign;
   docRef: RefObject<HTMLDivElement | null>;
 }) {
   const depot = partnerIsDepot(partner);
   const navy = design === 1;
-  const headBg = navy ? 'bg-da-depotNavy' : 'bg-emerald-800';
-  const accentText = navy ? 'text-da-depotBlue' : 'text-emerald-700';
+  // ডিজাইন ১: গাঢ় নেভি + সোনালি; ডিজাইন ২: গাঢ় সবুজ + সোনালি।
+  const headStyle = navy
+    ? { background: 'linear-gradient(135deg,#0a1f44 0%,#123a7d 55%,#1d5cb8 100%)' }
+    : { background: 'linear-gradient(135deg,#04382a 0%,#065f46 55%,#0a8a5f 100%)' };
+  const accent = navy ? '#123a7d' : '#065f46';
+  const gold = '#d9a521';
   const photo = partner.image_url
     ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
-    : <User size={52} className="text-slate-400" />;
-  const cardClass = 'relative w-[300px] h-[478px] shrink-0 bg-white text-slate-900 rounded-[18px] overflow-hidden border border-slate-300 shadow-md flex flex-col';
+    : <User size={48} className="text-slate-400" />;
+  const logo = (size: number) => businessLogo
+    ? <img src={businessLogo} alt="" crossOrigin="anonymous" style={{ width: size, height: size }} className="rounded-full object-cover bg-white border-2 border-white/80 shadow shrink-0" />
+    : (
+      <div style={{ width: size, height: size, background: gold }} className="rounded-full border-2 border-white/80 shadow shrink-0 flex items-center justify-center text-white font-black">
+        <span style={{ fontSize: size * 0.42 }}>{(bnBusinessName(businessName) || 'ব্য').slice(0, 1)}</span>
+      </div>
+    );
+  const cardClass = 'relative w-[300px] h-[478px] shrink-0 bg-white text-slate-900 rounded-[20px] overflow-hidden border border-slate-300 shadow-lg flex flex-col';
+  const row = (label: string, value?: string | null) => (
+    <p className="flex justify-between items-start gap-3 border-b border-slate-100 pb-1">
+      <span className="font-bold text-slate-500 shrink-0">{label}</span>
+      <span className="font-bold text-right break-words">{value || 'দেওয়া হয়নি'}</span>
+    </p>
+  );
   return (
     <div ref={docRef} className="bg-white w-full flex flex-wrap justify-center gap-4 p-3" style={{ fontFamily: 'inherit' }}>
-      {/* ===== সামনের পাশ ===== */}
+      {/* ===== সামনের পাশ: লোগো, ছবি, ঠিকানা, এনআইডি, পিতার নাম, জন্ম তারিখ, নম্বর উপরে-নিচে ===== */}
       <div className={cardClass}>
-        <div className={`${headBg} text-white px-4 pt-4 pb-8 text-center relative`}>
-          <p className="text-[15px] font-black leading-tight break-words">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
-          <p className="text-[11px] font-bold text-white/85 mt-1">পার্টনার আইডি কার্ড • {depot ? 'ডিপো' : 'দোকান'}</p>
-          {design === 2 && <div className="absolute bottom-0 inset-x-0 h-1.5 bg-amber-400" />}
+        <div className="text-white px-4 pt-3.5 pb-7 text-center relative overflow-hidden" style={headStyle}>
+          <div className="absolute -right-8 -top-10 w-28 h-28 rounded-full bg-white/10" />
+          <div className="absolute -left-10 -bottom-14 w-28 h-28 rounded-full bg-white/10" />
+          <div className="relative flex flex-col items-center">
+            {logo(46)}
+            <p className="text-[15px] font-black leading-tight break-words mt-1.5">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
+            <p className="text-[10px] font-bold mt-1 px-2.5 py-0.5 rounded-full" style={{ background: gold, color: '#1a1a1a' }}>
+              পার্টনার আইডি কার্ড • {depot ? 'ডিপো' : 'দোকান'}
+            </p>
+          </div>
         </div>
-        <div className="flex flex-col items-center px-4 -mt-6">
-          <div className={`w-[118px] h-[140px] rounded-2xl border-4 ${navy ? 'border-da-depotNavy' : 'border-emerald-800'} bg-slate-50 overflow-hidden flex items-center justify-center shadow`}>
+        <div className="flex flex-col items-center px-4 -mt-5 relative">
+          <div className="w-[104px] h-[122px] rounded-2xl bg-slate-50 overflow-hidden flex items-center justify-center shadow-md" style={{ border: `3px solid ${accent}` }}>
             {photo}
           </div>
-          {/* ছবির নিচে নাম ও পদবি ইংরেজিতে */}
-          <h3 className="text-[19px] font-black leading-tight text-center mt-2.5 break-words" lang="en">{englishNameOf(partner)}</h3>
-          <p className={`text-[13px] font-bold text-center mt-0.5 break-words ${accentText}`} lang="en">{englishPositionOf(partner)}</p>
+          <h3 className="text-[18px] font-black leading-tight text-center mt-2 break-words" lang="en">{englishNameOf(partner)}</h3>
+          <p className="text-[12px] font-bold text-center mt-0.5 break-words" style={{ color: accent }} lang="en">{englishPositionOf(partner)}</p>
+          <p className="mt-1.5 px-3 py-0.5 rounded-md text-[12px] font-black tracking-widest text-white" style={{ background: accent }}>
+            {partnerIdNumber(partner)}
+          </p>
         </div>
-        <div className="px-5 mt-4 flex flex-col gap-1.5 text-[12px]">
-          <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">আইডি নম্বর</span><span className="font-black tracking-wide">{partnerIdNumber(partner)}</span></p>
-          <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">মোবাইল</span><span className="font-bold text-right break-all">{[partner.phone, partner.phone_2].filter(Boolean).join(' / ') || 'দেওয়া হয়নি'}</span></p>
-          {partner.email && <p className="flex justify-between gap-2"><span className="font-bold text-slate-500">ইমেইল</span><span className="font-bold text-right break-all">{partner.email}</span></p>}
+        <div className="px-5 mt-3 flex flex-col gap-1 text-[11px]">
+          {row('পিতার নাম', partner.father_name)}
+          {row('জন্ম তারিখ', partner.date_of_birth ? formatDate(partner.date_of_birth) : null)}
+          {row('এনআইডি নম্বর', partner.nid)}
+          {row('মোবাইল নম্বর ১', partner.phone)}
+          {partner.phone_2 ? row('মোবাইল নম্বর ২', partner.phone_2) : null}
+          {row('ঠিকানা', partner.address)}
         </div>
-        <div className="mt-auto px-5 pb-4">
-          <div className={`h-1 rounded-full ${navy ? 'bg-da-depotBlue' : 'bg-emerald-600'}`} />
-          <p className="text-center text-[11px] font-bold text-slate-500 mt-2">{depot ? 'ডিপো' : 'দোকান'} পার্টনার</p>
+        <div className="mt-auto">
+          <div className="h-1.5" style={{ background: `linear-gradient(90deg, ${accent}, ${gold}, ${accent})` }} />
+          <p className="text-center text-[11px] font-black py-2" style={{ color: accent }}>{depot ? 'ডিপো' : 'দোকান'} পার্টনার</p>
         </div>
       </div>
 
-      {/* ===== পেছনের পাশ ===== */}
+      {/* ===== পেছনের পাশ: লোগো, বাংলা নাম, শর্তের নোট, মেয়াদ, পরিচালকের স্বাক্ষর ===== */}
       <div className={cardClass}>
-        <div className={`${headBg} text-white px-4 py-3 text-center relative`}>
-          <p className="text-[13px] font-black leading-tight break-words">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
-          {design === 2 && <div className="absolute bottom-0 inset-x-0 h-1.5 bg-amber-400" />}
-        </div>
-        <div className="px-5 py-4 flex flex-col gap-3 text-[12px] leading-relaxed">
-          <div>
-            <p className={`font-black text-[12px] mb-1 ${accentText}`}>ঠিকানা</p>
-            <p className="font-bold text-slate-700 break-words">{partner.address || 'দেওয়া হয়নি'}</p>
+        <div className="text-white px-4 py-3 text-center relative overflow-hidden" style={headStyle}>
+          <div className="absolute -right-8 -top-10 w-28 h-28 rounded-full bg-white/10" />
+          <div className="absolute -left-10 -bottom-14 w-28 h-28 rounded-full bg-white/10" />
+          <div className="relative flex flex-col items-center">
+            {logo(44)}
+            <p className="text-[16px] font-black leading-tight break-words mt-1.5">{bnBusinessName(businessName) || 'ব্যবসার নাম দেওয়া হয়নি'}</p>
+            <p className="text-[10px] font-bold text-white/85 mt-0.5">পার্টনার আইডি কার্ড • {depot ? 'ডিপো' : 'দোকান'}</p>
           </div>
-          {partner.nid && (
-            <div>
-              <p className={`font-black text-[12px] mb-1 ${accentText}`}>এনআইডি নম্বর</p>
-              <p className="font-bold text-slate-700 break-all">{partner.nid}</p>
-            </div>
-          )}
+        </div>
+        <div className="px-5 py-3.5 flex flex-col gap-3 text-[11.5px] leading-relaxed">
+          <div className="rounded-xl border p-3" style={{ borderColor: `${accent}33`, background: `${accent}0d` }}>
+            <p className="font-black text-[12px] mb-1" style={{ color: accent }}>পার্টনার শর্ত</p>
+            <p className="font-bold text-slate-700 break-words whitespace-pre-line">{partner.card_terms?.trim() || DEFAULT_CARD_TERMS}</p>
+          </div>
           {(partner.nominee_name || partner.nominee_mobile) && (
             <div>
-              <p className={`font-black text-[12px] mb-1 ${accentText}`}>জরুরি যোগাযোগ</p>
+              <p className="font-black text-[12px] mb-0.5" style={{ color: accent }}>জরুরি যোগাযোগ</p>
               <p className="font-bold text-slate-700 break-words">
                 {[partner.nominee_name, partner.nominee_mobile].filter(Boolean).join(' • ')}
               </p>
             </div>
           )}
-          <div>
-            <p className={`font-black text-[12px] mb-1 ${accentText}`}>দিকনির্দেশনা</p>
-            <ul className="list-disc pl-4 font-bold text-slate-700 flex flex-col gap-1">
-              <li>কার্ডটি সব সময় সঙ্গে রাখুন ও প্রয়োজনে দেখান।</li>
-              <li>কার্ড হারিয়ে গেলে বা নষ্ট হলে সঙ্গে সঙ্গে ব্যবসার দায়িত্বশীলকে জানান।</li>
-              <li>এই কার্ড অন্য কাউকে ব্যবহার করতে দেওয়া যাবে না।</li>
-              <li>কার্ড পেয়ে থাকলে উপরের মোবাইল নম্বরে যোগাযোগ করুন।</li>
-            </ul>
+          <div className="flex justify-between items-center gap-3 rounded-xl px-3 py-2 text-white" style={{ background: accent }}>
+            <span className="font-bold text-[11px]">কার্ডের মেয়াদ</span>
+            <span className="font-black text-[12px]">{partner.card_expiry ? formatDate(partner.card_expiry) : 'দেওয়া হয়নি'}</span>
           </div>
         </div>
-        <div className="mt-auto px-5 pb-5 flex justify-end items-end gap-4">
-          <div className="text-center shrink-0">
-            <div className="border-t border-slate-400 pt-1 text-[11px] font-bold text-slate-600 px-2">ব্যবসার পক্ষে স্বাক্ষর</div>
+        <div className="mt-auto px-5 pb-5 flex justify-between items-end gap-4">
+          <div className="shrink-0">{logo(40)}</div>
+          <div className="text-center shrink-0 min-w-[130px]">
+            {partner.director_signature_url
+              ? <img src={partner.director_signature_url} alt="" crossOrigin="anonymous" className="h-10 mx-auto object-contain" />
+              : <div className="h-10" />}
+            <div className="border-t border-slate-400 pt-1 text-[11px] font-bold text-slate-600 px-2">পরিচালকের স্বাক্ষর</div>
           </div>
         </div>
+        <div className="h-1.5" style={{ background: `linear-gradient(90deg, ${accent}, ${gold}, ${accent})` }} />
       </div>
     </div>
   );
 }
 
-function PartnerDocument({ partner, metrics, totalBusinessProfit, modeLabel, businessName, documentDate, docRef }: PartnerDocumentProps) {
+function PartnerDocument({ partner, metrics, totalBusinessProfit, modeLabel, businessName, businessLogo, documentDate, docRef }: PartnerDocumentProps) {
   const txs = sortTransactions(partner.transactions || []);
+  const navy = '#0a1f44';
+  const blue = '#123a7d';
+  const emerald = '#065f46';
+  const gold = '#d9a521';
+  const sectionTitle = (text: string, color: string) => (
+    <h4 className="text-[15px] font-black text-white px-4 py-2 rounded-t-xl" style={{ background: `linear-gradient(90deg, ${color}, ${color}cc)` }}>{text}</h4>
+  );
   return (
-    <div ref={docRef} className="bg-white text-slate-900 w-full max-w-full p-4 sm:p-5 overflow-hidden" style={{ fontFamily: 'inherit' }}>
-      <div className="text-center border-b-2 border-emerald-700 pb-3 mb-4">
-        <p className="text-[11px] font-bold text-emerald-700 tracking-wide">অংশীদারিত্বের বিবরণী</p>
-        <h2 className="text-xl font-black mt-1">{businessName || 'ব্যবসার নাম দেওয়া হয়নি'}</h2>
-        <p className="text-xs font-bold text-slate-600 mt-1">পার্টনার ডকুমেন্ট</p>
-        <p className="text-[11px] text-slate-500 mt-1">তারিখ: {formatDate(documentDate)}</p>
-      </div>
-
-      <div className="flex gap-4 mb-4">
-        <div className="w-24 shrink-0 text-center">
-          <div className="w-24 h-24 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400">
-            {partner.image_url
-              ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
-              : <User size={38} />}
+    <div ref={docRef} className="bg-white text-slate-900 overflow-hidden flex flex-col"
+      style={{ fontFamily: 'inherit', width: 794, minHeight: 1123 }}>
+      {/* A4 মাথা: রঙিন ব্যান্ড, লোগো, বাংলা নাম */}
+      <div className="text-white px-10 pt-8 pb-6 relative overflow-hidden"
+        style={{ background: `linear-gradient(120deg, ${navy} 0%, ${blue} 55%, ${emerald} 115%)` }}>
+        <div className="absolute -right-10 -top-16 w-52 h-52 rounded-full bg-white/10" />
+        <div className="absolute right-28 -bottom-24 w-52 h-52 rounded-full bg-white/10" />
+        <div className="relative flex items-center gap-5">
+          {businessLogo
+            ? <img src={businessLogo} alt="" crossOrigin="anonymous" className="w-[84px] h-[84px] rounded-full object-cover bg-white border-4 border-white/80 shadow shrink-0" />
+            : (
+              <div className="w-[84px] h-[84px] rounded-full border-4 border-white/80 shadow shrink-0 flex items-center justify-center text-white font-black text-4xl" style={{ background: gold }}>
+                {(bnBusinessName(businessName) || 'ব্য').slice(0, 1)}
+              </div>
+            )}
+          <div className="min-w-0">
+            <p className="text-[13px] font-bold tracking-wide" style={{ color: gold }}>অংশীদারিত্বের বিবরণী • {modeLabel} মোড</p>
+            <h2 className="text-[32px] font-black leading-tight mt-1 break-words">{bnBusinessName(businessName) || 'ব্যবসার নাম দেওয়া হয়নি'}</h2>
+            <p className="text-[15px] font-bold text-white/90 mt-1">পার্টনার ডকুমেন্ট</p>
           </div>
-          <p className="text-[11px] font-bold text-slate-500 mt-1">পার্টনারের ছবি</p>
+          <div className="ml-auto text-right shrink-0">
+            <p className="text-[12px] font-bold text-white/80">তারিখ</p>
+            <p className="text-[15px] font-black">{formatDate(documentDate)}</p>
+            <p className="text-[12px] font-bold text-white/80 mt-2">পার্টনার আইডি</p>
+            <p className="text-[15px] font-black tracking-wider">{partnerIdNumber(partner)}</p>
+          </div>
         </div>
-        <div className="flex-1 min-w-0">
-          <h3 className="text-lg font-black leading-tight">{partner.name}</h3>
-          <p className="text-xs font-bold text-emerald-700 mt-0.5">{partner.position ? labelBn(partner.position) : 'পদ দেওয়া হয়নি'}</p>
-          <div className="mt-2">
-            <InfoRow label="মোবাইল" value={[partner.phone, partner.phone_2].filter(Boolean).join(' / ')} />
-            <InfoRow label="ইমেইল" value={partner.email} />
-            <InfoRow label="ঠিকানা" value={partner.address} />
-            <InfoRow label="এনআইডি" value={partner.nid} />
-          </div>
-        </div>
       </div>
+      <div className="h-2" style={{ background: `linear-gradient(90deg, ${blue}, ${gold}, ${emerald})` }} />
 
-      <div className="border border-slate-200 rounded-xl p-3 mb-4">
-        <h4 className="text-sm font-black text-slate-800 mb-2">নমিনির তথ্য</h4>
-        <div className="flex gap-4">
-          <div className="flex-1 min-w-0">
-            <InfoRow label="নমিনির নাম" value={partner.nominee_name} />
-            <InfoRow label="নমিনির মোবাইল" value={partner.nominee_mobile} />
-            <InfoRow label="নমিনির ঠিকানা" value={partner.nominee_address} />
-            <InfoRow label="নমিনির এনআইডি" value={partner.nominee_nid} />
-          </div>
-          <div className="w-20 shrink-0 text-center">
-            <div className="w-20 h-20 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center text-slate-400">
-              {partner.nominee_photo_url
-                ? <img src={partner.nominee_photo_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
-                : <User size={32} />}
+      <div className="px-10 py-7 flex flex-col gap-6 flex-1">
+        {/* পার্টনারের তথ্য */}
+        <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          {sectionTitle('পার্টনারের তথ্য', blue)}
+          <div className="flex gap-6 p-5">
+            <div className="w-[130px] shrink-0 text-center">
+              <div className="w-[130px] h-[150px] rounded-xl overflow-hidden flex items-center justify-center text-slate-400 bg-slate-50" style={{ border: `3px solid ${blue}` }}>
+                {partner.image_url
+                  ? <img src={partner.image_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
+                  : <User size={52} />}
+              </div>
+              <p className="text-[12px] font-bold text-slate-500 mt-1.5">পার্টনারের ছবি</p>
             </div>
-            <p className="text-[11px] font-bold text-slate-500 mt-1">নমিনির ছবি</p>
+            <div className="flex-1 min-w-0">
+              <h3 className="text-[24px] font-black leading-tight">{partner.name}</h3>
+              <p className="text-[14px] font-bold mt-0.5" style={{ color: emerald }}>{partner.position ? labelBn(partner.position) : 'পদ দেওয়া হয়নি'}</p>
+              <div className="mt-3 text-[13px]">
+                <InfoRow label="পিতার নাম" value={partner.father_name} />
+                <InfoRow label="জন্ম তারিখ" value={partner.date_of_birth ? formatDate(partner.date_of_birth) : null} />
+                <InfoRow label="মোবাইল নম্বর ১" value={partner.phone} />
+                <InfoRow label="মোবাইল নম্বর ২" value={partner.phone_2} />
+                <InfoRow label="ইমেইল" value={partner.email} />
+                <InfoRow label="ঠিকানা" value={partner.address} />
+                <InfoRow label="এনআইডি" value={partner.nid} />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* নমিনির তথ্য */}
+        <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          {sectionTitle('নমিনির তথ্য', emerald)}
+          <div className="flex gap-6 p-5">
+            <div className="flex-1 min-w-0 text-[13px]">
+              <InfoRow label="নমিনির নাম" value={partner.nominee_name} />
+              <InfoRow label="নমিনির মোবাইল" value={partner.nominee_mobile} />
+              <InfoRow label="নমিনির ঠিকানা" value={partner.nominee_address} />
+              <InfoRow label="নমিনির এনআইডি" value={partner.nominee_nid} />
+            </div>
+            <div className="w-[110px] shrink-0 text-center">
+              <div className="w-[110px] h-[110px] rounded-xl overflow-hidden flex items-center justify-center text-slate-400 bg-slate-50" style={{ border: `3px solid ${emerald}` }}>
+                {partner.nominee_photo_url
+                  ? <img src={partner.nominee_photo_url} alt="" crossOrigin="anonymous" className="w-full h-full object-cover" />
+                  : <User size={42} />}
+              </div>
+              <p className="text-[12px] font-bold text-slate-500 mt-1.5">নমিনির ছবি</p>
+            </div>
+          </div>
+        </div>
+
+        {/* মূলধন ও লাভ */}
+        <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          {sectionTitle('মূলধন ও লাভের হিসাব', navy)}
+          <div className="p-5 text-[13px]">
+            <InfoRow label="প্রারম্ভিক মূলধন" value={moneyText(metrics.initialCapital)} />
+            <InfoRow label="পরবর্তী বিনিয়োগ" value={moneyText(metrics.investmentTotal)} />
+            <InfoRow label="মোট বিনিয়োগকৃত মূলধন" value={moneyText(metrics.capital)} />
+            <InfoRow label="এই মোডের সবার মোট মূলধন" value={moneyText(metrics.totalCapital)} />
+            <InfoRow label="মূলধন-অনুপাত" value={percentText(metrics.ratioPercent)} />
+            <InfoRow label={`মোট ব্যবসায়িক লাভ (${modeLabel} মোড, সব সময়)`} value={moneyText(totalBusinessProfit)} />
+            <InfoRow label={`${modeLabel} মোডের লাভের ভাগ`} value={moneyText(metrics.profitShare)} />
+            <InfoRow label="মোট উত্তোলন" value={moneyText(metrics.withdrawalTotal)} />
+            <div className="flex justify-between items-center gap-3 mt-3 rounded-xl px-4 py-3 text-white" style={{ background: `linear-gradient(90deg, ${blue}, ${emerald})` }}>
+              <span className="font-bold text-[13px]">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ)</span>
+              <span className="font-black text-[20px]">{moneyText(metrics.balance)}</span>
+            </div>
+            <div className="mt-3 text-[12px] leading-relaxed text-slate-700 border border-emerald-100 bg-emerald-50/60 rounded-lg p-3">
+              <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ এই মোডের সবার মোট মূলধন)। ডিপো ও দোকানের পার্টনার, মূলধন ও লাভ সব আলাদা আলাদা হিসাব হয়।</p>
+              <p>= {moneyText(totalBusinessProfit)} × ({moneyText(metrics.capital)} ÷ {moneyText(metrics.totalCapital)}) = <b>{moneyText(metrics.profitShare)}</b> ({percentText(metrics.ratioPercent)})</p>
+              <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + {modeLabel} মোডের লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
+            </div>
+          </div>
+        </div>
+
+        {/* লেনদেন তালিকা */}
+        <div className="border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          {sectionTitle('লেনদেন তালিকা', blue)}
+          <div className="p-5">
+            {txs.length === 0 ? (
+              <p className="text-[13px] text-slate-500 border border-dashed border-slate-200 rounded-lg p-4 text-center">কোনো বিনিয়োগ/উত্তোলন লেনদেন নেই</p>
+            ) : (
+              <table className="w-full text-[12.5px] border-collapse">
+                <thead>
+                  <tr className="text-white" style={{ background: blue }}>
+                    <th className="border border-slate-200 p-2 text-left">তারিখ</th>
+                    <th className="border border-slate-200 p-2 text-left">বিবরণ</th>
+                    <th className="border border-slate-200 p-2 text-left">মাধ্যম</th>
+                    <th className="border border-slate-200 p-2 text-right">পরিমাণ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {txs.map((tx, i) => (
+                    <tr key={tx.id} style={{ background: i % 2 ? '#f1f5f9' : '#ffffff' }}>
+                      <td className="border border-slate-200 p-2 whitespace-nowrap">{tx.date ? formatDate(tx.date) : 'তারিখ নেই'}</td>
+                      <td className="border border-slate-200 p-2">{txTitle(tx)}{txNote(tx) ? <span className="block text-slate-500">নোট: {txNote(tx)}</span> : null}</td>
+                      <td className="border border-slate-200 p-2">{paymentMethodLabel(tx.payment_method, tx.bank_name)}</td>
+                      <td className={`border border-slate-200 p-2 text-right font-bold ${tx.amount > 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                        {tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+
+        {/* স্বাক্ষর */}
+        <div className="grid grid-cols-2 gap-16 mt-auto pt-10 text-center">
+          <div>
+            <div className="h-12" />
+            <div className="border-t-2 border-slate-400 pt-2 text-[13px] font-bold text-slate-700">পার্টনারের স্বাক্ষর</div>
+            <p className="text-[12px] text-slate-500 mt-0.5">{partner.name}</p>
+          </div>
+          <div>
+            {partner.director_signature_url
+              ? <img src={partner.director_signature_url} alt="" crossOrigin="anonymous" className="h-12 mx-auto object-contain" />
+              : <div className="h-12" />}
+            <div className="border-t-2 border-slate-400 pt-2 text-[13px] font-bold text-slate-700">পরিচালকের স্বাক্ষর</div>
+            <p className="text-[12px] text-slate-500 mt-0.5">{bnBusinessName(businessName)}</p>
           </div>
         </div>
       </div>
 
-      <div className="border border-da-cardBorder bg-white rounded-xl p-3 mb-4">
-        <h4 className="text-sm font-black text-slate-800 mb-2">মূলধন ও লাভের হিসাব</h4>
-        <InfoRow label="প্রারম্ভিক মূলধন" value={moneyText(metrics.initialCapital)} />
-        <InfoRow label="পরবর্তী বিনিয়োগ" value={moneyText(metrics.investmentTotal)} />
-        <InfoRow label="মোট বিনিয়োগকৃত মূলধন" value={moneyText(metrics.capital)} />
-        <InfoRow label="এই মোডের সবার মোট মূলধন" value={moneyText(metrics.totalCapital)} />
-        <InfoRow label="মূলধন-অনুপাত" value={percentText(metrics.ratioPercent)} />
-        <InfoRow label={`মোট ব্যবসায়িক লাভ (${modeLabel} মোড, সব সময়)`} value={moneyText(totalBusinessProfit)} />
-        <InfoRow label={`${modeLabel} মোডের লাভের ভাগ`} value={moneyText(metrics.profitShare)} />
-        <InfoRow label="মোট উত্তোলন" value={moneyText(metrics.withdrawalTotal)} />
-        <InfoRow label={`বর্তমান ব্যালান্স (${modeLabel} মোডের লাভসহ)`} value={moneyText(metrics.balance)} />
-        <div className="mt-2 text-[11px] leading-relaxed text-slate-700 bg-white border border-emerald-100 rounded-lg p-2">
-          <p><b>লাভের সূত্র:</b> মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়) (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ এই মোডের সবার মোট মূলধন)। ডিপো ও দোকানের পার্টনার, মূলধন ও লাভ সব আলাদা আলাদা হিসাব হয়।</p>
-          <p>= {moneyText(totalBusinessProfit)} × ({moneyText(metrics.capital)} ÷ {moneyText(metrics.totalCapital)}) = <b>{moneyText(metrics.profitShare)}</b> ({percentText(metrics.ratioPercent)})</p>
-          <p className="mt-1"><b>ব্যালান্সের সূত্র:</b> মূলধন + {modeLabel} মোডের লাভের ভাগ − উত্তোলন = {moneyText(metrics.capital)} + {moneyText(metrics.profitShare)} − {moneyText(metrics.withdrawalTotal)} = <b>{moneyText(metrics.balance)}</b></p>
-        </div>
+      <div className="h-2" style={{ background: `linear-gradient(90deg, ${emerald}, ${gold}, ${blue})` }} />
+      <div className="text-white text-center py-3 px-10 flex items-center justify-between text-[12px] font-bold" style={{ background: navy }}>
+        <span>{bnBusinessName(businessName) || 'ব্যবসা'}</span>
+        <span>পার্টনার ডকুমেন্ট • {formatDate(documentDate)}</span>
       </div>
-
-      <div className="mb-5">
-        <h4 className="text-sm font-black text-slate-800 mb-2">লেনদেন তালিকা</h4>
-        {txs.length === 0 ? (
-          <p className="text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg p-3 text-center">কোনো বিনিয়োগ/উত্তোলন লেনদেন নেই</p>
-        ) : (
-          <div className="overflow-x-auto"><table className="w-full text-[11px] border-collapse">
-            <thead>
-              <tr className="bg-slate-100 text-slate-600">
-                <th className="border border-slate-200 p-1.5 text-left">তারিখ</th>
-                <th className="border border-slate-200 p-1.5 text-left">বিবরণ</th>
-                <th className="border border-slate-200 p-1.5 text-left">মাধ্যম</th>
-                <th className="border border-slate-200 p-1.5 text-right">পরিমাণ</th>
-              </tr>
-            </thead>
-            <tbody>
-              {txs.map(tx => (
-                <tr key={tx.id}>
-                  <td className="border border-slate-200 p-1.5 whitespace-nowrap">{tx.date ? formatDate(tx.date) : 'তারিখ নেই'}</td>
-                  <td className="border border-slate-200 p-1.5">{txTitle(tx)}{txNote(tx) ? <span className="block text-slate-500">নোট: {txNote(tx)}</span> : null}</td>
-                  <td className="border border-slate-200 p-1.5">{paymentMethodLabel(tx.payment_method, tx.bank_name)}</td>
-                  <td className={`border border-slate-200 p-1.5 text-right font-bold ${tx.amount > 0 ? 'text-emerald-700' : 'text-red-600'}`}>
-                    {tx.amount > 0 ? '+' : '-'}{moneyText(Math.abs(tx.amount))}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 gap-8 mt-10 text-center">
-        <div>
-          <div className="border-t border-slate-400 pt-1.5 text-[11px] font-bold text-slate-600">পার্টনারের স্বাক্ষর</div>
-          <p className="text-[11px] text-slate-500 mt-0.5">{partner.name}</p>
-        </div>
-        <div>
-          <div className="border-t border-slate-400 pt-1.5 text-[11px] font-bold text-slate-600">ব্যবসার পক্ষে স্বাক্ষর</div>
-          <p className="text-[11px] text-slate-500 mt-0.5">{businessName || ''}</p>
-        </div>
-      </div>
-      <p className="text-center text-[11px] text-slate-400 mt-6">এই ডকুমেন্টটি অ্যাপের হিসাব অনুযায়ী তৈরি — তারিখ: {formatDate(documentDate)}</p>
     </div>
   );
 }
@@ -539,20 +639,24 @@ export default function PartnersPage({ onBack }: Props) {
   const emptyPartnerForm = {
     name: '', name_en: '', phone: '', phone_2: '', address: '', initialInvestment: '',
     position: '', position_en: '', email: '', nid: '', note: '',
+    father_name: '', date_of_birth: '', card_expiry: '', card_terms: '',
     nominee_name: '', nominee_mobile: '', nominee_address: '', nominee_nid: '', partnerMode: 'depot' as 'depot' | 'shop',
   };
   const [partnerForm, setPartnerForm] = useState(emptyPartnerForm);
   const [txForm, setTxForm] = useState({ amount: '', date: todayLocalDate(), payment_method: 'cash', bank_name: '', note: '' });
   const [partnerImage, setPartnerImage] = useState<File | null>(null);
   const [nomineeImage, setNomineeImage] = useState<File | null>(null);
+  const [signatureImage, setSignatureImage] = useState<File | null>(null);
   const [partnerDocs, setPartnerDocs] = useState<File[]>([]);
   const nomineeImageInputRef = useRef<HTMLInputElement>(null);
+  const signatureInputRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLDivElement | null>(null);
   const duplicateWarnedRef = useRef<string>('');
 
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
 
   const businessName = activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '');
+  const businessLogo = (activeBusiness as any)?.logo_url || null;
   // fix16: মোডের একটাই উৎস — লাইভে সক্রিয় ব্যবসার ধরন; ডেমোতে
   // সংরক্ষিত মোড (ডেমোতে ব্যবসা বদলায় না, শুধু মোড বদলায়)।
   const currentUiMode: 'shop' | 'depot' = isDemoMode
@@ -583,6 +687,11 @@ export default function PartnersPage({ onBack }: Props) {
           nominee_address: p.nominee_address || '',
           nominee_nid: p.nominee_nid || '',
           nominee_photo_url: p.nominee_photo_url || '',
+          father_name: p.father_name || '',
+          date_of_birth: p.date_of_birth || '',
+          card_expiry: p.card_expiry || '',
+          card_terms: p.card_terms || '',
+          director_signature_url: p.director_signature_url || '',
           transactions: sortTransactions(
             demoPartnerTransactions
               .filter((t: any) => t.partner_id === p.id)
@@ -752,6 +861,7 @@ export default function PartnersPage({ onBack }: Props) {
     setPartnerForm({ ...emptyPartnerForm, partnerMode: isDepotMode ? 'depot' : 'shop' });
     setPartnerImage(null);
     setNomineeImage(null);
+    setSignatureImage(null);
     setPartnerDocs([]);
     setIsAddModalOpen(true);
   };
@@ -770,6 +880,10 @@ export default function PartnersPage({ onBack }: Props) {
       email: partner.email || '',
       nid: partner.nid || '',
       note: partner.note || '',
+      father_name: partner.father_name || '',
+      date_of_birth: partner.date_of_birth || '',
+      card_expiry: partner.card_expiry || '',
+      card_terms: partner.card_terms || '',
       nominee_name: partner.nominee_name || '',
       nominee_mobile: partner.nominee_mobile || '',
       nominee_address: partner.nominee_address || '',
@@ -779,6 +893,7 @@ export default function PartnersPage({ onBack }: Props) {
     setIsEditing(true);
     setPartnerImage(null);
     setNomineeImage(null);
+    setSignatureImage(null);
     setPartnerDocs([]);
     setIsAddModalOpen(true);
   };
@@ -839,6 +954,8 @@ export default function PartnersPage({ onBack }: Props) {
 
         if (partnerImage) uploadedImageUrl = await uploadImageToSupabase(partnerImage, 'partners');
         if (nomineeImage) uploadedNomineePhotoUrl = await uploadImageToSupabase(nomineeImage, 'partner_nominees');
+        let uploadedSignatureUrl = selectedPartner?.director_signature_url || '';
+        if (signatureImage) uploadedSignatureUrl = await uploadImageToSupabase(signatureImage, 'partner_signatures');
         if (partnerDocs.length) {
           const newKeys = await uploadDocumentFiles(partnerDocs, 'partner_docs');
           allDocs = [...existingDocs, ...newKeys];
@@ -862,6 +979,11 @@ export default function PartnersPage({ onBack }: Props) {
           nominee_address: partnerForm.nominee_address.trim() || null,
           nominee_nid: partnerForm.nominee_nid.trim() || null,
           nominee_photo_url: uploadedNomineePhotoUrl || null,
+          father_name: partnerForm.father_name.trim() || null,
+          date_of_birth: partnerForm.date_of_birth || null,
+          card_expiry: partnerForm.card_expiry || null,
+          card_terms: partnerForm.card_terms.trim() || null,
+          director_signature_url: uploadedSignatureUrl || null,
           share_percentage: calculatedShare,
           initial_capital: initialCapital,
           image_url: uploadedImageUrl,
@@ -878,7 +1000,7 @@ export default function PartnersPage({ onBack }: Props) {
         // পার্টনারের সঙ্গে মিলত না। 0 row ফিরলে সেভ হয়নি ধরা হয়।
         // SQL ১৬/১৭ চালানো না থাকলে ওই ঘরগুলো বাদ দিয়ে সেভ — পার্টনার
         // হারাবে না; কোন ঘর বাদ গেল তা বার্তায় জানানো হয়।
-        const droppableCols = ['is_depot', 'name_en', 'position_en', 'note', 'documents'];
+        const droppableCols = ['is_depot', 'name_en', 'position_en', 'note', 'documents', 'father_name', 'date_of_birth', 'card_expiry', 'card_terms', 'director_signature_url'];
         const payload: Record<string, any> = { ...partnerData };
         const droppedCols: string[] = [];
         let saveAttempt: any = null;
@@ -893,7 +1015,7 @@ export default function PartnersPage({ onBack }: Props) {
           delete payload[missing];
         }
         if (!saveAttempt.error && droppedCols.length) {
-          showToast(`পার্টনার সেভ হয়েছে, তবে ${droppedCols.includes('is_depot') ? 'মোড আলাদা করতে SQL ১৬' : 'ইংরেজি নাম/পদবি, নোট ও একাধিক ডকুমেন্ট রাখতে SQL ১৮'} চালাতে হবে।`, 'error');
+          showToast(`পার্টনার সেভ হয়েছে, তবে ${droppedCols.includes('is_depot') ? 'মোড আলাদা করতে SQL ১৬' : 'আইডি কার্ডের নতুন তথ্য (পিতার নাম, জন্ম তারিখ, মেয়াদ, শর্ত, স্বাক্ষর) রাখতে SQL ১৯'} চালাতে হবে।`, 'error');
         }
         const { data: savedRows, error: saveErr } = saveAttempt;
         if (saveErr) throw saveErr;
@@ -920,6 +1042,11 @@ export default function PartnersPage({ onBack }: Props) {
           nominee_address: partnerData.nominee_address,
           nominee_nid: partnerData.nominee_nid,
           nominee_photo_url: partnerData.nominee_photo_url,
+          father_name: partnerData.father_name,
+          date_of_birth: partnerData.date_of_birth,
+          card_expiry: partnerData.card_expiry,
+          card_terms: partnerData.card_terms,
+          director_signature_url: partnerData.director_signature_url,
           share_percentage: calculatedShare,
           initial_capital: initialCapital,
           image_url: uploadedImageUrl,
@@ -955,6 +1082,13 @@ export default function PartnersPage({ onBack }: Props) {
           nominee_photo_url: nomineeImage
             ? URL.createObjectURL(nomineeImage)
             : (wasEditing && selectedPartner ? selectedPartner.nominee_photo_url || '' : ''),
+          father_name: partnerForm.father_name.trim(),
+          date_of_birth: partnerForm.date_of_birth,
+          card_expiry: partnerForm.card_expiry,
+          card_terms: partnerForm.card_terms.trim(),
+          director_signature_url: signatureImage
+            ? URL.createObjectURL(signatureImage)
+            : (wasEditing && selectedPartner ? selectedPartner.director_signature_url || '' : ''),
           share_percentage: calculatedShare,
           initial_capital: initialCapital,
           image_url: partnerImage
@@ -978,6 +1112,9 @@ export default function PartnersPage({ onBack }: Props) {
           nominee_name: base.nominee_name, nominee_mobile: base.nominee_mobile,
           nominee_address: base.nominee_address, nominee_nid: base.nominee_nid,
           nominee_photo_url: base.nominee_photo_url,
+          father_name: base.father_name, date_of_birth: base.date_of_birth,
+          card_expiry: base.card_expiry, card_terms: base.card_terms,
+          director_signature_url: base.director_signature_url,
           share_percentage: base.share_percentage, initial_capital: base.initial_capital,
           image_url: base.image_url, document_url: base.document_url, is_depot: base.is_depot,
         }, partnerForm.partnerMode === 'depot');
@@ -1360,7 +1497,7 @@ export default function PartnersPage({ onBack }: Props) {
         // ধাপ ৫: পেজ-কাটা — পুরো ছবি অফসেট করে বসানোর বদলে ক্যানভাসকে
         // পেজ অনুযায়ী টুকরো করে কাটা হয় (চারপাশে মার্জিনসহ), যাতে
         // শেষে ফাঁকা পেজ না আসে ও প্রতি পেজের ছবি আলাদা/পরিষ্কার থাকে।
-        const margin = 10;
+        const margin = docView === 'document' ? 0 : 10; // ডকুমেন্ট A4 পুরো পেজ জুড়ে (ক্লায়েন্টের নির্দেশ)
         const contentWidth = pageWidth - margin * 2;
         const contentHeight = pageHeight - margin * 2;
         const sliceHeightPx = Math.floor((canvas.width * contentHeight) / contentWidth);
@@ -1595,6 +1732,9 @@ export default function PartnersPage({ onBack }: Props) {
                   <p className="flex items-center gap-1.5 break-all"><Mail size={13} className="text-da-textMuted shrink-0" /> ইমেইল: <b>{selectedPartner.email || 'দেওয়া হয়নি'}</b></p>
                   <p className="flex items-center gap-1.5"><FileText size={13} className="text-da-textMuted" /> এনআইডি: <b>{selectedPartner.nid || 'দেওয়া হয়নি'}</b></p>
                   <p className="flex items-center gap-1.5"><MapPin size={13} className="text-da-textMuted shrink-0" /> ঠিকানা: <b>{selectedPartner.address || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><User size={13} className="text-da-textMuted shrink-0" /> পিতার নাম: <b>{selectedPartner.father_name || 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><CalendarDays size={13} className="text-da-textMuted shrink-0" /> জন্ম তারিখ: <b>{selectedPartner.date_of_birth ? formatDate(selectedPartner.date_of_birth) : 'দেওয়া হয়নি'}</b></p>
+                  <p className="flex items-center gap-1.5"><CalendarDays size={13} className="text-da-textMuted shrink-0" /> কার্ডের মেয়াদ: <b>{selectedPartner.card_expiry ? formatDate(selectedPartner.card_expiry) : 'দেওয়া হয়নি'}</b></p>
                 </div>
                 {selectedPartner.note && (
                   <p className="flex items-start gap-1.5 mt-1.5"><FileText size={13} className="text-da-textMuted shrink-0 mt-0.5" /> নোট: <b className="break-words">{selectedPartner.note}</b></p>
@@ -1719,6 +1859,8 @@ export default function PartnersPage({ onBack }: Props) {
                 name_en: r.nameEn || prev.name_en,
                 nid: r.nid || prev.nid,
                 address: r.address || prev.address,
+                father_name: r.fatherName || prev.father_name,
+                date_of_birth: r.dateOfBirth || prev.date_of_birth,
               }))} />
 
               <div className="grid grid-cols-2 gap-2">
@@ -1795,6 +1937,37 @@ export default function PartnersPage({ onBack }: Props) {
               <Field label="ঠিকানা">
                 <input type="text" value={partnerForm.address} onChange={e => setPartnerForm({ ...partnerForm, address: e.target.value })} className={inputClass} />
               </Field>
+
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="পিতার নাম">
+                  <input type="text" value={partnerForm.father_name} onChange={e => setPartnerForm({ ...partnerForm, father_name: e.target.value })} className={inputClass} />
+                </Field>
+                <Field label="জন্ম তারিখ">
+                  <input type="date" lang="bn-BD" value={partnerForm.date_of_birth} onChange={e => setPartnerForm({ ...partnerForm, date_of_birth: e.target.value })} className={inputClass} />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 items-end">
+                <div>
+                  <FormLabel info="আইডি কার্ডের পেছনে এই মেয়াদ দেখাবে।">কার্ডের মেয়াদ</FormLabel>
+                  <input type="date" lang="bn-BD" value={partnerForm.card_expiry} onChange={e => setPartnerForm({ ...partnerForm, card_expiry: e.target.value })} className={inputClass} />
+                </div>
+                <div>
+                  <FormLabel info="আইডি কার্ড ও ডকুমেন্টে পরিচালকের স্বাক্ষরের ছবি বসবে। না দিলে হাতে স্বাক্ষরের ফাঁকা জায়গা থাকবে।">পরিচালকের স্বাক্ষর (ছবি)</FormLabel>
+                  <button type="button" onClick={() => signatureInputRef.current?.click()} className="w-full border border-dashed border-da-cardBorder rounded-lg p-2 flex items-center justify-center gap-1.5 text-da-textMuted bg-white">
+                    {signatureImage || (isEditing && selectedPartner?.director_signature_url)
+                      ? <img src={signatureImage ? URL.createObjectURL(signatureImage) : selectedPartner!.director_signature_url!} alt="" className="h-6 object-contain" />
+                      : <ImageIcon size={16} />}
+                    <span className="text-[11px] font-bold truncate">{signatureImage ? signatureImage.name : 'স্বাক্ষরের ছবি দিন'}</span>
+                  </button>
+                  <input type="file" ref={signatureInputRef} onChange={e => setSignatureImage(e.target.files?.[0] || null)} accept="image/*" className="hidden" />
+                </div>
+              </div>
+
+              <div>
+                <FormLabel info="আইডি কার্ডের পেছনে শর্ত হিসেবে এই লেখা আসবে। খালি রাখলে সাধারণ শর্ত বসবে।">পার্টনার শর্তের নোট</FormLabel>
+                <textarea rows={3} value={partnerForm.card_terms} onChange={e => setPartnerForm({ ...partnerForm, card_terms: e.target.value })} className={inputClass} />
+              </div>
 
               <div>
                 <FormLabel info="নোট শুধু প্রোফাইলে থাকবে — আইডি কার্ডে আসবে না।">নোট</FormLabel>
@@ -1968,7 +2141,7 @@ export default function PartnersPage({ onBack }: Props) {
       {/* মডাল: পার্টনার ডকুমেন্ট */}
       {documentSnapshot && documentMetrics && (
         <div className="fixed inset-0 bg-black/70 z-[140] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[94dvh] sm:h-auto sm:max-h-[94vh] sm:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[94dvh] sm:h-auto sm:max-h-[94vh] sm:max-w-4xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-3 text-white shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-bold text-sm flex items-center gap-2 min-w-0">
@@ -2008,9 +2181,9 @@ export default function PartnersPage({ onBack }: Props) {
               <InfoTip text="আইডি কার্ডে সামনে ও পেছনে — দুই পাশই একসাথে আসে; ডিজাইন ১ বা ২ বেছে PDF/PNG/শেয়ার করুন, প্রিন্ট করে দুই পাশ মিলিয়ে বুকে লাগানো যাবে। শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে ওই ফরম্যাটেই (PDF/PNG) ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।" />
             </div>
             <div className="flex-1 overflow-auto bg-slate-100 p-2 sm:p-4">
-              <div className="w-full max-w-[760px] mx-auto shadow-md">
+              <div className={`mx-auto shadow-md ${docView === 'document' ? 'w-[794px] max-w-none' : 'w-full max-w-[760px]'}`}>
                 {docView === 'idcard' ? (
-                  <PartnerIdCard partner={documentSnapshot.partner} businessName={businessName} design={idCardDesign} docRef={documentRef} />
+                  <PartnerIdCard partner={documentSnapshot.partner} businessName={businessName} businessLogo={businessLogo} design={idCardDesign} docRef={documentRef} />
                 ) : (
                 <PartnerDocument
                   partner={documentSnapshot.partner}
@@ -2018,6 +2191,7 @@ export default function PartnersPage({ onBack }: Props) {
                   totalBusinessProfit={totalBusinessProfit}
                   modeLabel={modeLabel}
                   businessName={businessName}
+                  businessLogo={businessLogo}
                   documentDate={todayLocalDate()}
                   docRef={documentRef}
                 />

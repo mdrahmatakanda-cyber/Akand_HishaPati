@@ -14,6 +14,7 @@ import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { demoDepotStats, demoSales, demoPurchases, demoDepotExpenses, demoDealerLedger } from '../../lib/demoData';
 import { getDemoIdentity } from '../../lib/access';
+import DraggableIconGrid, { type DraggableIconItem } from '../../components/DraggableIconGrid';
 
 interface Props {
   onNavigate: (screen: string, id?: string) => void;
@@ -130,6 +131,49 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
       ],
     },
   ];
+
+  // আইকন তালিকা: লম্বা চাপে ধরে টেনে সাজানো যায় (DraggableIconGrid),
+  // সাজানো ক্রম ডিভাইসে সংরক্ষিত থাকে। ডিপোর সাজানো আগের মতোই।
+  const iconItem = (key: string, content: React.ReactNode): DraggableIconItem | null =>
+    isShown(key) ? { key, content } : null;
+  const khataButtonItems: DraggableIconItem[] = [
+    iconItem('khata_buttons.depot_sales_khata', (
+      <button onClick={() => onNavigate('depot_sales_khata')} className="w-full h-full bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
+        <BookOpenText size={18} />
+        <span className="text-[13px] font-bold">বিক্রির খাতা</span>
+      </button>
+    )),
+    iconItem('khata_buttons.due_khata', (
+      <button onClick={() => onNavigate('due_khata')} className="w-full h-full bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
+        <HandCoins size={18} />
+        <span className="text-[13px] font-bold">বাকির খাতা</span>
+      </button>
+    )),
+    iconItem('khata_buttons.depot_purchase_khata', (
+      <button onClick={() => onNavigate('depot_purchase_khata')} className="w-full h-full bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
+        <ShoppingBag size={18} />
+        <span className="text-[13px] font-bold">ক্রয়ের খাতা</span>
+      </button>
+    )),
+  ].filter((x): x is DraggableIconItem => !!x);
+  const operationItems: DraggableIconItem[] = [
+    iconItem('operations.stock', <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />),
+    iconItem('operations.market', <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />),
+    iconItem('operations.officer', <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('officer')} />),
+    iconItem('operations.depot', <DepotModuleButton title="ট্রান্সফার" icon={ArrowRightLeft} color="#0891B2" onClick={() => onNavigate('depot')} />),
+    iconItem('operations.sale', <DepotModuleButton title="বিক্রি" icon={ReceiptText} color="#2E7D32" onClick={() => onNavigate('sale')} />),
+    iconItem('operations.expense_khata', <DepotModuleButton title="খরচ" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />),
+    iconItem('operations.cashbox', <DepotModuleButton title="ক্যাশবক্স" icon={WalletCards} color="#059669" onClick={() => onNavigate('cashbox')} />),
+    iconItem('operations.loans', <DepotModuleButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />),
+    iconItem('operations.bonus', <DepotModuleButton title="বোনাস" icon={Gift} color="#E65100" onClick={() => onNavigate('bonus')} />),
+    iconItem('operations.reports', <DepotModuleButton title="রিপোর্টস" icon={BarChart3} color="#00796B" onClick={() => onNavigate('reports')} />),
+    iconItem('operations.partners', <DepotModuleButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />),
+    iconItem('operations.company', <DepotModuleButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />),
+    iconItem('operations.product_list', <DepotModuleButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />),
+    iconItem('operations.contacts', <DepotModuleButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />),
+    iconItem('operations.marketing', <DepotModuleButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />),
+    iconItem('operations.expired', <DepotModuleButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />),
+  ].filter((x): x is DraggableIconItem => !!x);
 
   useEffect(() => {
     const fetchDepotStats = async () => {
@@ -399,68 +443,29 @@ export default function DepotDashboardPage({ onNavigate, onToggleMode }: Props) 
         )}
 
         {/* বিক্রির খাতা ও ক্রয়ের খাতা বাটন */}
-        {isShown('khata_buttons') && ['khata_buttons.depot_sales_khata', 'khata_buttons.due_khata', 'khata_buttons.depot_purchase_khata'].some(isShown) && (
-        <div className="grid grid-cols-3 lg:grid-cols-5 gap-2 shrink-0 mt-1">
-          {isShown('khata_buttons.depot_sales_khata') && (
-          <button
-            onClick={() => onNavigate('depot_sales_khata')}
-            className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
-          >
-            <BookOpenText size={18} />
-            <span className="text-[13px] font-bold">বিক্রির খাতা</span>
-          </button>
-          )}
-          {isShown('khata_buttons.due_khata') && (
-          <button
-            onClick={() => onNavigate('due_khata')}
-            className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
-          >
-            <HandCoins size={18} />
-            <span className="text-[13px] font-bold">বাকির খাতা</span>
-          </button>
-          )}
-          {isShown('khata_buttons.depot_purchase_khata') && (
-          <button
-            onClick={() => onNavigate('depot_purchase_khata')}
-            className="bg-da-depotNavy text-white py-2.5 px-2 rounded-xl shadow-sm flex items-center justify-center gap-2 active:scale-95 transition"
-          >
-            <ShoppingBag size={18} />
-            <span className="text-[13px] font-bold">ক্রয়ের খাতা</span>
-          </button>
-          )}
-        </div>
+        {isShown('khata_buttons') && khataButtonItems.length > 0 && (
+          <div className="shrink-0 mt-1">
+            <DraggableIconGrid
+              storageKey="dashboard_order_depot_khata_v1"
+              items={khataButtonItems}
+              className="grid grid-cols-3 lg:grid-cols-5 gap-2"
+            />
+          </div>
         )}
 
         {/* মূল মডিউল গ্রিড */}
-        {isShown('operations') && (['operations.stock', 'operations.market', 'operations.officer', 'operations.depot', 'operations.sale', 'operations.expense_khata', 'operations.cashbox', 'operations.bonus', 'operations.reports', 'operations.partners', 'operations.company', 'operations.loans', 'operations.product_list', 'operations.contacts', 'operations.marketing', 'operations.expired'].some(isShown)) && (
+        {isShown('operations') && operationItems.length > 0 && (
         <div className="bg-white rounded-xl border border-da-cardBorder shadow-sm overflow-hidden shrink-0 mt-1">
           <div className="bg-gradient-to-r from-da-depotBg to-white px-3 py-2 border-b border-da-cardBorder flex items-center gap-2">
             <div className="w-1.5 h-4 bg-gradient-to-b from-da-depotAmber to-da-depotBlue rounded-full"></div>
             <h3 className="font-bold text-[12px] text-da-depotNavy">ডিপো অপারেশনস</h3>
           </div>
-          <div className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
-            {isShown('operations.stock') && <DepotModuleButton title="স্টক" icon={Boxes} color="#1565C0" onClick={() => onNavigate('stock')} />}
-            {isShown('operations.market') && <DepotModuleButton title="ডিলার" icon={Handshake} color="#D97706" onClick={() => onNavigate('market')} />}
-            {isShown('operations.officer') && <DepotModuleButton title="অফিসার" icon={Truck} color="#12386B" onClick={() => onNavigate('officer')} />}
-            {isShown('operations.depot') && <DepotModuleButton title="ট্রান্সফার" icon={ArrowRightLeft} color="#0891B2" onClick={() => onNavigate('depot')} />}
-            
-            {isShown('operations.sale') && <DepotModuleButton title="বিক্রি" icon={ReceiptText} color="#2E7D32" onClick={() => onNavigate('sale')} />}
-            {isShown('operations.expense_khata') && <DepotModuleButton title="খরচ" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />}
-            {isShown('operations.cashbox') && <DepotModuleButton title="ক্যাশবক্স" icon={WalletCards} color="#059669" onClick={() => onNavigate('cashbox')} />}
-            {isShown('operations.loans') && <DepotModuleButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />}
-            {isShown('operations.bonus') && <DepotModuleButton title="বোনাস" icon={Gift} color="#E65100" onClick={() => onNavigate('bonus')} />}
-            {isShown('operations.reports') && <DepotModuleButton title="রিপোর্টস" icon={BarChart3} color="#00796B" onClick={() => onNavigate('reports')} />}
-            
-            {isShown('operations.partners') && <DepotModuleButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />}
-            {isShown('operations.company') && <DepotModuleButton title="কোম্পানি" icon={Building2} color="#455A64" onClick={() => onNavigate('company')} />}
-            {/* ধাপ ২: দোকানের দরকারি অপশন ডিপোতেও */}
-            {isShown('operations.product_list') && <DepotModuleButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />}
-            {isShown('operations.contacts') && <DepotModuleButton title="যোগাযোগ" icon={Contact} color="#00796B" onClick={() => onNavigate('contacts')} />}
-            {isShown('operations.marketing') && <DepotModuleButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />}
-            {isShown('operations.expired') && <DepotModuleButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />}
-          </div>
+          <DraggableIconGrid
+            storageKey="dashboard_order_depot_operations_v1"
+            items={operationItems}
+            className="p-2.5 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-3 gap-x-1 bg-gradient-to-b from-white to-da-depotBg"
+          />
         </div>
-
         )}
 
         {/* সাম্প্রতিক অ্যাক্টিভিটি */}

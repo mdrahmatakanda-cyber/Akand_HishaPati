@@ -3,10 +3,10 @@ import { ModeBadge, storedAppMode, InfoTip } from '../components/ui';
 import {
   ArrowLeft, HelpCircle, Search, Filter, Plus, UserPlus,
   Check, Calendar, Image as ImageIcon, Save,
-  ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw, Trash2, X
+  ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw, Trash2, X, BadgeCheck, FileText, MessageCircle
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
-import { toBangla, friendlyErrorMessage, roleLabelBn, localDateStr } from '../lib/utils';
+import { toBangla, friendlyErrorMessage, roleLabelBn, localDateStr, normalizeWaNumber } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -14,6 +14,7 @@ import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, dem
 import { permissionDefsFor, hasPermission, auditReal, isMissingAccessTable, SQL17_HINT, getDemoIdentity } from '../lib/access';
 import { showAppToast } from '../components/PremiumToast';
 import { MIN_PASSWORD_LENGTH } from './AuthPage';
+import PersonCardDocumentModal, { personIdNumber } from '../components/PersonCardDocument';
 
 interface Props { onBack: () => void; onNavigate?: (screen: string) => void; }
 
@@ -80,6 +81,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
   const [deleteRoleTarget, setDeleteRoleTarget] = useState<any>(null);
   // স্টাফের এডিট ফর্ম নেই — কার্ডে চাপ দিলে বিস্তারিত মোডাল, মুছুন ভিতরে।
   const [selectedStaff, setSelectedStaff] = useState<any>(null);
+  const [staffDocView, setStaffDocView] = useState<null | 'document' | 'idcard'>(null);
   // ধাপ ৪ (M-26): দুই পথ — 'invite' স্টাফ নিজে রেজিস্টার করে pending হবে;
   // 'create' দ্বিতীয় Supabase client দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
   const [addMode, setAddMode] = useState<'invite' | 'create'>('invite');
@@ -1396,13 +1398,16 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           const isOwner = String(u.role || '').toUpperCase() === 'OWNER';
           const isBlocked = ['blocked', 'inactive', 'rejected'].includes(String(u.status || '').toLowerCase());
           return (
-            <div className="fixed inset-0 bg-black/50 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-              <div className="bg-white w-full max-w-sm rounded-2xl overflow-hidden shadow-2xl max-h-[92dvh] overflow-y-auto">
-                <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white">
-                  <h2 className="font-bold text-sm flex items-center gap-2"><ShieldCheck size={16} /> স্টাফের বিস্তারিত</h2>
-                  <button onClick={() => setSelectedStaff(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+            <div className="fixed inset-0 bg-da-depotBg z-[100]">
+              <div className="bg-white w-full h-[100dvh] overflow-hidden flex flex-col animate-in slide-in-from-bottom duration-300">
+                <div className="bg-da-depotNavy p-3 text-white shrink-0">
+                  <div className="max-w-3xl mx-auto w-full flex justify-between items-center">
+                    <h2 className="font-bold text-sm flex items-center gap-2"><ShieldCheck size={16} /> {String(u.role || '').toUpperCase() === 'MANAGER' ? 'ম্যানেজার প্রোফাইল' : 'স্টাফের বিস্তারিত'}</h2>
+                    <button onClick={() => setSelectedStaff(null)} className="p-1 bg-white/20 rounded-full"><X size={16} /></button>
+                  </div>
                 </div>
-                <div className="p-4 flex flex-col gap-3">
+                <div className="flex-1 overflow-y-auto p-4">
+                 <div className="max-w-3xl mx-auto w-full flex flex-col gap-3">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center shrink-0 border border-gray-200">
                       <UserPlus size={24} className="text-gray-400" />
@@ -1412,6 +1417,11 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                       <p className="text-[11px] font-bold text-gray-500 uppercase">{u.role ? roleLabelBn(u.role) : 'পদবী নেই'}</p>
                       <p className={`text-[11px] font-bold mt-0.5 ${isBlocked ? 'text-red-600' : 'text-green-600'}`}>{statusLabel(u.status)}</p>
                     </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button onClick={() => setStaffDocView('document')} className="bg-da-depotNavy text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><FileText size={14} /> ডকুমেন্ট</button>
+                    <button onClick={() => setStaffDocView('idcard')} className="bg-da-depotBlue text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><BadgeCheck size={14} /> আইডি কার্ড</button>
+                    <button onClick={() => { const n = normalizeWaNumber(u.phone); if (n) window.open(`https://wa.me/${n}`, '_blank'); else showToast('মোবাইল নম্বর দেওয়া হয়নি — WhatsApp পাঠানো যাবে না', 'error'); }} className="bg-green-600 text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><MessageCircle size={14} /> WhatsApp</button>
                   </div>
                   <div className="bg-white rounded-xl border border-gray-200 p-3 space-y-2 text-xs">
                     {u.phone && (
@@ -1489,17 +1499,77 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                       </button>
                     )}
                   </div>
+                 </div>
                 </div>
-                <div className="p-3 border-t bg-gray-50 flex gap-2">
+                <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t bg-gray-50 shrink-0">
+                  <div className="max-w-3xl mx-auto w-full flex gap-2">
                   {!isOwner && !u.isOwnerRow && (
                     <button onClick={() => setDeleteStaffTarget(u)} disabled={isSaving} className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50">
                       <Trash2 size={14} /> মুছুন
                     </button>
                   )}
                   <button onClick={() => setSelectedStaff(null)} className="flex-1 bg-gray-800 text-white py-2 rounded-xl text-xs font-bold active:scale-95 transition">বন্ধ করুন</button>
+                  </div>
                 </div>
               </div>
             </div>
+          );
+        })()}
+
+        {staffDocView && selectedStaff && (() => {
+          const u = selectedStaff;
+          const roleUpper = String(u.role || '').toUpperCase();
+          const isManager = roleUpper === 'MANAGER';
+          const roleBn = u.role ? roleLabelBn(u.role) : 'স্টাফ';
+          const bizName = (u.business_id && businessNameOf(u.business_id)) || activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '');
+          return (
+            <PersonCardDocumentModal
+              title={`${roleBn} ডকুমেন্ট — ${u.name || 'নাম নেই'}`}
+              docTitle={`${roleBn} ডকুমেন্ট`}
+              cardTitle={`${roleBn} আইডি কার্ড`}
+              footerLabel={roleBn}
+              subtitle={`${roleBn}ের বিবরণী`}
+              businessName={bizName}
+              businessLogo={(activeBusiness as any)?.logo_url || null}
+              initialView={staffDocView}
+              fileBase={isManager ? 'manager' : 'staff'}
+              onClose={() => setStaffDocView(null)}
+              person={{
+                name: u.name || 'নাম নেই',
+                position: roleBn,
+                positionEn: isManager ? 'Manager' : roleUpper === 'OFFICER' ? 'Officer' : roleUpper === 'PARTNER' ? 'Partner' : /^[A-Za-z]/.test(String(u.role || '')) ? String(u.role) : 'Staff',
+                photoUrl: u.image_url || null,
+                idNumber: personIdNumber(isManager ? 'MGR' : 'STF', u.id),
+                phone: u.phone || null,
+                rows: [
+                  { label: 'মোবাইল নম্বর', value: u.phone ? toBangla(String(u.phone)) : null },
+                  { label: 'ইমেইল', value: u.email },
+                  { label: 'ব্যবসা', value: bizName },
+                  { label: 'যোগদানের তারিখ', value: u.join_date ? toBangla(String(u.join_date)) : null },
+                  { label: 'স্ট্যাটাস', value: statusLabel(u.status) },
+                ],
+                expiry: u.card_expiry || null,
+                signatureUrl: u.director_signature_url || null,
+              }}
+              sections={[
+                {
+                  title: 'কাজের তথ্য',
+                  rows: [
+                    { label: 'পদবী', value: roleBn },
+                    { label: 'ব্যবসা', value: bizName },
+                    { label: 'যোগদানের তারিখ', value: u.join_date ? toBangla(String(u.join_date)) : null },
+                    { label: 'স্ট্যাটাস', value: statusLabel(u.status) },
+                  ],
+                },
+                ...(permissionDefsFor(u.role).length > 0 ? [{
+                  title: 'অনুমতি',
+                  rows: permissionDefsFor(u.role).map(def => ({
+                    label: def.label,
+                    value: hasPermission(u.permissions, u.role, def.key) ? 'চালু' : 'বন্ধ',
+                  })),
+                }] : []),
+              ]}
+            />
           );
         })()}
 

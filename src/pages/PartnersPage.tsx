@@ -313,6 +313,54 @@ function bnBusinessName(name: string): string {
 }
 const DEFAULT_CARD_TERMS = 'কার্ডটি সব সময় সঙ্গে রাখুন ও প্রয়োজনে দেখান। কার্ড হারিয়ে গেলে বা নষ্ট হলে সঙ্গে সঙ্গে ব্যবসার দায়িত্বশীলকে জানান। এই কার্ড অন্য কাউকে ব্যবহার করতে দেওয়া যাবে না। কার্ড পেয়ে থাকলে সামনের মোবাইল নম্বরে যোগাযোগ করুন।';
 
+// ডকুমেন্ট/আইডি কার্ড প্রিভিউ পর্দায় ফিট (2026-12-22): আসল মাপ
+// (ডকুমেন্ট A4 ৭৯৪px, আইডি কার্ড দুই পাশ ৬৪০px) পর্দার চওড়া
+// অনুযায়ী ছোট করে পুরোটা দেখানো হয় — কেটে যায় না, পাশে স্ক্রল
+// লাগে না। PDF/PNG রপ্তানির সময় ক্লোন থেকে এই ছোট করা সরিয়ে
+// আসল মাপেই ধরা হয় (exportDocument-এর onclone), তাই ফাইল আগের
+// A4/কার্ড মাপেই থাকে।
+function FitToScreen({ naturalWidth, children }: { naturalWidth: number; children: ReactNode }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [scale, setScale] = useState(() =>
+    typeof window !== 'undefined' ? Math.min(1, Math.max(0.1, (window.innerWidth - 24) / naturalWidth)) : 1);
+  const [contentHeight, setContentHeight] = useState(0);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) return;
+    const measure = () => {
+      const available = container.clientWidth;
+      if (available > 0) setScale(Math.min(1, available / naturalWidth));
+      setContentHeight(content.offsetHeight);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [naturalWidth]);
+
+  return (
+    <div ref={containerRef} data-fit-preview="1" className="relative w-full overflow-hidden"
+      style={{ height: contentHeight ? contentHeight * scale : undefined }}>
+      <div
+        ref={contentRef}
+        data-fit-inner="1"
+        className="absolute top-0 left-1/2 shadow-md"
+        style={{
+          width: naturalWidth,
+          transform: `translateX(-50%) scale(${scale})`,
+          transformOrigin: 'top center',
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 // পার্টনার আইডি কার্ড (2026-12-22): বুকে লাগানোর লম্বা খাড়া কার্ড
 // (CR80 খাড়া অনুপাত ৫৪×৮৬), দুইটা ডিজাইন — যেকোনো একটা বেছে প্রিন্ট।
 // দুই পাশ একসাথে আসে: সামনে মৌলিক পরিচয়, পেছনে দিকনির্দেশনা ও
@@ -1478,7 +1526,19 @@ export default function PartnersPage({ onBack }: Props) {
         backgroundColor: '#ffffff',
         logging: false,
         width: element.scrollWidth,
+        height: element.scrollHeight,
         windowWidth: element.scrollWidth,
+        windowHeight: element.scrollHeight,
+        // প্রিভিউ পর্দায় ফিট করতে ছোট করা (FitToScreen) — রপ্তানির
+        // ক্লোনে সেই ছোট করা সরিয়ে আসল মাপে (A4/কার্ড) ধরা হয়।
+        onclone: (clonedDoc) => {
+          clonedDoc.querySelectorAll<HTMLElement>('[data-fit-preview], [data-fit-inner]').forEach(el => {
+            el.style.transform = 'none';
+            el.style.height = 'auto';
+            el.style.overflow = 'visible';
+            el.style.position = 'static';
+          });
+        },
       });
 
       const baseName = `${docView === 'idcard' ? 'partner-id-card' : 'partner'}-${safeFileName(documentSnapshot.partner.name)}-${todayLocalDate()}`;
@@ -1606,21 +1666,21 @@ export default function PartnersPage({ onBack }: Props) {
         </div>
 
         {!isLoading && partners.length > 0 && (
-          <div className="bg-white border border-da-cardBorder rounded-xl p-3 shadow-sm shrink-0">
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 text-center">
-              <div className="bg-da-depotBg rounded-lg p-2 border border-da-cardBorder/60">
-                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Users size={12} /> এই মোডের সবার মোট মূলধন</p>
-                <p className="font-black text-da-depotBlue">{moneyText(totalCapitalAll)}</p>
+          <div className="relative bg-da-depotNavy rounded-2xl px-4 py-3 shadow-sm shrink-0 text-white">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-cyan-200 flex items-center gap-1"><Users size={12} /> মোট মূলধন</p>
+                <p className="font-black text-lg leading-snug truncate">{moneyText(totalCapitalAll)}</p>
               </div>
-              <div className="bg-da-depotBg rounded-lg p-2 border border-da-cardBorder/60">
-                <p className="text-[11px] font-bold text-da-textMuted flex items-center justify-center gap-1"><Wallet size={12} /> মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়)</p>
-                <p className={`font-black ${totalBusinessProfit >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(totalBusinessProfit)}</p>
+              <div className="min-w-0 border-l border-white/20 pl-3">
+                <p className="text-[11px] font-bold text-cyan-200 flex items-center gap-1"><Wallet size={12} /> মোট লাভ ({modeLabel})</p>
+                <p className={`font-black text-lg leading-snug truncate ${totalBusinessProfit >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{moneyText(totalBusinessProfit)}</p>
               </div>
             </div>
-            <div className="mt-1"><InfoTip title="লাভের হিসাব" text={`ডিপো ও দোকান মোডের লাভ আলাদা হিসাব হয় — এখানে শুধু ${modeLabel} মোডের লাভ। ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ এই মোডের সবার মোট মূলধন)। ব্যালান্স = মূলধন + ${modeLabel} মোডের লাভের ভাগ − উত্তোলন; পার্টনার, মূলধন ও লাভ দুই মোডে সম্পূর্ণ আলাদা। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।`} /></div>
-            {profitWarning && (
-              <p className="text-[11px] font-bold text-amber-800 flex items-center gap-1 mt-1.5">সতর্কতা <InfoTip title="সতর্কতা" text={profitWarning} /></p>
-            )}
+            <div className="absolute top-2 right-2 flex items-center gap-1">
+              {profitWarning && <InfoTip title="সতর্কতা" text={profitWarning} />}
+              <InfoTip title="লাভের হিসাব" text={`এই মোডের সবার মোট মূলধন ও ${modeLabel} মোডের মোট ব্যবসায়িক লাভ (সব সময়)। ডিপো ও দোকান মোডের লাভ আলাদা হিসাব হয় — এখানে শুধু ${modeLabel} মোডের লাভ। ${modeLabel} মোডের লাভের ভাগ = ওই মোডের মোট লাভ (বিক্রিমূল্য − কেনা দাম − খরচ) × (নিজের মূলধন ÷ এই মোডের সবার মোট মূলধন)। ব্যালান্স = মূলধন + ${modeLabel} মোডের লাভের ভাগ − উত্তোলন; পার্টনার, মূলধন ও লাভ দুই মোডে সম্পূর্ণ আলাদা। কেনা দাম পণ্যের বর্তমান ক্রয়মূল্য ধরে হিসাব করা — পুরনো লেনদেনের ক্ষেত্রেও বর্তমান দামই প্রযোজ্য।`} />
+            </div>
           </div>
         )}
 
@@ -1637,27 +1697,23 @@ export default function PartnersPage({ onBack }: Props) {
             {filteredPartners.map(partner => {
               const m = metricsOf(partner);
               return (
-                <div key={partner.id} onClick={() => { setSelectedPartner(partner); setIsDetailsModalOpen(true); }} className="relative bg-gradient-to-b from-white to-da-depotBg/30 border border-da-cardBorder rounded-2xl p-3 shadow-sm flex flex-col items-center text-center cursor-pointer active:scale-[0.97] transition-transform overflow-hidden">
-                  <div className="w-[85px] h-[85px] bg-white rounded-full flex items-center justify-center text-da-depotBlue shrink-0 overflow-hidden border-[3px] border-da-depotBg shadow-sm mb-1.5 mt-0.5">
-                    {partner.image_url ? <img src={partner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={40} />}
+                <div key={partner.id} onClick={() => { setSelectedPartner(partner); setIsDetailsModalOpen(true); }} className="bg-white border border-da-cardBorder rounded-2xl px-3 pt-4 pb-3 shadow-sm flex flex-col items-center text-center cursor-pointer active:scale-[0.97] transition-transform overflow-hidden">
+                  <div className="w-20 h-20 bg-da-depotBg rounded-full flex items-center justify-center text-da-depotBlue shrink-0 overflow-hidden border-2 border-da-depotBlue/20 mb-2">
+                    {partner.image_url ? <img src={partner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={36} />}
                   </div>
-                  <h3 className="font-bold text-[15px] text-da-textDark truncate w-full leading-tight">{partner.name}</h3>
-                  <p className="text-[11px] font-bold text-da-depotBlue truncate w-full mt-0.5">{partner.position ? labelBn(partner.position) : (partner.address || 'পদ দেওয়া হয়নি')}</p>
-                  <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-0.5 rounded-full border border-da-depotBlue/20 mt-1.5 flex items-center gap-1">
-                    <Percent size={12} /> {percentText(m.ratioPercent)} মূলধন-অনুপাত
-                  </span>
-                  <div className="w-full mt-1.5 pt-1.5 border-t border-da-cardBorder/60 flex flex-col gap-0.5 bg-white/60 rounded-lg px-1.5 py-1">
-                    <div className="flex justify-between items-center w-full">
-                      <span className="text-[11px] text-da-textMuted font-bold">মূলধন:</span>
-                      <span className="text-[11px] font-bold text-da-textDark">{moneyText(m.capital)}</span>
+                  <h3 className="font-bold text-[15px] text-da-textDark w-full leading-snug break-words">{partner.name}</h3>
+                  <p className="text-[11px] font-bold text-da-depotBlue w-full mt-0.5 break-words flex items-center justify-center gap-1.5 flex-wrap">
+                    <span>{partner.position ? labelBn(partner.position) : 'পদ দেওয়া হয়নি'}</span>
+                    <span className="text-[10px] font-black bg-da-depotBg border border-da-depotBlue/25 text-da-depotBlue rounded-full px-1.5 py-px leading-tight">{percentText(m.ratioPercent)}</span>
+                  </p>
+                  <div className="w-full mt-3 pt-2.5 border-t border-da-cardBorder/60 flex flex-col gap-1.5">
+                    <div className="flex justify-between items-center w-full gap-2">
+                      <span className="text-[11px] text-da-textMuted font-bold shrink-0">মূলধন</span>
+                      <span className="text-[13px] font-bold text-da-textDark truncate">{moneyText(m.capital)}</span>
                     </div>
-                    <div className="flex justify-between items-center w-full">
-                      <span className="text-[11px] text-da-textMuted font-bold">{modeLabel} মোডের লাভের ভাগ:</span>
-                      <span className={`text-[11px] font-bold ${m.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(m.profitShare)}</span>
-                    </div>
-                    <div className="flex justify-between items-center w-full">
-                      <span className="text-[11px] text-da-textMuted font-bold">ব্যালান্স ({modeLabel} লাভসহ):</span>
-                      <span className={`text-[13px] font-black ${m.balance >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(m.balance)}</span>
+                    <div className="flex justify-between items-center w-full gap-2">
+                      <span className="text-[11px] text-da-textMuted font-bold shrink-0">ব্যালান্স</span>
+                      <span className={`text-[15px] font-black truncate ${m.balance >= 0 ? 'text-da-greenDeep' : 'text-da-red'}`}>{moneyText(m.balance)}</span>
                     </div>
                   </div>
                 </div>
@@ -1669,10 +1725,10 @@ export default function PartnersPage({ onBack }: Props) {
 
       {/* মডাল: পার্টনার প্রোফাইল ও লেজার */}
       {isDetailsModalOpen && selectedPartner && selectedMetrics && (
-        <div className="fixed inset-0 bg-black/60 z-[100] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-da-depotBg w-full h-[92dvh] sm:h-auto sm:max-h-[92vh] sm:max-w-md lg:max-w-2xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+        <div className="fixed inset-0 bg-da-depotBg z-[100]">
+          <div className="bg-da-depotBg w-full h-[100dvh] overflow-hidden flex flex-col animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-4 text-white shrink-0">
-              <div className="flex items-center gap-3">
+              <div className="max-w-3xl mx-auto w-full flex items-center gap-3">
                 <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center overflow-hidden shrink-0">
                   {selectedPartner.image_url ? <img src={selectedPartner.image_url} alt="" className="w-full h-full object-cover" /> : <UserPlus size={24} />}
                 </div>
@@ -1690,25 +1746,30 @@ export default function PartnersPage({ onBack }: Props) {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
+            <div className="flex-1 overflow-y-auto p-3">
+             <div className="max-w-3xl mx-auto w-full flex flex-col gap-2">
               <div className="bg-white rounded-xl p-3 border border-da-cardBorder shadow-sm">
                 <div className="flex justify-between items-start gap-2">
                   <div>
                     <p className="text-[11px] font-bold text-da-textMuted mb-0.5">বর্তমান ব্যালান্স ({modeLabel} মোডের লাভসহ)</p>
-                    <p className={`font-black text-xl ${selectedMetrics.balance >= 0 ? 'text-da-depotBlue' : 'text-da-red'}`}>{moneyText(selectedMetrics.balance)}</p>
+                    <p className={`font-black text-[26px] leading-tight ${selectedMetrics.balance >= 0 ? 'text-da-depotBlue' : 'text-da-red'}`}>{moneyText(selectedMetrics.balance)}</p>
                   </div>
                   <span className="text-[11px] font-bold text-da-depotBlue bg-da-depotBlue/10 px-2.5 py-1 rounded-full border border-da-depotBlue/20 flex items-center gap-1">
                     <Percent size={12} /> {percentText(selectedMetrics.ratioPercent)}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-x-3 gap-y-1 mt-2 text-[11px] font-bold">
-                  <span className="text-da-textMuted">প্রারম্ভিক মূলধন</span><span className="text-right">{moneyText(selectedMetrics.initialCapital)}</span>
-                  <span className="text-da-textMuted">পরবর্তী বিনিয়োগ</span><span className="text-right">{moneyText(selectedMetrics.investmentTotal)}</span>
                   <span className="text-da-textMuted">মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.capital)}</span>
-                  <span className="text-da-textMuted">এই মোডের সবার মোট মূলধন</span><span className="text-right">{moneyText(selectedMetrics.totalCapital)}</span>
-                  <span className="text-da-textMuted">মোট ব্যবসায়িক লাভ ({modeLabel} মোড, সব সময়)</span><span className="text-right">{moneyText(totalBusinessProfit)}</span>
-                  <span className="text-da-textMuted">{modeLabel} মোডের লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
-                  <span className="text-da-textMuted">মোট উত্তোলন</span><span className="text-right text-da-red">{moneyText(selectedMetrics.withdrawalTotal)}</span>
+                  {selectedMetrics.profitShare !== 0 && (
+                    <>
+                      <span className="text-da-textMuted">{modeLabel} মোডের লাভের ভাগ</span><span className={`text-right ${selectedMetrics.profitShare >= 0 ? 'text-green-600' : 'text-da-red'}`}>{moneyText(selectedMetrics.profitShare)}</span>
+                    </>
+                  )}
+                  {selectedMetrics.withdrawalTotal !== 0 && (
+                    <>
+                      <span className="text-da-textMuted">মোট উত্তোলন</span><span className="text-right text-da-red">{moneyText(selectedMetrics.withdrawalTotal)}</span>
+                    </>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 mt-1.5">
                   <span className="text-[11px] font-bold text-da-textMuted">হিসাবের বিবরণ</span>
@@ -1793,11 +1854,14 @@ export default function PartnersPage({ onBack }: Props) {
                   </div>
                 ))
               )}
+             </div>
             </div>
 
-            <div className="p-3 bg-white border-t flex gap-2 shrink-0">
-              <button onClick={() => openTxModal('withdrawal')} className="flex-1 bg-white border border-da-red text-da-red py-2.5 rounded-xl font-bold shadow-sm text-sm flex justify-center items-center gap-1"><TrendingDown size={16} /> টাকা উত্তোলন</button>
-              <button onClick={() => openTxModal('investment')} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1"><TrendingUp size={16} /> নতুন বিনিয়োগ</button>
+            <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t shrink-0">
+              <div className="max-w-3xl mx-auto w-full flex gap-2">
+                <button onClick={() => openTxModal('withdrawal')} className="flex-1 bg-white border border-da-red text-da-red py-2.5 rounded-xl font-bold shadow-sm text-sm flex justify-center items-center gap-1"><TrendingDown size={16} /> টাকা উত্তোলন</button>
+                <button onClick={() => openTxModal('investment')} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold shadow-md text-sm flex justify-center items-center gap-1"><TrendingUp size={16} /> নতুন বিনিয়োগ</button>
+              </div>
             </div>
           </div>
         </div>
@@ -2146,7 +2210,7 @@ export default function PartnersPage({ onBack }: Props) {
       {/* মডাল: পার্টনার ডকুমেন্ট */}
       {documentSnapshot && documentMetrics && (
         <div className="fixed inset-0 bg-black/70 z-[140] flex justify-center items-end sm:items-center backdrop-blur-sm">
-          <div className="bg-white w-full h-[94dvh] sm:h-auto sm:max-h-[94vh] sm:max-w-4xl sm:rounded-2xl rounded-t-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
+          <div className="bg-white w-full h-[100dvh] sm:h-auto sm:max-h-[94vh] sm:max-w-4xl sm:rounded-2xl overflow-hidden flex flex-col shadow-2xl animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-3 text-white shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-bold text-sm flex items-center gap-2 min-w-0">
@@ -2185,8 +2249,8 @@ export default function PartnersPage({ onBack }: Props) {
               )}
               <InfoTip text="আইডি কার্ডে সামনে ও পেছনে — দুই পাশই একসাথে আসে; ডিজাইন ১ বা ২ বেছে PDF/PNG/শেয়ার করুন, প্রিন্ট করে দুই পাশ মিলিয়ে বুকে লাগানো যাবে। শেয়ার বোতামে ডিভাইস সাপোর্ট করলে ফাইল শেয়ার হবে, না হলে ওই ফরম্যাটেই (PDF/PNG) ডাউনলোড হবে। WhatsApp-এ অ্যাপ নিজে পাঠায় না — তৈরি বার্তাসহ WhatsApp খুলবে।" />
             </div>
-            <div className="flex-1 overflow-auto bg-slate-100 p-2 sm:p-4">
-              <div className={`mx-auto shadow-md ${docView === 'document' ? 'w-[794px] max-w-none' : 'w-full max-w-[760px]'}`}>
+            <div className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-100 p-2 sm:p-4">
+              <FitToScreen naturalWidth={docView === 'document' ? 794 : 640}>
                 {docView === 'idcard' ? (
                   <PartnerIdCard partner={documentSnapshot.partner} businessName={businessName} businessLogo={businessLogo} design={idCardDesign} docRef={documentRef} />
                 ) : (
@@ -2201,7 +2265,7 @@ export default function PartnersPage({ onBack }: Props) {
                   docRef={documentRef}
                 />
                 )}
-              </div>
+              </FitToScreen>
             </div>
           </div>
         </div>

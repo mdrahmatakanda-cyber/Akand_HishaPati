@@ -5,9 +5,9 @@ import {
   Clock, CheckCircle2, AlertTriangle,
   Image as ImageIcon, FileText, Edit3,
   Map, Table, Users, Shield, Trash2,
-  ChevronDown, ChevronRight, CheckSquare, Square, UserPlus, ExternalLink
+  ChevronDown, ChevronRight, CheckSquare, Square, UserPlus, ExternalLink, BadgeCheck, MessageCircle
 } from 'lucide-react';
-import { toBangla, toMoney, formatMoney, formatDate, friendlyErrorMessage, roleLabelBn, commissionTypeLabelBn, labelBn } from '../../lib/utils';
+import { toBangla, toMoney, formatMoney, formatDate, friendlyErrorMessage, roleLabelBn, commissionTypeLabelBn, labelBn, normalizeWaNumber } from '../../lib/utils';
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -17,6 +17,7 @@ import { PersonPhotoField, DocumentFilesField, NidScanField } from '../../compon
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import { PageHeader, InfoTip } from '../../components/ui';
+import PersonCardDocumentModal, { personIdNumber } from '../../components/PersonCardDocument';
 
 interface Props {
   onBack: () => void;
@@ -60,6 +61,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [officerDocView, setOfficerDocView] = useState<null | 'document' | 'idcard'>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteTxTarget, setDeleteTxTarget] = useState<any>(null);
@@ -556,7 +558,11 @@ export default function DepotOfficerPage({ onBack }: Props) {
               {selectedOfficer.nid && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><Hash size={12}/> এনআইডি: {selectedOfficer.nid}</p>}
               {selectedOfficer.address && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><MapPin size={12}/> {selectedOfficer.address}</p>}
               {selectedOfficer.area && <p className="text-xs text-da-textMuted flex items-center gap-1 mt-1"><MapPin size={12}/> {selectedOfficer.area}</p>}
-              <button onClick={() => openProfileModal(selectedOfficer, undefined, true)} className="mt-3 bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition"><Edit3 size={14}/> সম্পাদনা করুন</button>
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <button onClick={() => openProfileModal(selectedOfficer, undefined, true)} className="bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition"><Edit3 size={14}/> সম্পাদনা করুন</button>
+                <button onClick={() => setOfficerDocView('document')} className="bg-da-depotNavy text-white px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition"><FileText size={14}/> ডকুমেন্ট দেখুন</button>
+                <button onClick={() => setOfficerDocView('idcard')} className="bg-da-depotBlue text-white px-4 py-2 rounded-lg font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition"><BadgeCheck size={14}/> আইডি কার্ড</button>
+              </div>
               
               <div className="w-full mt-3 pt-3 border-t border-da-cardBorder grid grid-cols-2 lg:grid-cols-3 gap-2">
                 <div className="bg-da-depotBg rounded-lg p-2 flex flex-col items-center border border-da-cardBorder">
@@ -696,8 +702,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
 
       {/* Profile Modal (View & Edit & Delete) */}
       {isProfileModalOpen && selectedOfficer && (
-        <div className="fixed inset-0 bg-black/60 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200 max-h-[90dvh] flex flex-col">
+        <div className="fixed inset-0 bg-da-depotBg z-[100]">
+          <div className="bg-white w-full h-[100dvh] overflow-hidden flex flex-col animate-in slide-in-from-bottom duration-300">
             <div className="bg-da-depotNavy p-3 flex justify-between items-center text-white shrink-0">
               <h2 className="font-bold text-sm flex items-center gap-2"><User size={16}/> অফিসার প্রোফাইল <span className="text-[11px] font-bold text-white/75">(সারসংক্ষেপ)</span></h2>
               <div className="flex items-center gap-2">
@@ -715,6 +721,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
             </div>
             
             <div className="p-5 flex flex-col items-center overflow-y-auto">
+             <div className="max-w-3xl mx-auto w-full flex flex-col items-center">
               
               <div onClick={() => isEditingProfile && editImageInputRef.current?.click()} className="w-24 h-24 bg-da-depotBg rounded-full flex items-center justify-center text-da-depotBlue mb-3 border-4 border-da-depotNavy/10 overflow-hidden shadow-inner relative group cursor-pointer">
                 {editOfficerImage ? <img src={URL.createObjectURL(editOfficerImage)} alt="" className="w-full h-full object-cover" /> : selectedOfficer.image_url ? <img src={selectedOfficer.image_url} alt={selectedOfficer.name} className="w-full h-full object-cover" /> : <User size={48} />}
@@ -725,6 +732,11 @@ export default function DepotOfficerPage({ onBack }: Props) {
               {!isEditingProfile ? (
                 <>
                   <h2 className="font-black text-xl text-da-textDark">{selectedOfficer.name}</h2>
+                  <div className="w-full grid grid-cols-3 gap-2 mt-3">
+                    <button onClick={() => setOfficerDocView('document')} className="bg-da-depotNavy text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><FileText size={14}/> ডকুমেন্ট</button>
+                    <button onClick={() => setOfficerDocView('idcard')} className="bg-da-depotBlue text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><BadgeCheck size={14}/> আইডি কার্ড</button>
+                    <button onClick={() => { const n = normalizeWaNumber(selectedOfficer.phone); if (n) window.open(`https://wa.me/${n}`, '_blank'); else showToast('মোবাইল নম্বর দেওয়া হয়নি — WhatsApp পাঠানো যাবে না', 'error'); }} className="bg-green-600 text-white py-2 rounded-lg font-bold text-xs flex justify-center items-center gap-1.5 active:scale-95 transition"><MessageCircle size={14}/> WhatsApp</button>
+                  </div>
                   <div className="w-full mt-5 flex flex-col gap-3">
                     <div className="flex items-center gap-3 bg-da-depotBg p-3 rounded-lg border border-da-cardBorder">
                       <Phone className="text-da-depotNavy" size={18} />
@@ -836,9 +848,11 @@ export default function DepotOfficerPage({ onBack }: Props) {
                     onRemoveExisting={d => setRemovedOfficerDocs(prev => [...prev, d])} />
                 </div>
               )}
+             </div>
             </div>
 
-            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
+            <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-da-cardBorder bg-da-depotBg shrink-0">
+             <div className="max-w-3xl mx-auto w-full flex gap-2">
               {isEditingProfile ? (
                 <>
                 <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
@@ -849,6 +863,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
               ) : (
                 <button onClick={() => setIsProfileModalOpen(false)} className="w-full bg-da-depotNavy text-white py-2.5 rounded-xl font-bold shadow-md">বন্ধ করুন</button>
               )}
+             </div>
             </div>
           </div>
         </div>
@@ -1017,6 +1032,51 @@ export default function DepotOfficerPage({ onBack }: Props) {
         </div>
       )}
 
+      {officerDocView && selectedOfficer && (
+        <PersonCardDocumentModal
+          title={`অফিসার ডকুমেন্ট — ${selectedOfficer.name}`}
+          docTitle="অফিসার ডকুমেন্ট"
+          cardTitle="অফিসার আইডি কার্ড • ডিপো"
+          footerLabel="ডিপো অফিসার"
+          subtitle="অফিসারের বিবরণী • ডিপো মোড"
+          businessName={activeBusiness?.name || (isDemoMode ? 'ডেমো ব্যবসা' : '')}
+          businessLogo={(activeBusiness as any)?.logo_url || null}
+          initialView={officerDocView}
+          fileBase="officer"
+          onClose={() => setOfficerDocView(null)}
+          person={{
+            name: selectedOfficer.name || '',
+            position: selectedOfficer.designation ? labelBn(selectedOfficer.designation) : 'অফিসার',
+            positionEn: selectedOfficer.designation && /^[A-Za-z]/.test(selectedOfficer.designation) ? selectedOfficer.designation : 'Officer',
+            photoUrl: selectedOfficer.image_url || null,
+            idNumber: personIdNumber('OFC', selectedOfficer.id),
+            phone: selectedOfficer.phone || null,
+            rows: [
+              { label: 'এনআইডি নম্বর', value: selectedOfficer.nid },
+              { label: 'মোবাইল নম্বর ১', value: selectedOfficer.phone },
+              ...(selectedOfficer.phone_2 ? [{ label: 'মোবাইল নম্বর ২', value: selectedOfficer.phone_2 }] : []),
+              { label: 'ইমেইল', value: selectedOfficer.email },
+              { label: 'ঠিকানা', value: selectedOfficer.address },
+              { label: 'এলাকা / রুট', value: selectedOfficer.area },
+            ],
+            expiry: selectedOfficer.card_expiry || null,
+            signatureUrl: selectedOfficer.director_signature_url || null,
+          }}
+          sections={[
+            {
+              title: 'কাজের তথ্য',
+              rows: [
+                { label: 'পদবী', value: selectedOfficer.designation ? labelBn(selectedOfficer.designation) : null },
+                { label: 'রোল', value: roleLabelBn(selectedOfficer.role) },
+                { label: 'স্ট্যাটাস', value: selectedOfficer.status === 'Active' ? 'সক্রিয়' : selectedOfficer.status === 'Inactive' ? 'নিষ্ক্রিয়' : selectedOfficer.status },
+                { label: 'এলাকা / রুট', value: selectedOfficer.area },
+                { label: 'মাসিক টার্গেট', value: `৳${formatMoney(selectedOfficer.target_amount || 0)}` },
+                { label: 'কমিশন', value: `${toBangla(selectedOfficer.commission_rate || 0)}% (${commissionTypeLabelBn(selectedOfficer.commission_type)})` },
+              ],
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

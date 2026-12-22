@@ -23,6 +23,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoDashboardStatsFor } from '../lib/demoData';
 import { getDemoIdentity } from '../lib/access';
+import DraggableIconGrid, { type DraggableIconItem } from '../components/DraggableIconGrid';
 
 type TimePeriod = 'TODAY' | 'WEEK' | 'MONTH';
 
@@ -45,7 +46,13 @@ function loadHiddenCards(): string[] {
   try {
     const raw = localStorage.getItem(DASHBOARD_HIDDEN_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    // দোকান ড্যাশবোর্ড এখন দুই ভাগ (খাতা সমূহ ও ব্যবসার জন্য):
+    // পুরনো তিন ভাগের 'business'/'others' পুরো-বিভাগ পছন্দ আর
+    // প্রযোজ্য নয় — আইকনভিত্তিক লুকানো পছন্দ আগের মতোই থাকবে,
+    // কোনো অপশন হারাবে না।
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x !== 'business' && x !== 'others')
+      : [];
   } catch { return []; }
 }
 
@@ -97,20 +104,17 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
       ],
     },
     {
+      // দুই ভাগের সাজানো: আগের "অন্যান্য ফিচার"-এর আইকনগুলো এখন
+      // "ব্যবসার জন্য" বিভাগেই — কোনো অপশন হারায়নি, key আগেরই
+      // থাকায় লুকানো পছন্দও আগের মতো কাজ করে।
       title: 'ব্যবসার জন্য',
       items: [
-        { key: 'business', label: 'পুরো বিভাগ' },
+        { key: 'business_merged', label: 'পুরো বিভাগ' },
         { key: 'business.contacts', label: 'যোগাযোগ' },
         { key: 'business.product_list', label: 'প্রোডাক্ট লিস্ট' },
         { key: 'business.stock', label: 'স্টকের হিসাব' },
         { key: 'business.reports', label: 'দোকান রিপোর্ট' },
         { key: 'business.partners', label: 'পার্টনার' },
-      ],
-    },
-    {
-      title: 'অন্যান্য ফিচার',
-      items: [
-        { key: 'others', label: 'পুরো বিভাগ' },
         { key: 'others.cashbox', label: 'ক্যাশবক্স' },
         { key: 'others.loans', label: 'ঋণ' },
         { key: 'others.marketing', label: 'মার্কেটিং' },
@@ -190,11 +194,35 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
   }, [isDemoMode, demoVersion, selectedPeriod, activeBusiness?.id, statsReloadKey]);
 
   const isSectionVisible = (_sectionKey: string) => {
-    // দোকান ড্যাশবোর্ডের ৩ বিভাগ লক করা সাজানো — পুরনো সেভ করা
+    // দোকান ড্যাশবোর্ডের ২ বিভাগ লক করা সাজানো — পুরনো সেভ করা
     // modeConfig দিয়ে কোনো বিভাগ হারিয়ে যাবে না।
     void modeConfig; void currentMode;
     return true;
   };
+
+  // আইকন তালিকা: লম্বা চাপে ধরে টেনে সাজানো যায় (DraggableIconGrid),
+  // সাজানো ক্রম ডিভাইসে সংরক্ষিত থাকে।
+  const iconItem = (key: string, content: React.ReactNode): DraggableIconItem | null =>
+    isShown(key) ? { key, content } : null;
+  const khataItems: DraggableIconItem[] = [
+    iconItem('khata.purchase_khata', <GridFeatureButton title="ক্রয়ের খাতা" icon={ShoppingBasket} color="#1565C0" onClick={() => onNavigate('purchase_khata')} />),
+    iconItem('khata.sale_khata', <GridFeatureButton title="বিক্রির খাতা" icon={BadgeDollarSign} color="#0A2540" onClick={() => onNavigate('sale_khata')} />),
+    iconItem('khata.due_khata', <GridFeatureButton title="বাকির খাতা" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('due_khata')} />),
+    iconItem('khata.expense_khata', <GridFeatureButton title="খরচের খাতা" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />),
+  ].filter((x): x is DraggableIconItem => !!x);
+  const businessItems: DraggableIconItem[] = [
+    iconItem('business.contacts', <GridFeatureButton title="যোগাযোগ" icon={Contact} color="#1565C0" onClick={() => onNavigate('contacts')} />),
+    iconItem('business.product_list', <GridFeatureButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />),
+    iconItem('business.stock', <GridFeatureButton title="স্টকের হিসাব" icon={ClipboardList} color="#0A2540" onClick={() => onNavigate('stock')} />),
+    iconItem('business.reports', <GridFeatureButton title="দোকান রিপোর্ট" icon={TrendingUp} color="#1E88E5" onClick={() => onNavigate('reports')} />),
+    iconItem('business.partners', <GridFeatureButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />),
+    iconItem('others.cashbox', <GridFeatureButton title="ক্যাশবক্স" icon={WalletCards} color="#0E3A5D" onClick={() => onNavigate('cashbox')} />),
+    iconItem('others.loans', <GridFeatureButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />),
+    iconItem('others.marketing', <GridFeatureButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />),
+    iconItem('others.expired', <GridFeatureButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />),
+    ...(showAppAccess ? [iconItem('others.app_access', <GridFeatureButton title="অ্যাপ অ্যাক্সেস" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('app_access')} />)] : []),
+    iconItem('others.warranty', <GridFeatureButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('warranty')} />),
+  ].filter((x): x is DraggableIconItem => !!x);
 
 
   const prefix = selectedPeriod === 'TODAY' ? 'আজকের' : selectedPeriod === 'WEEK' ? 'সাপ্তাহিক' : 'এই মাসের';
@@ -364,36 +392,25 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
         {/* ৪. স্লাইডার — আলাদা component, interval-এ পুরো পেজ re-render হয় না */}
         {isShown('banner') && <BannerSlider onNavigate={onNavigate} showAppAccess={showAppAccess} />}
 
-        {/* ================= ৫. বিভাগ ১: খাতা সমূহ ================= */}
-        {isSectionVisible('khata') && isShown('khata') && ['khata.purchase_khata', 'khata.sale_khata', 'khata.due_khata', 'khata.expense_khata'].some(isShown) && (
+        {/* ================= বিভাগ ১: খাতা সমূহ ================= */}
+        {isSectionVisible('khata') && isShown('khata') && khataItems.length > 0 && (
           <DepartmentSection title="খাতা সমূহ">
-            {isShown('khata.purchase_khata') && <GridFeatureButton title="ক্রয়ের খাতা" icon={ShoppingBasket} color="#1565C0" onClick={() => onNavigate('purchase_khata')} />}
-            {isShown('khata.sale_khata') && <GridFeatureButton title="বিক্রির খাতা" icon={BadgeDollarSign} color="#0A2540" onClick={() => onNavigate('sale_khata')} />}
-            {isShown('khata.due_khata') && <GridFeatureButton title="বাকির খাতা" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('due_khata')} />}
-            {isShown('khata.expense_khata') && <GridFeatureButton title="খরচের খাতা" icon={Banknote} color="#D32F2F" onClick={() => onNavigate('expense_khata')} />}
+            <DraggableIconGrid
+              storageKey="dashboard_order_shop_khata_v1"
+              items={khataItems}
+              className="p-3 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-4 gap-x-1 bg-gradient-to-b from-white to-da-depotBg"
+            />
           </DepartmentSection>
         )}
 
-        {/* ================= ৬. বিভাগ ২: ব্যবসার জন্য ================= */}
-        {isSectionVisible('business') && isShown('business') && ['business.contacts', 'business.product_list', 'business.stock', 'business.reports', 'business.partners'].some(isShown) && (
+        {/* ================= বিভাগ ২: ব্যবসার জন্য (অন্যান্য ফিচারসহ) ================= */}
+        {isSectionVisible('business') && isShown('business_merged') && businessItems.length > 0 && (
           <DepartmentSection title="ব্যবসার জন্য">
-            {isShown('business.contacts') && <GridFeatureButton title="যোগাযোগ" icon={Contact} color="#1565C0" onClick={() => onNavigate('contacts')} />}
-            {isShown('business.product_list') && <GridFeatureButton title="প্রোডাক্ট লিস্ট" icon={PackageSearch} color="#0B2F6B" onClick={() => onNavigate('product_list')} />}
-            {isShown('business.stock') && <GridFeatureButton title="স্টকের হিসাব" icon={ClipboardList} color="#0A2540" onClick={() => onNavigate('stock')} />}
-            {isShown('business.reports') && <GridFeatureButton title="দোকান রিপোর্ট" icon={TrendingUp} color="#1E88E5" onClick={() => onNavigate('reports')} />}
-            {isShown('business.partners') && <GridFeatureButton title="পার্টনার" icon={Handshake} color="#1565C0" onClick={() => onNavigate('partners')} />}
-          </DepartmentSection>
-        )}
-
-        {/* ================= ৮. বিভাগ ৪: অন্যান্য ফিচার ================= */}
-        {isSectionVisible('others') && isShown('others') && (['others.cashbox', 'others.loans', 'others.marketing', 'others.expired', 'others.warranty'].some(isShown) || (showAppAccess && isShown('others.app_access'))) && (
-          <DepartmentSection title="অন্যান্য ফিচার">
-            {isShown('others.cashbox') && <GridFeatureButton title="ক্যাশবক্স" icon={WalletCards} color="#0E3A5D" onClick={() => onNavigate('cashbox')} />}
-            {isShown('others.loans') && <GridFeatureButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />}
-            {isShown('others.marketing') && <GridFeatureButton title="মার্কেটিং" icon={Megaphone} color="#1E88E5" onClick={() => onNavigate('marketing')} />}
-            {isShown('others.expired') && <GridFeatureButton title="মেয়াদোত্তীর্ণ" icon={Hourglass} color="#E53935" onClick={() => onNavigate('expired')} />}
-            {showAppAccess && isShown('others.app_access') && <GridFeatureButton title="অ্যাপ অ্যাক্সেস" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('app_access')} />}
-            {isShown('others.warranty') && <GridFeatureButton title="ওয়ারেন্টি" icon={ShieldCheck} color="#0A2540" onClick={() => onNavigate('warranty')} />}
+            <DraggableIconGrid
+              storageKey="dashboard_order_shop_business_v1"
+              items={businessItems}
+              className="p-3 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-4 gap-x-1 bg-gradient-to-b from-white to-da-depotBg"
+            />
           </DepartmentSection>
         )}
 
@@ -525,9 +542,7 @@ function DepartmentSection({ title, children }: { title: string; children: React
         <div className="w-1.5 h-4 bg-gradient-to-b from-da-depotNavy to-da-depotBlue rounded-full"></div>
         <h3 className="font-bold text-[12px] text-da-textDark">{title}</h3>
       </div>
-      <div className="p-3 grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-y-4 gap-x-1 bg-gradient-to-b from-white to-da-depotBg">
-        {children}
-      </div>
+      {children}
     </div>
   );
 }

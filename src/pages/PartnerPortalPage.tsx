@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { Loader2, LogOut, Lock, Send, Wallet, TrendingUp, CalendarDays, Boxes, HandCoins } from 'lucide-react';
+import { Loader2, LogOut, Lock, Send, Wallet, TrendingUp, CalendarDays, Boxes, HandCoins, Store, Warehouse } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -38,12 +38,13 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
 
 export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
   const { isDemoMode, demoVersion } = useAppContext();
-  const { activeBusiness, staffMember, signOut } = useAuth();
+  const { activeBusiness, businesses, staffMember, signOut, switchBusiness } = useAuth();
   const [real, setReal] = useState<any>(null);
   const [loading, setLoading] = useState(!isDemoMode);
   const [error, setError] = useState('');
   const [form, setForm] = useState({ amount: '', payment_method: 'cash', bank_name: '', note: '', date: localDateStr() });
   const [saving, setSaving] = useState(false);
+  const [demoModeTick, setDemoModeTick] = useState(0);
 
   const loadReal = useCallback(async () => {
     if (isDemoMode) return;
@@ -109,7 +110,7 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
       permissions: staff.permissions || {},
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isDemoMode, demoVersion]);
+  }, [isDemoMode, demoVersion, demoModeTick]);
 
   const data: any = isDemoMode ? demo : real;
   const staff: any = isDemoMode ? demo?.staff : staffMember;
@@ -171,10 +172,36 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg flex flex-col overflow-hidden">
-      <PageHeader title="আমার পার্টনার হিসাব" subtitle={`${data.partner.name} — ${modeLabel} মোড`} onBack={onBack}
+      <PageHeader title="আমার পার্টনার হিসাব" subtitle={`${data.partner.name} — ${modeLabel} মোড`} mode={(data.isDepot ?? data.business?.type === 'depot') ? 'depot' : 'shop'} onBack={onBack}
         right={<button onClick={signOut} aria-label="লগআউট" className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20"><LogOut size={18} /></button>} />
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24 w-full max-w-3xl mx-auto">
-        <InfoTip text={`আপনি শুধু নিজের হিসাব আর ${modeLabel} মোডের সামষ্টিক হিসাব দেখতে পাবেন — অন্য মোডের বা অন্য পার্টনারের ব্যক্তিগত হিসাব নয়।`} />
+        <InfoTip text={`আপনি শুধু নিজের হিসাব আর ${modeLabel} মোডের সামষ্টিক হিসাব দেখতে পাবেন — অন্য পার্টনারের ব্যক্তিগত হিসাব নয়।`} />
+        {(() => {
+          // দুই মোডেই পার্টনার হলে মোড বদলের বোতাম — এক অ্যাকাউন্টেই
+          // দুই দিকের হিসাব; এক মোডের পার্টনার হলে বোতামই আসবে না।
+          const demoBoth = isDemoMode && getDemoIdentity() === 'partner-both';
+          const shopBiz = businesses.find(b => b.type === 'shop');
+          const depotBiz = businesses.find(b => b.type === 'depot');
+          if (!demoBoth && !(shopBiz && depotBiz)) return null;
+          const current = modeLabel === 'ডিপো' ? 'depot' : 'shop';
+          const go = async (mode: 'shop' | 'depot') => {
+            if (mode === current) return;
+            try { localStorage.setItem('appMode', mode); } catch { /* ignore */ }
+            if (isDemoMode) { setDemoModeTick(t => t + 1); return; }
+            const target = mode === 'depot' ? depotBiz : shopBiz;
+            if (target) await switchBusiness(target.id);
+          };
+          return (
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => go('shop')} className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 font-bold transition active:scale-95 ${current === 'shop' ? 'border-da-depotBlue bg-da-depotBlue text-white shadow-md' : 'border-gray-200 bg-white text-gray-600'}`}>
+                <Store size={18} /> দোকান মোড
+              </button>
+              <button onClick={() => go('depot')} className={`flex items-center justify-center gap-2 py-2.5 rounded-xl border-2 font-bold transition active:scale-95 ${current === 'depot' ? 'border-da-depotBlue bg-da-depotBlue text-white shadow-md' : 'border-gray-200 bg-white text-gray-600'}`}>
+                <Warehouse size={18} /> ডিপো মোড
+              </button>
+            </div>
+          );
+        })()}
 
         {can('partner_own') ? (
           <Card title="আমার মূলধন ও ব্যালান্স">

@@ -70,14 +70,14 @@ export function isMissingAccessTable(error: any): boolean {
 // ডেমো মোডে মালিক হিসেবে ঢুকে পরিচয় বদলে ডেমো পার্টনার/অফিসার/
 // ম্যানেজার হিসেবে পুরো ব্যবস্থা পরীক্ষা করা যায়। আসল হিসাবে এর
 // কোনো প্রভাব নেই (শুধু ডেমো store + localStorage)।
-export type DemoIdentity = 'owner' | 'partner-depot' | 'partner-shop' | 'officer' | 'manager';
+export type DemoIdentity = 'owner' | 'partner-depot' | 'partner-shop' | 'partner-both' | 'officer' | 'manager';
 export const DEMO_IDENTITY_KEY = 'hisabpati-demo-identity';
 export const DEMO_IDENTITY_EVENT = 'hisabpati:demo-identity';
 
 export function getDemoIdentity(): DemoIdentity {
   try {
     const v = localStorage.getItem(DEMO_IDENTITY_KEY);
-    if (v === 'partner-depot' || v === 'partner-shop' || v === 'officer' || v === 'manager') return v;
+    if (v === 'partner-depot' || v === 'partner-shop' || v === 'partner-both' || v === 'officer' || v === 'manager') return v;
   } catch { /* ignore */ }
   return 'owner';
 }
@@ -88,8 +88,10 @@ export function setDemoIdentity(identity: DemoIdentity): void {
   // দোকান পার্টনার দোকানে — অন্য মোডের কিছু দেখা যাবে না।
   try {
     if (identity === 'partner-shop') localStorage.setItem('appMode', 'shop');
-    else if (identity !== 'owner') localStorage.setItem('appMode', 'depot');
-    localStorage.setItem('currentScreen', identity === 'partner-depot' || identity === 'partner-shop'
+    else if (identity !== 'owner' && identity !== 'partner-both') localStorage.setItem('appMode', 'depot');
+    // partner-both: একই অ্যাকাউন্ট দুই মোডের পার্টনার — বেছে নেওয়া
+    // মোডেই থাকবে, মোড বদলে অন্য মোডের হিসাবও দেখা যাবে।
+    localStorage.setItem('currentScreen', identity === 'partner-depot' || identity === 'partner-shop' || identity === 'partner-both'
       ? 'partner_portal' : identity === 'officer' ? 'officer_portal' : 'dashboard');
   } catch { /* ignore */ }
   window.dispatchEvent(new Event(DEMO_IDENTITY_EVENT));

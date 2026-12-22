@@ -83,9 +83,13 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
   // ধাপ ৪ (M-26): দুই পথ — 'invite' স্টাফ নিজে রেজিস্টার করে pending হবে;
   // 'create' দ্বিতীয় Supabase client দিয়ে অ্যাকাউন্ট তৈরি, মালিকের সেশন অক্ষত।
   const [addMode, setAddMode] = useState<'invite' | 'create'>('invite');
-  const [newUser, setNewUser] = useState({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', officer_id: '', target_amount: '' });
+  const [newUser, setNewUser] = useState({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', partner_id_other: '', officer_id: '', target_amount: '' });
   // SQL ১৭: লগইনের সঙ্গে যুক্ত করার পার্টনার/অফিসার তালিকা (চলতি মোডেরই)
   const [linkPartners, setLinkPartners] = useState<any[]>([]);
+  // একই ব্যক্তি দুই মোডেই পার্টনার হলে অন্য মোডের পার্টনার তালিকা —
+  // এক অ্যাকাউন্টেই দুই মোড যুক্ত হবে, দুইবার লগইন লাগবে না।
+  const [linkPartnersOther, setLinkPartnersOther] = useState<any[]>([]);
+  const [otherBusinessId, setOtherBusinessId] = useState<string | null>(null);
   const [linkOfficers, setLinkOfficers] = useState<any[]>([]);
   const [targetDraft, setTargetDraft] = useState('');
   const [newRoleName, setNewRoleName] = useState('');
@@ -109,6 +113,8 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         setUsers(demoStaff);
         setRoles(demoRoleRows);
         setLinkPartners(demoPartners.filter((x: any) => (x.is_depot !== false) === isDepotBiz));
+        setLinkPartnersOther(demoPartners.filter((x: any) => (x.is_depot !== false) !== isDepotBiz));
+        setOtherBusinessId(isDepotBiz ? 'demo-shop' : 'demo-depot');
         setLinkOfficers(isDepotBiz ? demoOfficers : []);
         setPendingUsers([]);
         applyRoleData(demoRoleRows, 'OWNER');
@@ -131,6 +137,16 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           supabase.from('employees').select('id, name, phone, target_amount, commission_rate').eq('business_id', activeBusiness.id).is('deleted_at', null),
         ]);
         setLinkPartners(partnerRes.error ? [] : (partnerRes.data || []));
+        const otherBiz = businesses.find(b => b.id !== activeBusiness.id && ownedBusinessIds.includes(b.id)
+          && (b.type === 'depot') !== (activeBusiness.type === 'depot'));
+        setOtherBusinessId(otherBiz?.id || null);
+        if (otherBiz) {
+          const otherRes = await supabase.from('partners').select('id, name, phone, is_depot')
+            .eq('business_id', otherBiz.id).is('deleted_at', null);
+          setLinkPartnersOther(otherRes.error ? [] : (otherRes.data || []));
+        } else {
+          setLinkPartnersOther([]);
+        }
         setLinkOfficers(!isDepotBiz || officerRes.error ? [] : (officerRes.data || []));
         applyRoleData(roleRows, 'OWNER');
         setActiveRoleTab('OWNER');
@@ -172,7 +188,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
     } finally {
       setIsLoading(false);
     }
-  }, [isDemoMode, activeBusiness?.id, ownedBusinessIds.join(','), user?.id, applyRoleData]);
+  }, [isDemoMode, activeBusiness?.id, businesses.length, ownedBusinessIds.join(','), user?.id, applyRoleData]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -258,6 +274,38 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
       }
       return { error: new Error('staff_members-এ সেভ হয়নি'), stripped: [] as string[] };
     };
+    // দুই মোডের পার্টনার: একই অ্যাকাউন্ট অন্য মোডের ব্যবসাতেও যুক্ত —
+    // লগইনে যেই মোড বাছবে সেই মোডের পার্টনার হিসাব দেখবে।
+    const insertOtherModePartnerRow = async (status: string, userId: string | null) => {
+      if (roleUpper !== 'PARTNER' || !newUser.partner_id_other || !otherBusinessId) return;
+      if (isDemoMode) {
+        demoStaffMembers.unshift({
+          id: Date.now().toString() + '-other', is_depot: !isDepotBiz,
+          name: newUser.name.trim(), phone: newUser.phone.trim(), email: finalEmail,
+          status, join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
+          role: 'PARTNER', business_id: otherBusinessId,
+          partner_id: newUser.partner_id_other, officer_id: null, permissions: {},
+        } as any);
+        return;
+      }
+      const { data: existing } = await supabase.from('staff_members')
+        .select('id').eq('business_id', otherBusinessId).ilike('email', finalEmail).is('deleted_at', null);
+      if (existing && existing.length > 0) {
+        const upd: any = { partner_id: newUser.partner_id_other, role: 'PARTNER', status };
+        if (userId) upd.user_id = userId;
+        await supabase.from('staff_members').update(upd).eq('id', existing[0].id);
+        return;
+      }
+      const row: any = {
+        name: newUser.name.trim(), phone: newUser.phone.trim(), email: finalEmail,
+        join_date: newUser.joinDate || new Date().toISOString().split('T')[0],
+        role: 'PARTNER', status, business_id: otherBusinessId,
+        partner_id: newUser.partner_id_other, officer_id: null, permissions: {},
+      };
+      if (userId) row.user_id = userId;
+      const { error } = await insertStaffRow(row);
+      if (error) showToast('অন্য মোডের পার্টনার যোগসূত্র সেভ হয়নি: ' + error.message, 'error');
+    };
     const saveOfficerTarget = async () => {
       const amount = Math.round(Number(newUser.target_amount) || 0);
       if (roleUpper !== 'OFFICER' || !newUser.officer_id || amount <= 0) return;
@@ -289,6 +337,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           ...linkFields,
         };
         demoStaffMembers.unshift(userObj as any);
+        await insertOtherModePartnerRow(userObj.status, null);
         setUsers([...users, userObj]);
         await saveOfficerTarget();
         showToast(addMode === 'invite'
@@ -309,6 +358,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           ...linkFields,
         });
         if (staffErr) throw new Error('আমন্ত্রণ সেভ হয়নি: ' + staffErr.message);
+        await insertOtherModePartnerRow('Invited', null);
         if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
           showToast(SQL17_HINT + ' যোগসূত্র ছাড়া আমন্ত্রণ সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
         }
@@ -356,6 +406,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
         if (newUserId) staffRow.user_id = newUserId;
         const { error: staffErr, stripped } = await insertStaffRow(staffRow);
         if (staffErr) throw new Error('লগইন তৈরি হয়েছে, কিন্তু staff_members-এ এন্ট্রি হয়নি: ' + staffErr.message);
+        await insertOtherModePartnerRow(alreadyRegistered ? 'Active' : 'Pending', newUserId);
         if (stripped.some(k => k === 'partner_id' || k === 'officer_id')) {
           showToast(SQL17_HINT + ' যোগসূত্র ছাড়া লগইন সেভ হয়েছে — SQL চালিয়ে আবার যুক্ত করুন।', 'error');
         }
@@ -384,7 +435,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
             approved = Boolean(updated && updated.length > 0);
             if (approved) {
               await supabase.from('staff_members').update({ status: 'Active' })
-                .eq('business_id', activeBusiness?.id).eq('email', finalEmail);
+                .in('business_id', ownedBusinessIds.length ? ownedBusinessIds : [activeBusiness?.id]).eq('email', finalEmail);
             }
           }
           showToast(approved
@@ -397,7 +448,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
       }
 
       setView('list');
-      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', officer_id: '', target_amount: '' });
+      setNewUser({ name: '', phone: '', email: '', password: '', joinDate: '', role: 'MANAGER', partner_id: '', partner_id_other: '', officer_id: '', target_amount: '' });
     } catch (error: any) {
       showToast(error.message, 'error');
     } finally {
@@ -442,6 +493,12 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           ({ error: staffErr } = await supabase.from('staff_members').update({ status: 'Active' }).eq('id', matchedStaff.id));
         }
         if (staffErr) throw new Error('অনুমোদন হয়েছে, কিন্তু স্টাফ তালিকা সক্রিয় করা যায়নি: ' + staffErr.message);
+        // দুই মোডের পার্টনার: অন্য মোডের যোগসূত্রও একই অনুমোদনে সক্রিয়।
+        if (target.email && ownedBusinessIds.length > 0) {
+          await supabase.from('staff_members')
+            .update({ status: 'Active', user_id: target.id })
+            .in('business_id', ownedBusinessIds).ilike('email', normEmail(target.email)).is('deleted_at', null);
+        }
       } else {
         // প্রোফাইল সরাসরি ব্যবসায় যুক্ত ছিল — স্টাফ তালিকায় এন্ট্রি তৈরি
         const row: any = {
@@ -1110,6 +1167,16 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                         {linkPartners.map((x: any) => <option key={x.id} value={x.id}>{x.name}</option>)}
                       </select>
                       {linkPartners.length === 0 && <p className="text-[11px] text-amber-700 font-bold mt-1">চলতি মোডে কোনো পার্টনার নেই — আগে পার্টনার পাতা থেকে পার্টনার যোগ করুন।</p>}
+                      {linkPartnersOther.length > 0 && (
+                        <div className="mt-2">
+                          <label className="text-xs font-bold text-gray-700 mb-1 block">অন্য মোডের পার্টনার (ঐচ্ছিক)</label>
+                          <select value={newUser.partner_id_other} onChange={e => setNewUser({ ...newUser, partner_id_other: e.target.value })} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
+                            <option value="">শুধু এই মোডের পার্টনার</option>
+                            {linkPartnersOther.map((x: any) => <option key={x.id} value={x.id}>{x.name} ({isDepotBiz ? 'দোকান' : 'ডিপো'})</option>)}
+                          </select>
+                          <InfoTip text="একই ব্যক্তি দোকান ও ডিপো দুই মোডেই পার্টনার হলে এখানে অন্য মোডের পার্টনারটাও বেছে দিন — এক অ্যাকাউন্টেই দুই মোড যুক্ত থাকবে, লগইনে যেই মোড বাছবেন সেই মোডের হিসাব দেখবেন। দুটো আলাদা অ্যাকাউন্ট লাগবে না।" />
+                        </div>
+                      )}
                       <InfoTip text="পার্টনার লগইন করে শুধু নিজের মূলধন/লাভ/ব্যালান্স আর এই মোডের সামষ্টিক হিসাব দেখবেন; বিনিয়োগের আবেদন পেন্ডিং থাকবে, আপনার অনুমোদনেই হিসাবে উঠবে।" />
                     </div>
                   )}

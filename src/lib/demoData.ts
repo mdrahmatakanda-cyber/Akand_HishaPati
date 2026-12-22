@@ -2422,6 +2422,8 @@ function ensureDemoAccessStaff(): void {
   const rows: AnyRow[] = [
     { id: 's-partner-depot', is_depot: true, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p1', officer_id: null, phone: '01711223344', email: 'partner@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-depot', permissions: {} },
     { id: 's-partner-shop', is_depot: false, name: 'করিম মিয়া', role: 'PARTNER', partner_id: 'p2', officer_id: null, phone: '01811223344', email: 'partner-shop@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-shop', permissions: {} },
+    { id: 's-partner-both-depot', is_depot: true, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p1', officer_id: null, phone: '01711223344', email: 'partner-both@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-depot', permissions: {} },
+    { id: 's-partner-both-shop', is_depot: false, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p2', officer_id: null, phone: '01711223344', email: 'partner-both@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-shop', permissions: {} },
     { id: 's-officer', is_depot: true, name: 'রফিকুল ইসলাম', role: 'OFFICER', partner_id: null, officer_id: 'o1', phone: '01911000001', email: 'officer@demo.com', status: 'Active', join_date: '2026-05-15', business_id: 'demo-depot', permissions: {} },
   ];
   rows.forEach((r) => {
@@ -2445,6 +2447,13 @@ export function demoIdentityStaff(identity: string): AnyRow | undefined {
   ensureDemoAccessStaff();
   if (identity === 'partner-depot') return demoStaffById('s-partner-depot');
   if (identity === 'partner-shop') return demoStaffById('s-partner-shop');
+  if (identity === 'partner-both') {
+    // একই অ্যাকাউন্ট দুই মোডের পার্টনার: চলতি মোডের staff row-ই
+    // কার্যকর — লগইনে যেই মোড বাছবে সেই মোডের হিসাব দেখবে।
+    let mode = 'depot';
+    try { mode = localStorage.getItem('appMode') === 'shop' ? 'shop' : 'depot'; } catch { /* ignore */ }
+    return demoStaffById(mode === 'shop' ? 's-partner-both-shop' : 's-partner-both-depot');
+  }
   if (identity === 'officer') return demoStaffById('s-officer');
   if (identity === 'manager') return demoStaffMembers.find((s: any) => String(s.id) === 's4') as AnyRow;
   return demoStaffMembers.find((s: any) => String(s.id) === 's3') as AnyRow;

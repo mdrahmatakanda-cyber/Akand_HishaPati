@@ -165,6 +165,7 @@ function DemoBanner() {
           <option value="owner">মূল মালিক</option>
           <option value="partner-depot">ডিপো পার্টনার</option>
           <option value="partner-shop">দোকান পার্টনার</option>
+          <option value="partner-both">দুই মোডের পার্টনার</option>
           <option value="officer">অফিসার</option>
           <option value="manager">ম্যানেজার</option>
         </select>
@@ -404,7 +405,7 @@ function AppContent() {
       // মালিক/ম্যানেজার ঢুকলে আগের সেভ করা portal স্ক্রিনে আটকে থাকা নয়।
       setCurrentScreen('dashboard');
     }
-    if (isDemoMode && demoIdentity !== 'owner') {
+    if (isDemoMode && demoIdentity !== 'owner' && demoIdentity !== 'partner-both') {
       setCurrentMode(demoIdentity === 'partner-shop' ? 'shop' : 'depot');
     }
     if (!isDemoMode && (isPartnerUser || isOfficerUser) && activeBusiness?.type) {
@@ -495,8 +496,12 @@ function AppContent() {
   }, [currentMode, businesses, activeBusiness?.id, activeBusiness?.type]);
 
   const handleToggleMode = async () => {
-    // পার্টনার/অফিসার নিজের মোডেই থাকবেন — অন্য মোডে যাওয়ার পথ নেই।
-    if (isPartnerUser || isOfficerUser) return;
+    // পার্টনার/অফিসার নিজের মোডেই থাকবেন — তবে যেই পার্টনার দুই
+    // মোডেই পার্টনার, তিনি মোড বদলে দুই দিকের হিসাবই দেখতে পারবেন।
+    const partnerBothModes = isPartnerUser && (isDemoMode
+      ? demoIdentity === 'partner-both'
+      : businesses.some(b => b.type === 'shop') && businesses.some(b => b.type === 'depot'));
+    if ((isPartnerUser && !partnerBothModes) || isOfficerUser) return;
     if (currentMode === 'depot') {
       const shopBiz = businesses.find(b => b.type === 'shop');
       if (shopBiz && activeBusiness?.id !== shopBiz.id) await switchBusiness(shopBiz.id);

@@ -3,7 +3,8 @@ import { Loader2, LogOut, Lock, Send, Wallet, TrendingUp, CalendarDays, Boxes, H
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { formatMoney, toBangla, formatDate, friendlyErrorMessage, PAYMENT_METHODS, localDateStr } from '../lib/utils';
+import { formatMoney, toBangla, formatDate, friendlyErrorMessage, PAYMENT_METHODS, localDateStr, paymentMethodLabel } from '../lib/utils';
+import { BankSelect } from '../components/FormKit';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
 import { getDemoIdentity, hasPermission, isMissingAccessTable, SQL17_HINT } from '../lib/access';
@@ -41,7 +42,7 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
   const [real, setReal] = useState<any>(null);
   const [loading, setLoading] = useState(!isDemoMode);
   const [error, setError] = useState('');
-  const [form, setForm] = useState({ amount: '', payment_method: 'cash', note: '', date: localDateStr() });
+  const [form, setForm] = useState({ amount: '', payment_method: 'cash', bank_name: '', note: '', date: localDateStr() });
   const [saving, setSaving] = useState(false);
 
   const loadReal = useCallback(async () => {
@@ -119,18 +120,20 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
   const submit = async () => {
     const amount = Math.round(Number(form.amount) || 0);
     if (amount <= 0) return showAppToast('বিনিয়োগের পরিমাণ দিন', 'error');
+    if (form.payment_method === 'bank' && !form.bank_name.trim()) return showAppToast('কোন ব্যাংক তা বেছে নিন', 'error');
     setSaving(true);
     try {
       if (isDemoMode) {
-        demoSubmitInvestmentRequest({ staffId: staff.id, amount, paymentMethod: form.payment_method, note: form.note, date: form.date });
+        demoSubmitInvestmentRequest({ staffId: staff.id, amount, paymentMethod: form.payment_method, bankName: form.bank_name, note: form.note, date: form.date });
       } else {
         const { error: err } = await supabase.rpc('app_submit_investment_request', {
           p_amount: amount, p_payment_method: form.payment_method, p_note: form.note, p_date: form.date,
+          p_bank_name: form.payment_method === 'bank' ? form.bank_name.trim() : null,
         });
         if (err) throw new Error(isMissingAccessTable(err) ? SQL17_HINT : friendlyErrorMessage(err, 'আবেদন পাঠানো যায়নি'));
         await loadReal();
       }
-      setForm({ amount: '', payment_method: 'cash', note: '', date: localDateStr() });
+      setForm({ amount: '', payment_method: 'cash', bank_name: '', note: '', date: localDateStr() });
       showAppToast('বিনিয়োগের আবেদন পাঠানো হয়েছে — মালিক অনুমোদন দিলে তবেই হিসাবে উঠবে।', 'success');
     } catch (e: any) {
       showAppToast(e.message, 'error');
@@ -209,7 +212,9 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
             </div>
             <div className="mt-2">
               <Row label="বাকি পাওনা (মোট)" value={money(s.receivable)} />
+              {Number(s.receivable_advance || 0) > 0 && <Row label="পাওয়ার দিকের অগ্রিম" value={money(s.receivable_advance)} />}
               <Row label="দেনা (মোট)" value={money(s.payable)} />
+              {Number(s.payable_advance || 0) > 0 && <Row label="দেওয়ার দিকের অগ্রিম" value={money(s.payable_advance)} />}
               <Row label="স্টকের মূল্য" value={money(s.stock_value)} bold />
             </div>
             {(s.stock_items || []).length > 0 && (
@@ -240,7 +245,7 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
                 <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${r.status === 'pending' ? 'bg-amber-100 text-amber-800' : r.status === 'approved' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'}`}>{statusBn(r.status)}</span>
               </div>
               <p className="text-[11px] text-gray-500 mt-1">
-                {formatDate(r.requested_date || r.created_at || '')}
+                {formatDate(r.requested_date || r.created_at || '')} | মাধ্যম: {paymentMethodLabel(r.payment_method, r.bank_name)}
                 {r.note ? ` — ${r.note}` : ''}
                 {r.status === 'rejected' && r.decision_reason ? ` | বাতিলের কারণ: ${r.decision_reason}` : ''}
                 {r.decided_by_name ? ` | সিদ্ধান্ত: ${r.decided_by_name}` : ''}
@@ -260,6 +265,10 @@ export default function PartnerPortalPage({ onBack }: { onBack?: () => void }) {
                 className="border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white">
                 {PAYMENT_METHODS.map(mth => <option key={mth.value} value={mth.value}>{mth.label}</option>)}
               </select>
+              {form.payment_method === 'bank' && (
+                <BankSelect value={form.bank_name} onChange={(v: string) => setForm({ ...form, bank_name: v })}
+                  businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
               <input type="text" placeholder="নোট (ঐচ্ছিক)" value={form.note}
                 onChange={e => setForm({ ...form, note: e.target.value })}
                 className="border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue" />

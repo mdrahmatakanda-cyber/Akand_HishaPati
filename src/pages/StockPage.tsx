@@ -1,14 +1,14 @@
 import { useState, useEffect, useMemo } from 'react';
 import { 
-  Search, Clock, MoreVertical, 
-  Plus, Edit3, X, ScanBarcode, Tag, Building2, Package, Loader2
+  Search, Clock, 
+  Plus, Edit3, X, ScanBarcode, Tag, Building2, Package, Loader2, Trash2
 } from 'lucide-react';
 import { toBangla, qtyInputError, formatMoney, stockValueOf, hasNegativeStock, friendlyErrorMessage , labelBn } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { dedupeProducts, buildProductRelationMaps, attachProductRelations } from '../lib/db';
-import { demoProducts, demoCategories, demoCompanies, demoForMode } from '../lib/demoData';
+import { demoProducts, demoCategories, demoCompanies, demoForMode, demoDeleteProduct } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../components/ListHelpers';
 import { PageHeader } from '../components/ui';
@@ -204,7 +204,7 @@ export default function StockPage({ onBack, onNavigate }: Props) {
 
   return (
     <div className="h-[100dvh] bg-da-depotBg text-da-textDark font-serif flex flex-col overflow-hidden w-full relative">
-      <PageHeader title="স্টকের হিসাব" onBack={onBack} right={<><button onClick={() => onNavigate('purchase_khata')} className="flex items-center gap-1 px-2.5 py-1.5 border border-white/30 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 transition"><Clock size={14} /> স্টকের ইতিহাস</button><button className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition"><MoreVertical size={18} /></button></>} />
+      <PageHeader title="স্টকের হিসাব" onBack={onBack} right={<><button onClick={() => onNavigate('purchase_khata')} className="flex items-center gap-1 px-2.5 py-1.5 border border-white/30 rounded-lg text-xs font-bold bg-white/10 hover:bg-white/20 transition"><Clock size={14} /> স্টকের ইতিহাস</button></>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-24">
         
@@ -333,8 +333,22 @@ export default function StockPage({ onBack, onNavigate }: Props) {
                 <ScanBarcode size={18}/> বারকোড স্ক্যান করুন
               </button>
             </div>
-            <div className="p-3 border-t bg-gray-50">
-              <button onClick={handleUpdateStock} disabled={isSaving} className="w-full bg-da-depotBlue text-white py-2.5 rounded-lg font-bold flex justify-center items-center">
+            <div className="p-3 border-t bg-gray-50 flex gap-2">
+              <button onClick={async () => {
+                if (!window.confirm(`"${selectedProduct.name}" প্রোডাক্টটি রিসাইকেল বিনে যাবে — ফেরানো যাবে। মুছবেন?`)) return;
+                try {
+                  if (isDemoMode) demoDeleteProduct(String(selectedProduct.id));
+                  else {
+                    const { error } = await supabase.from('products')
+                      .update({ deleted_at: new Date().toISOString() }).eq('id', selectedProduct.id).is('deleted_at', null);
+                    if (error) throw error;
+                  }
+                  setIsUpdateModalOpen(false);
+                  showAppToast('প্রোডাক্ট রিসাইকেল বিনে গেছে', 'success');
+                  fetchData();
+                } catch (e: any) { showAppToast(friendlyErrorMessage(e, 'ডিলিট করা যায়নি।'), 'error'); }
+              }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-lg font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
+              <button onClick={handleUpdateStock} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-lg font-bold flex justify-center items-center">
                 {isSaving ? <Loader2 size={18} className="animate-spin" /> : 'আপডেট করুন'}
               </button>
             </div>

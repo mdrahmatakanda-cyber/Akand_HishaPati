@@ -168,8 +168,14 @@ export default function LoanPage({ onBack }: Props) {
     try {
       if (isDemoMode) demoDeleteLoan(deleteLoan.id);
       else {
+        // কিস্তিসহ একই সময়ে safe delete — নইলে ক্যাশবক্সে কিস্তির
+        // লাইন থেকে যেত। ফেরালে একই সময়ের কিস্তিই ফিরবে।
+        const now = new Date().toISOString();
+        const { error: payErr } = await supabase.from('loan_payments')
+          .update({ deleted_at: now }).eq('loan_id', deleteLoan.id).is('deleted_at', null);
+        if (payErr) throw payErr;
         const { error } = await supabase.from('loans')
-          .update({ deleted_at: new Date().toISOString() }).eq('id', deleteLoan.id).is('deleted_at', null);
+          .update({ deleted_at: now }).eq('id', deleteLoan.id).is('deleted_at', null);
         if (error) throw error;
       }
       showAppToast('ঋণটি রিসাইকেল বিনে গেছে — ক্যাশের হিসাব উল্টে গেছে।', 'success');

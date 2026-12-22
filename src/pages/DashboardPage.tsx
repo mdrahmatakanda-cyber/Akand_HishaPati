@@ -189,9 +189,11 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
     fetchStats();
   }, [isDemoMode, demoVersion, selectedPeriod, activeBusiness?.id, statsReloadKey]);
 
-  const isSectionVisible = (sectionKey: string) => {
-    if (!modeConfig[sectionKey]) return true;
-    return modeConfig[sectionKey][currentMode] ?? true;
+  const isSectionVisible = (_sectionKey: string) => {
+    // দোকান ড্যাশবোর্ডের ৩ বিভাগ লক করা সাজানো — পুরনো সেভ করা
+    // modeConfig দিয়ে কোনো বিভাগ হারিয়ে যাবে না।
+    void modeConfig; void currentMode;
+    return true;
   };
 
 
@@ -384,7 +386,7 @@ export default function DashboardPage({ onNavigate, currentMode, modeConfig, onT
         )}
 
         {/* ================= ৮. বিভাগ ৪: অন্যান্য ফিচার ================= */}
-        {isSectionVisible('others') && isShown('others') && (['others.cashbox', 'others.loans', 'others.partners', 'others.marketing', 'others.expired', 'others.warranty'].some(isShown)) && (
+        {isSectionVisible('others') && isShown('others') && (['others.cashbox', 'others.loans', 'others.marketing', 'others.expired', 'others.warranty'].some(isShown) || (showAppAccess && isShown('others.app_access'))) && (
           <DepartmentSection title="অন্যান্য ফিচার">
             {isShown('others.cashbox') && <GridFeatureButton title="ক্যাশবক্স" icon={WalletCards} color="#0E3A5D" onClick={() => onNavigate('cashbox')} />}
             {isShown('others.loans') && <GridFeatureButton title="ঋণ" icon={HandCoins} color="#0E3A5D" onClick={() => onNavigate('loans')} />}

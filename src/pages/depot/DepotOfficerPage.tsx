@@ -87,6 +87,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
 
   const [editOfficerImage, setEditOfficerImage] = useState<File | null>(null);
   const [editOfficerDocs, setEditOfficerDocs] = useState<File[]>([]);
+  const [removedOfficerDocs, setRemovedOfficerDocs] = useState<string[]>([]);
   const editImageInputRef = useRef<HTMLInputElement>(null);
   
   const showToast = showAppToast; // ধাপ ৫: global toast একটাই
@@ -121,12 +122,15 @@ export default function DepotOfficerPage({ onBack }: Props) {
         if (empError) throw empError;
         setOfficers(empData || []);
 
-        const { data: roleData, error: roleError } = await supabase
+        let roleRes: any = await supabase
           .from('officer_roles')
           .select('*')
-          .eq('business_id', activeBusiness.id);
-
-        if (!roleError && roleData) setRolesList(roleData);
+          .eq('business_id', activeBusiness.id)
+          .is('deleted_at', null);
+        if (roleRes.error && /deleted_at/i.test(String(roleRes.error.message || ''))) {
+          roleRes = await supabase.from('officer_roles').select('*').eq('business_id', activeBusiness.id);
+        }
+        if (!roleRes.error && roleRes.data) setRolesList(roleRes.data);
       }
     } catch {
       showToast('ডাটা লোড করতে সমস্যা হয়েছে', 'error');
@@ -321,7 +325,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
     try {
       let imageUrl = selectedOfficer.image_url || '';
       // আগের ডকুমেন্টের সঙ্গে নতুনগুলো যোগ হয় (2026-12-22)।
-      let docKeys: string[] = Array.isArray(selectedOfficer.documents) ? [...selectedOfficer.documents] : [];
+      let docKeys: string[] = (Array.isArray(selectedOfficer.documents) ? [...selectedOfficer.documents] : []).filter((d: string) => !removedOfficerDocs.includes(d));
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — অফিসার আপডেট করা যাবে না।');
       if (!isDemoMode && activeBusiness?.id) {
         if (editOfficerImage) imageUrl = await uploadImageToSupabase(editOfficerImage, 'officers');
@@ -363,7 +367,7 @@ export default function DepotOfficerPage({ onBack }: Props) {
           target_amount: toMoney(editOfficerData.target_amount),
           commission_rate: Math.min(100, Math.max(0, Number(editOfficerData.commission_rate) || 0)),
           image_url: editOfficerImage ? URL.createObjectURL(editOfficerImage) : o.image_url,
-          documents: [...(o.documents || []), ...editOfficerDocs.map(f => f.name)]
+          documents: [...(o.documents || []).filter((d: string) => !removedOfficerDocs.includes(d)), ...editOfficerDocs.map(f => f.name)]
         } : o);
         setOfficers(updated); setSelectedOfficer(updated.find(o => o.id === selectedOfficer.id));
       }
@@ -828,7 +832,8 @@ export default function DepotOfficerPage({ onBack }: Props) {
                   <div><label className="text-[11px] font-bold text-da-textMuted mb-1 block">কমিশন টাইপ</label><select value={editOfficerData.commission_type || 'Officer Commission'} onChange={e => setEditOfficerData({...editOfficerData, commission_type: e.target.value})} className="w-full border border-da-cardBorder rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white"><option value="Officer Commission">অফিসার কমিশন</option><option value="Fixed">নির্দিষ্ট পরিমাণ</option></select></div>
 
                   <DocumentFilesField files={editOfficerDocs} onChange={setEditOfficerDocs}
-                    existingCount={Array.isArray(selectedOfficer.documents) ? selectedOfficer.documents.length : 0} />
+                    existingDocs={(Array.isArray(selectedOfficer.documents) ? selectedOfficer.documents : []).filter((d: string) => !removedOfficerDocs.includes(d))}
+                    onRemoveExisting={d => setRemovedOfficerDocs(prev => [...prev, d])} />
                 </div>
               )}
             </div>
@@ -943,7 +948,22 @@ export default function DepotOfficerPage({ onBack }: Props) {
                  rolesList.map(r => (
                    <div key={r.id} className="bg-white border border-da-cardBorder p-2 rounded-lg shadow-sm flex items-center gap-2">
                      <Shield size={16} className="text-da-depotBlue" />
-                     <span className="font-bold text-xs text-da-textDark">{roleLabelBn(r.name)}</span>
+                     <span className="font-bold text-xs text-da-textDark flex-1">{roleLabelBn(r.name)}</span>
+                     <button aria-label="পদবী মুছুন" onClick={async () => {
+                       if (!window.confirm(`"${roleLabelBn(r.name)}" পদবীটি রিসাইকেল বিনে যাবে — ফেরানো যাবে। মুছবেন?`)) return;
+                       try {
+                         if (!isDemoMode) {
+                           const { error } = await supabase.from('officer_roles')
+                             .update({ deleted_at: new Date().toISOString() }).eq('id', r.id).is('deleted_at', null);
+                           if (error) {
+                             if (/deleted_at/i.test(String(error.message || ''))) throw new Error('পদবী মোছার ব্যবস্থা চালু হয়নি — আগে SQL ২০ চালান।');
+                             throw error;
+                           }
+                         }
+                         setRolesList(prev => prev.filter(x => x.id !== r.id));
+                         showToast('পদবী রিসাইকেল বিনে গেছে', 'success');
+                       } catch (e: any) { showToast(e.message || 'মোছা যায়নি', 'error'); }
+                     }} className="shrink-0 bg-red-50 border border-red-200 rounded-lg px-2 py-1 text-[11px] font-bold text-red-600 flex items-center gap-1 active:scale-95 transition"><Trash2 size={12}/> ডিলিট</button>
                    </div>
                  ))
                )}

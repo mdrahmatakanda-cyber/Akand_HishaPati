@@ -7,7 +7,7 @@ import { formatMoney, formatDate, numberToWordsBn, friendlyErrorMessage, salesMa
 import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
-import { dedupeNamed, fetchPartyNameMaps, purchasePartyName, purchaseMatchesCompany, fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts, fetchDealerLedgerForProfit, fetchPurchasePriceMap } from '../../lib/db';
+import { dedupeNamed, fetchPartyNameMaps, purchasePartyName, purchaseMatchesCompany, fetchCustomerNameMap, fetchItemsByParentIds, fetchProductRelationMaps, attachItemsWithProducts, fetchDealerLedgerForProfit, fetchPurchasePriceMap, fetchAllPaged } from '../../lib/db';
 import { demoCompaniesList, demoCategories, demoDepotReportFor, demoForMode, demoOfficers, demoOfficerOrders, demoOfficerTargetFor } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import TransactionDetailsPage from '../TransactionDetailsPage';
@@ -142,8 +142,8 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
           orders = demoOfficerOrders;
         } else if (activeBusiness?.id) {
           const [empRes, ordRes] = await Promise.all([
-            supabase.from('employees').select('id, name, target_amount').eq('business_id', activeBusiness.id).is('deleted_at', null),
-            supabase.from('officer_orders').select('officer_id, officer_name, total_amount, status, created_at').eq('business_id', activeBusiness.id),
+            fetchAllPaged((f, t) => supabase.from('employees').select('id, name, target_amount').eq('business_id', activeBusiness.id).is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('officer_orders').select('officer_id, officer_name, total_amount, status, created_at').eq('business_id', activeBusiness.id).order('id').range(f, t)),
           ]);
           officers = empRes.error ? [] : (empRes.data || []);
           orders = ordRes.error ? [] : (ordRes.data || []);
@@ -218,12 +218,12 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
         const endDay = localDateStr(end);
 
         if (detailType.key === 'investment') {
-          const { data: allPartnerRows, error } = await supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false });
+          const { data: allPartnerRows, error } = await fetchAllPaged((f, t) => supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null).order('created_at', { ascending: false }).order('id').range(f, t));
           const data = (allPartnerRows || []).filter((x: any) => x.is_depot !== false);
           if (error) throw error;
           const ids = (data || []).map((x: any) => x.id);
           const txRes: any = ids.length
-            ? await supabase.from('partner_transactions').select('partner_id, amount').in('partner_id', ids).is('deleted_at', null)
+            ? await fetchAllPaged((f, t) => supabase.from('partner_transactions').select('partner_id, amount').in('partner_id', ids).is('deleted_at', null).order('id').range(f, t))
             : { data: [] as any[], error: null };
           if (txRes.error) throw txRes.error;
           const laterByPartner = new Map<string, number>();
@@ -348,15 +348,15 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
         // হিসাব হয় — RPC-র অঙ্কের সঙ্গে লাভের ইনপুট না মিললে নীরবে
         // লাভ ০ দেখাত, সেই পথ বন্ধ।
         const [invRes, saleRes, purRes, expRes, transInRes] = await Promise.all([
-          supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null),
+          fetchAllPaged((f, t) => supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null).order('id').range(f, t)),
           // আইটেমের কোম্পানি/ক্যাটাগরিও আনা হয় — ক্লায়েন্টেই
           // কোম্পানি/ক্যাটাগরি ফিল্টার প্রয়োগের জন্য।
           // fix round 8: embed sale_items/purchase_items নয় — plain
           // row, আইটেম ও পণ্যের নাম আলাদা query/ম্যাপে নিচে বসানো হয়।
-          supabase.from('sales').select('id, receipt_no, total_amount, discount, sale_date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startIso).lte('sale_date', endIso).order('sale_date', { ascending: false }),
-          supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, supplier_id, note').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startIso).lte('purchase_date', endIso).order('purchase_date', { ascending: false }),
-          supabase.from('expenses').select('id, expense_type, amount, date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('date', startDay).lte('date', endDay).order('date', { ascending: false }),
-          supabase.from('cashbox_transactions').select('amount').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('tx_type', 'transport_in').is('deleted_at', null).gte('tx_date', startDay).lte('tx_date', endDay)
+          fetchAllPaged((f, t) => supabase.from('sales').select('id, receipt_no, total_amount, discount, sale_date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('sale_date', startIso).lte('sale_date', endIso).order('sale_date', { ascending: false }).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('purchases').select('id, challan_no, total_amount, purchase_date, company_id, supplier_id, note').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('purchase_date', startIso).lte('purchase_date', endIso).order('purchase_date', { ascending: false }).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('expenses').select('id, expense_type, amount, date').eq('business_id', activeBusiness.id).eq('is_depot', true).is('deleted_at', null).gte('date', startDay).lte('date', endDay).order('date', { ascending: false }).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('cashbox_transactions').select('amount').eq('business_id', activeBusiness.id).eq('is_depot', true).eq('tx_type', 'transport_in').is('deleted_at', null).gte('tx_date', startDay).lte('tx_date', endDay).order('id').range(f, t))
         ]);
 
         // সব মূল query-র error চেক। ব্যর্থ হলে toast-এ
@@ -370,7 +370,7 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
         const depotPartners = (invRes.data || []).filter((c: any) => c.is_depot !== false);
         const invPartnerIds = depotPartners.map((c: any) => c.id);
         const invTxRes: any = invPartnerIds.length
-          ? await supabase.from('partner_transactions').select('amount').in('partner_id', invPartnerIds).is('deleted_at', null)
+          ? await fetchAllPaged((f, t) => supabase.from('partner_transactions').select('amount').in('partner_id', invPartnerIds).is('deleted_at', null).order('id').range(f, t))
           : { data: [] as any[], error: null };
         if (invTxRes.error) throw invTxRes.error;
         const totalInv = (depotPartners.reduce((a: number, c: any) => a + Number(c.initial_capital || 0), 0) || 0)
@@ -427,7 +427,8 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
 
         const filterActive = selectedCompany !== 'All' || selectedCategory !== 'All';
         // কার্ড ও লাভ একই ছাঁকা ডাটা থেকে — অঙ্কে অমিলের সুযোগ নেই।
-        const totalSales = calcSales;
+        // মোট বিক্রির সংজ্ঞা ড্যাশবোর্ডের একই: ডিপো বিক্রি + ডিলারে
+        // পাঠানো (dispatch) — নিচে ledgerMargin পাওয়ার পর যোগ হয়।
         const totalPurchases = calcPurchases;
         // খরচের রো-তে কোম্পানি/ক্যাটাগরির তথ্য নেই — ফিল্টার চালু
         // থাকলেও খরচ অনির্বাচিত (সব) মোটই ধরা হয়, লেবেলে তা স্পষ্ট
@@ -454,6 +455,7 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
         });
         const salesMargin = salesMarginOf(filteredSales, purchasePriceMap);
         const ledgerMargin = dealerLedgerMarginOf(ledgerRowsForProfit, purchasePriceMap);
+        const totalSales = calcSales + ledgerMargin.dispatchValue;
         const totalProfit = profitOf(salesMargin.margin + ledgerMargin.margin, totalExpenses);
         const profitBreakdown = {
           salesMargin: salesMargin.margin,
@@ -549,7 +551,7 @@ export default function DepotReportsPage({ onBack, onNavigate }: Props) {
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 shrink-0">
           <SummaryCard title="মোট ইনভেস্ট (প্রারম্ভিক+পরের, সর্বমোট)" value={reportData.totalInvestment} icon={Wallet} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'investment', title: 'মোট ইনভেস্টের বিস্তারিত (সর্বমোট)' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট ক্রয়" value={reportData.totalPurchases} icon={ShoppingBag} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'purchases', title: 'মোট ক্রয়ের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
-          <SummaryCard title="মোট বিক্রি" value={reportData.totalSales} icon={TrendingUp} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'sales', title: 'মোট বিক্রির বিস্তারিত' }); setIsDetailModalOpen(true); }} />
+          <SummaryCard title="মোট বিক্রি (ডিলারে পাঠানোসহ)" value={reportData.totalSales} icon={TrendingUp} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'sales', title: 'মোট বিক্রির বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title={(selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট খরচ (অনির্বাচিত মোট)' : 'মোট খরচ'} value={reportData.totalExpenses} icon={Banknote} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-red" isLoading={isLoading} onClick={() => { setDetailType({ key: 'expenses', title: (selectedCompany !== 'All' || selectedCategory !== 'All') ? 'মোট খরচের বিস্তারিত (অনির্বাচিত মোট)' : 'মোট খরচের বিস্তারিত' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="গাড়ি ভাড়া উদ্বৃত্ত" value={reportData.transportSurplus} icon={Truck} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-depotNavy" isLoading={isLoading} onClick={() => { setDetailType({ key: 'transport', title: 'গাড়ি ভাড়ার হিসাব' }); setIsDetailModalOpen(true); }} />
           <SummaryCard title="মোট লাভ (বিক্রিমূল্য−কেনা দাম−খরচ)" value={reportData.totalProfit} icon={Target} color="#0A2540" bg="bg-white" border="border-da-cardBorder" textColor="text-da-green" isLoading={isLoading} onClick={() => { setDetailType({ key: 'profit', title: 'লাভ-ক্ষতির হিসাব' }); setIsDetailModalOpen(true); }} />

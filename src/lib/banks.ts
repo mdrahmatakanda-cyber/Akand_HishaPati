@@ -83,8 +83,11 @@ export async function fetchBankNames(businessId?: string | null, isDemoMode = fa
   let dbNames: string[] = [];
   if (!isDemoMode && businessId) {
     try {
-      const { data, error } = await supabase.from('banks').select('name').eq('business_id', businessId);
-      if (!error && data) dbNames = data.map((r: any) => r.name).filter(Boolean);
+      let res: any = await supabase.from('banks').select('name').eq('business_id', businessId).is('deleted_at', null);
+      if (res.error && /deleted_at/i.test(String(res.error.message || ''))) {
+        res = await supabase.from('banks').select('name').eq('business_id', businessId);
+      }
+      if (!res.error && res.data) dbNames = res.data.map((r: any) => r.name).filter(Boolean);
     } catch { /* টেবিল না থাকলে লোকাল তালিকাই চলবে */ }
   }
   return mergeBankNames(DEFAULT_BANKS, localBanks(businessId), dbNames);
@@ -111,4 +114,55 @@ export async function addBankName(
     } catch { /* লোকালেই থাকল */ }
   }
   return 'local';
+}
+
+export function isDefaultBank(name: string): boolean {
+  return DEFAULT_BANKS.some(b => b.toLowerCase() === String(name || '').trim().toLowerCase());
+}
+
+function removeLocalBank(businessId: string | null | undefined, name: string) {
+  try {
+    const list = localBanks(businessId).filter(b => b.toLowerCase() !== name.toLowerCase());
+    localStorage.setItem(localKey(businessId), JSON.stringify(list));
+  } catch { /* ignore */ }
+}
+
+/** নিজের যোগ করা ব্যাংকের নাম বদল (ডিফল্ট ব্যাংক বদলানো যায় না)। */
+export async function renameBankName(
+  oldName: string, newName: string,
+  businessId?: string | null, isDemoMode = false,
+): Promise<void> {
+  const from = oldName.trim(); const to = newName.trim();
+  if (!to) throw new Error('ব্যাংকের নাম লিখুন');
+  if (isDefaultBank(from)) throw new Error('তালিকার মূল ব্যাংকের নাম বদলানো যাবে না — নতুন নামে যোগ করুন।');
+  if (!isDemoMode && businessId) {
+    const { data, error } = await supabase.from('banks')
+      .update({ name: to }).eq('business_id', businessId).ilike('name', from).select('id');
+    if (error) throw new Error('ব্যাংকের নাম বদলানো যায়নি — আবার চেষ্টা করুন।');
+    if (!data || data.length === 0) {
+      // ডাটাবেসে ছিল না (শুধু এই ডিভাইসে) — লোকালেই বদল।
+    }
+  }
+  removeLocalBank(businessId, from);
+  saveLocalBank(businessId, to);
+}
+
+/** নিজের যোগ করা ব্যাংক মোছা — ডাটাবেসে safe delete (রিসাইকেল বিনে)। */
+export async function deleteBankName(
+  name: string, businessId?: string | null, isDemoMode = false,
+): Promise<void> {
+  const trimmed = name.trim();
+  if (isDefaultBank(trimmed)) throw new Error('তালিকার মূল ব্যাংক মোছা যাবে না।');
+  if (!isDemoMode && businessId) {
+    const { error } = await supabase.from('banks')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('business_id', businessId).ilike('name', trimmed).is('deleted_at', null);
+    if (error) {
+      if (/deleted_at/i.test(String(error.message || ''))) {
+        throw new Error('ব্যাংক মোছার ব্যবস্থা চালু হয়নি — আগে SQL ২০ চালান। কিছুই মোছা হয়নি।');
+      }
+      throw new Error('ব্যাংক মোছা যায়নি — আবার চেষ্টা করুন।');
+    }
+  }
+  removeLocalBank(businessId, trimmed);
 }

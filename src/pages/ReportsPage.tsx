@@ -9,7 +9,7 @@ import { toBangla, formatMoney, inPeriod, periodRangeLabel, stockValueOf, dueAdv
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { dedupeProducts, buildProductRelationMaps, attachProductRelations, attachItemsWithProducts, fetchItemsByParentIds, fetchPartyNameMaps, purchasePartyName, fetchPurchasePriceMap } from '../lib/db';
+import { dedupeProducts, buildProductRelationMaps, attachProductRelations, attachItemsWithProducts, fetchItemsByParentIds, fetchPartyNameMaps, purchasePartyName, fetchPurchasePriceMap, fetchAllPaged } from '../lib/db';
 import { demoShopReportRaw } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
@@ -79,15 +79,15 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           // আইডি-ম্যাপ। customer_id/supplier_id অবশ্যই আনা হয়, নাহলে
           // সব বাকি "মালিকহীন" ধরে পার্টি ব্যালেন্সের সঙ্গে দ্বিগুণ গোনা হয়।
           const [salesRes, purchasesRes, expensesRes, productsRes, custRes, supRes, partnerRes, catRes, compRes, partyMaps] = await Promise.all([
-            supabase.from('sales').select('id, customer_id, total_amount, paid_amount, due_amount, discount, sale_date, receipt_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('purchases').select('id, supplier_id, company_id, note, total_amount, paid_amount, due_amount, purchase_date, challan_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('expenses').select('id, amount, date, expense_type, note').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null),
-            supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price').in('business_id', allBizIds),
-            supabase.from('customers').select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id),
-            supabase.from('suppliers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id),
-            supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null),
-            supabase.from('categories').select('id, name').in('business_id', allBizIds),
-            supabase.from('companies').select('id, name').in('business_id', allBizIds),
+            fetchAllPaged((f, t) => supabase.from('sales').select('id, customer_id, total_amount, paid_amount, due_amount, discount, sale_date, receipt_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('purchases').select('id, supplier_id, company_id, note, total_amount, paid_amount, due_amount, purchase_date, challan_no').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('expenses').select('id, amount, date, expense_type, note').eq('business_id', activeBusiness.id).or('is_depot.is.null,is_depot.eq.false').is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('products').select('id, name, category_id, company_id, description, image_url, stock_quantity, depot_stock_quantity, purchase_price, sale_price').in('business_id', allBizIds).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('customers').select('id, name, phone, due_balance, deleted_at').eq('business_id', activeBusiness.id).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('suppliers').select('id, name, due_balance, deleted_at').eq('business_id', activeBusiness.id).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('partners').select('*').in('business_id', allBizIds).is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('categories').select('id, name').in('business_id', allBizIds).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('companies').select('id, name').in('business_id', allBizIds).order('id').range(f, t)),
             fetchPartyNameMaps(allBizIds),
           ]);
           // সব query-র error চেক — ব্যর্থ হলে নীরব ০ নয়, loadError।
@@ -99,7 +99,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           const shopPartners = (partnerRes.data || []).filter((x: any) => x.is_depot === false);
           const partnerIds = shopPartners.map((x: any) => x.id);
           const partnerTxRes: any = partnerIds.length
-            ? await supabase.from('partner_transactions').select('amount').in('partner_id', partnerIds).is('deleted_at', null)
+            ? await fetchAllPaged((f, t) => supabase.from('partner_transactions').select('amount, transaction_date').in('partner_id', partnerIds).is('deleted_at', null).order('id').range(f, t))
             : { data: [] as any[], error: null };
           if (partnerTxRes.error) throw partnerTxRes.error;
           // মোট ইনভেস্ট = পার্টনার মূলধন (প্রারম্ভিক + পরের বিনিয়োগ) —
@@ -132,7 +132,49 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           const neededProductIds = (salesRes.data || []).flatMap((x: any) =>
             (saleItemsByParent.get(String(x.id)) || []).map((i: any) => i.product_id));
           const priceMap = await fetchPurchasePriceMap(activeBusiness.id, neededProductIds);
+          // ক্যাশ ব্যালেন্স ক্যাশবক্সের একই নিয়মে (দোকান): ম্যানুয়াল
+          // ক্যাশ ইন/আউট + বিক্রি/ক্রয়ের নগদ (আদায়ে প্রয়োগ বাদ) −
+          // খরচ + বাকি আদায়/পরিশোধ (আদায়ের তারিখে) + পার্টনার
+          // জমা/উত্তোলন + ঋণ/কিস্তি। আগে শুধু বিক্রি−ক্রয়−খরচ ছিল,
+          // ক্যাশবক্সের সঙ্গে মিলত না।
+          const shopScope = (q: any) => q.or('is_depot.is.null,is_depot.eq.false');
+          const [manualCashRes, duePayRes, loanRes, loanPayRes] = await Promise.all([
+            fetchAllPaged((f, t) => shopScope(supabase.from('cashbox_transactions').select('amount, is_income, tx_date, created_at').eq('business_id', activeBusiness.id)).is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => shopScope(supabase.from('due_payments').select('direction, amount, allocations, payment_date').eq('business_id', activeBusiness.id)).is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('loans').select('id, direction, amount, loan_date').eq('business_id', activeBusiness.id).is('deleted_at', null).order('id').range(f, t)),
+            fetchAllPaged((f, t) => supabase.from('loan_payments').select('loan_id, amount, payment_date').eq('business_id', activeBusiness.id).is('deleted_at', null).order('id').range(f, t)),
+          ]);
+          const duePayments: any[] = duePayRes.error ? [] : (duePayRes.data || []);
+          const allocatedByDoc = new Map<string, number>();
+          duePayments.forEach((dp: any) => {
+            (Array.isArray(dp.allocations) ? dp.allocations : []).forEach((a: any) => {
+              const key = String(a?.doc_id || '');
+              if (key) allocatedByDoc.set(key, (allocatedByDoc.get(key) || 0) + Number(a?.amount || 0));
+            });
+          });
+          const cashRows: { date: any; amount: number }[] = [];
+          (manualCashRes.data || []).forEach((m: any) => cashRows.push({ date: m.tx_date || m.created_at, amount: (m.is_income ? 1 : -1) * Number(m.amount || 0) }));
+          (salesRes.data || []).forEach((s: any) => {
+            const cash = Math.max(0, Number(s.paid_amount || 0) - (allocatedByDoc.get(String(s.id)) || 0));
+            if (cash > 0) cashRows.push({ date: s.sale_date, amount: cash });
+          });
+          (purchasesRes.data || []).forEach((x: any) => {
+            const cash = Math.max(0, Number(x.paid_amount || 0) - (allocatedByDoc.get(String(x.id)) || 0));
+            if (cash > 0) cashRows.push({ date: x.purchase_date, amount: -cash });
+          });
+          (expensesRes.data || []).forEach((e: any) => cashRows.push({ date: e.date, amount: -Number(e.amount || 0) }));
+          duePayments.forEach((dp: any) => cashRows.push({ date: dp.payment_date, amount: (dp.direction === 'out' ? -1 : 1) * Math.abs(Number(dp.amount || 0)) }));
+          (partnerTxRes.data || []).forEach((t: any) => cashRows.push({ date: t.transaction_date, amount: Number(t.amount || 0) }));
+          if (!loanRes.error && !loanPayRes.error) {
+            const loanById = new Map((loanRes.data || []).map((l: any) => [String(l.id), l]));
+            (loanRes.data || []).forEach((l: any) => cashRows.push({ date: l.loan_date, amount: (l.direction === 'taken' ? 1 : -1) * Number(l.amount || 0) }));
+            (loanPayRes.data || []).forEach((pay: any) => {
+              const loan: any = loanById.get(String(pay.loan_id));
+              if (loan) cashRows.push({ date: pay.payment_date, amount: (loan.direction === 'taken' ? -1 : 1) * Number(pay.amount || 0) });
+            });
+          }
           setRawData({
+            cashRows,
             sales,
             purchases,
             expenses: expensesRes.data || [],
@@ -190,9 +232,10 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
     // মোট বিক্রি/মোট ক্রয় কার্ডের অঙ্ক আগের মতোই (sales/purchases মোট)।
     const salesMargin = salesMarginOf(periodSales, purchasePriceMap);
     const totalProfit = profitOf(salesMargin.margin, totalExpense);
-    const totalSalesPaid = periodSales.reduce((acc: number, curr: any) => acc + Number(curr.paid_amount || 0), 0);
-    const totalPurchasePaid = periodPurchases.reduce((acc: number, curr: any) => acc + Number(curr.paid_amount || 0), 0);
-    const actualCashBalance = totalSalesPaid - totalPurchasePaid - totalExpense;
+    // ক্যাশবক্সের নিয়মে বানানো সারি থেকে নির্বাচিত সময়ের ক্যাশ।
+    const actualCashBalance = (rawData.cashRows || [])
+      .filter((r: any) => inPeriod(r.date, activeFilter, startDate, endDate))
+      .reduce((a: number, r: any) => a + Number(r.amount || 0), 0);
     return {
       cashBalance: actualCashBalance,
       totalInvestment: Number(rawData.partnerCapital || 0),
@@ -204,7 +247,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
       profitMargin: salesMargin.margin,
       priceFallbackError: rawData.priceFallbackError || '',
     };
-  }, [rawData, periodSales, periodPurchases, periodExpenses, purchasePriceMap]);
+  }, [rawData, periodSales, periodPurchases, periodExpenses, purchasePriceMap, activeFilter, startDate, endDate]);
 
   // ক্যাটাগরি/কোম্পানি ভিত্তিক লাভও একই সূত্রে: বিক্রীত আইটেমের
   // বিক্রিমূল্য − ওই মালের কেনা দাম (purchase_price × পরিমাণ)।
@@ -300,11 +343,11 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
           
           <div className="bg-da-depotBlue text-white p-3 rounded-2xl shadow-md mx-2 mt-2 shrink-0">
             <div className="flex justify-between items-center mb-1">
-              <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronLeft size={20} /></button>
+              <button aria-label="আগের পরিধি" onClick={() => { const order = ['day', 'month', 'year', 'all']; const i = order.indexOf(activeFilter); setActiveFilter(order[(i <= 0 ? order.length : i) - 1]); }} className="p-1 hover:bg-white/20 rounded-full transition"><ChevronLeft size={20} /></button>
               <span className="text-xs font-medium text-blue-100">
                 {activeFilter === 'day' ? 'আজকের রিপোর্ট' : activeFilter === 'month' ? 'এই মাসের রিপোর্ট' : activeFilter === 'year' ? 'এই বছরের রিপোর্ট' : activeFilter === 'custom' ? `${startDate} - ${endDate}` : 'সর্বকালের রিপোর্ট'} • {periodRangeLabel(activeFilter, startDate, endDate)}
               </span>
-              <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronRight size={20} /></button>
+              <button aria-label="পরের পরিধি" onClick={() => { const order = ['day', 'month', 'year', 'all']; const i = order.indexOf(activeFilter); setActiveFilter(order[(i + 1) % order.length]); }} className="p-1 hover:bg-white/20 rounded-full transition"><ChevronRight size={20} /></button>
             </div>
           </div>
 
@@ -334,7 +377,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
                   <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">{loadWarning}</p>
                 )}
                 <div className="grid grid-cols-3 lg:grid-cols-5 gap-1.5 shrink-0">
-                  <SummaryCard title="ক্যাশ ব্যালেন্স" value={summaryData.cashBalance} icon={Wallet} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
+                  <SummaryCard title="ক্যাশ ব্যালেন্স (ক্যাশবক্সের নিয়মে)" value={summaryData.cashBalance} icon={Wallet} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট ইনভেস্ট (পার্টনার মূলধন)" value={summaryData.totalInvestment} icon={Box} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট ক্রয়" value={summaryData.totalPurchase} icon={ShoppingBag} color="text-da-depotNavy" bg="bg-white" border="border-da-cardBorder" />
                   <SummaryCard title="মোট বিক্রি" value={summaryData.totalSales} icon={TrendingUp} color="text-da-green" bg="bg-white" border="border-da-cardBorder" />
@@ -491,7 +534,7 @@ export default function ReportsPage({ onBack, onNavigate }: Props) {
         <table className="w-full border-collapse border border-black mb-4 text-center">
           <tbody>
             <tr>
-              <td className="border border-black p-1 font-bold">ক্যাশ ব্যালেন্স<br/>৳{formatMoney(summaryData.cashBalance)}</td>
+              <td className="border border-black p-1 font-bold">ক্যাশ ব্যালেন্স (ক্যাশবক্সের নিয়মে)<br/>৳{formatMoney(summaryData.cashBalance)}</td>
               <td className="border border-black p-1 font-bold">মোট ইনভেস্ট<br/>৳{formatMoney(summaryData.totalInvestment)}</td>
               <td className="border border-black p-1 font-bold">মোট ক্রয়<br/>৳{formatMoney(summaryData.totalPurchase)}</td>
             </tr>

@@ -3,7 +3,7 @@ import { Loader2, Lock, Check, X, History } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { formatMoney, toBangla, formatDate, friendlyErrorMessage } from '../lib/utils';
+import { formatMoney, toBangla, formatDate, friendlyErrorMessage, paymentMethodLabel } from '../lib/utils';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip, storedAppMode } from '../components/ui';
 import { getDemoIdentity, hasPermission, isMissingAccessTable, SQL17_HINT } from '../lib/access';
@@ -78,7 +78,12 @@ export default function ApprovalsPage({ onBack, onNavigate }: { onBack: () => vo
 
   const view = useMemo(() => {
     if (!isDemoMode) return { orders, requests, audit };
-    return { orders: [...demoOfficerOrders], requests: [...demoInvestmentRequests], audit: [...demoAuditLog] };
+    // ডেমোতেও মোড-ছাঁকনি: অন্য মোডের অর্ডার/আবেদন/ইতিহাস নয়।
+    return {
+      orders: demoOfficerOrders.filter((o: any) => Boolean(o.is_depot) === isDepotBiz),
+      requests: demoInvestmentRequests.filter((r: any) => Boolean(r.is_depot) === isDepotBiz),
+      audit: demoAuditLog.filter((a: any) => Boolean(a.is_depot) === isDepotBiz),
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isDemoMode, demoVersion, orders, requests, audit]);
 
@@ -183,7 +188,7 @@ export default function ApprovalsPage({ onBack, onNavigate }: { onBack: () => vo
                   <div key={r.id} className="border border-amber-200 bg-amber-50/50 rounded-lg p-2.5 mb-2">
                     <p className="text-sm font-bold text-gray-800">{r.partner_name || 'পার্টনার'} — {money(r.amount)}</p>
                     <p className="text-[11px] text-gray-500 mt-0.5">
-                      {formatDate(r.requested_date || r.created_at || '')}{r.note ? ` | ${r.note}` : ''}
+                      {formatDate(r.requested_date || r.created_at || '')} | মাধ্যম: {paymentMethodLabel(r.payment_method, r.bank_name)}{r.note ? ` | ${r.note}` : ''}
                     </p>
                     {isOwner && decisionButtons(r, (a) => decideRequest(r, a))}
                   </div>

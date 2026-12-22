@@ -204,6 +204,26 @@ export default function ExpiredPage({ onBack }: Props) {
   // রেকর্ড ডিলিট (safe delete → রিসাইকেল বিন, স্টকে বদল নয়) —
   // কার্ডে আলাদা বোতাম নয়, ডিসপোজ মোডালের ভিতরে থাকে।
   const handleDeleteRecord = async (item: ExpiredItem) => {
+    // fix22 (২৫): প্রোডাক্টের মেয়াদ থেকে আসা রেকর্ডের আলাদা সারি নেই —
+    // মোছা মানে প্রোডাক্টের মেয়াদের তারিখ সরানো (স্টকে বদল নয়)।
+    if (item.fromProduct) {
+      if (!window.confirm('এই রেকর্ড প্রোডাক্টের মেয়াদের তারিখ থেকে এসেছে। মুছলে প্রোডাক্টের মেয়াদের তারিখ সরিয়ে দেওয়া হবে — স্টকে কোনো বদল হবে না। মুছবেন?')) return;
+      try {
+        if (isDemoMode) {
+          const prod: any = demoProducts.find((d: any) => String(d.id) === String(item.product_id));
+          if (prod) prod.expiry_date = null;
+          setItems(prev => prev.filter(i => i.id !== item.id));
+        } else {
+          const { error } = await supabase.from('products').update({ expiry_date: null }).eq('id', item.product_id);
+          if (error) throw error;
+          await load();
+        }
+        showAppToast('মেয়াদের তারিখ সরানো হয়েছে', 'success');
+        setIsDisposeModalOpen(false);
+        setSelectedItem(null);
+      } catch (e: any) { showAppToast(friendlyErrorMessage(e, 'মোছা যায়নি — আবার চেষ্টা করুন।'), 'error'); }
+      return;
+    }
     if (!window.confirm('এই রেকর্ড রিসাইকেল বিনে যাবে — স্টকে কোনো বদল হবে না। ডিলিট করবেন?')) return;
     try {
       if (isDemoMode) { const i = demoExpiredItems.findIndex((d: any) => String(d.id) === String(item.id)); if (i >= 0) demoExpiredItems.splice(i, 1); }
@@ -349,11 +369,9 @@ export default function ExpiredPage({ onBack }: Props) {
               <h2 className="font-bold text-lg text-red-600">ডিসপোজ করবেন?</h2>
               <p className="text-xs text-gray-600 mt-1"><strong>{selectedItem.productName}</strong> ({toBangla(selectedItem.quantity)} পিস) স্টক থেকে বাদ যাবে।</p>
               <p className="text-[11px] text-gray-500 font-bold mt-1">ব্যাচ: {selectedItem.batchNo || '—'} | মেয়াদ: {selectedItem.expiryDate ? toBangla(selectedItem.expiryDate) : 'তারিখ নেই'}</p>
-              {!selectedItem.fromProduct && (
-                <button onClick={() => handleDeleteRecord(selectedItem)} disabled={isSaving} className="mt-3 bg-white text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50">
-                  <Trash2 size={12} /> শুধু রেকর্ড মুছুন (স্টকে বদল হবে না)
-                </button>
-              )}
+              <button onClick={() => handleDeleteRecord(selectedItem)} disabled={isSaving} className="mt-3 bg-white text-red-600 border border-red-200 px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 active:scale-95 transition disabled:opacity-50">
+                <Trash2 size={12} /> {selectedItem.fromProduct ? 'শুধু মেয়াদের তারিখ সরান (স্টকে বদল হবে না)' : 'শুধু রেকর্ড মুছুন (স্টকে বদল হবে না)'}
+              </button>
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">
               <button onClick={() => setIsDisposeModalOpen(false)} className="flex-1 bg-white border border-gray-300 text-gray-700 py-2 rounded-xl font-bold shadow-sm text-sm">বাতিল</button>

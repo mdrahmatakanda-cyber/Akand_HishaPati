@@ -187,7 +187,15 @@ export default function ContactsPage({ onBack }: Props) {
           <div className="bg-white border border-gray-300 rounded-xl px-3 py-2 flex items-center gap-2 shadow-sm focus-within:border-da-depotBlue">
             <Search size={18} className="text-gray-400" />
             <input type="text" placeholder={`${getTabTitle()} খোঁজ করুন...`} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full outline-none text-sm bg-transparent placeholder-gray-400" />
-            <Mic size={18} className="text-gray-400" />
+            <button aria-label="মুখে বলে খুঁজুন" onClick={() => {
+              const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+              if (!SR) { showAppToast('এই ব্রাউজারে মুখে বলে খোঁজা যায় না — লিখে খুঁজুন।', 'error'); return; }
+              const rec = new SR();
+              rec.lang = 'bn-BD';
+              rec.onresult = (e: any) => setSearchQuery(e.results?.[0]?.[0]?.transcript || '');
+              rec.onerror = () => showAppToast('শোনা যায়নি — আবার চেষ্টা করুন।', 'error');
+              rec.start();
+            }} className="shrink-0 active:scale-90 transition"><Mic size={18} className="text-gray-400" /></button>
           </div>
         </div>
 
@@ -244,7 +252,18 @@ export default function ContactsPage({ onBack }: Props) {
             
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
               
-              <button className="w-full bg-white border border-da-depotBlue text-da-depotBlue py-2.5 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
+              <button onClick={async () => {
+                const nav: any = navigator as any;
+                if (!nav.contacts?.select) {
+                  showAppToast('এই ব্রাউজারে ফোনবুক থেকে আনা যায় না — নাম ও নম্বর হাতে লিখুন।', 'error');
+                  return;
+                }
+                try {
+                  const picked = await nav.contacts.select(['name', 'tel'], { multiple: false });
+                  const c = picked?.[0];
+                  if (c) setFormData((f) => ({ ...f, name: c.name?.[0] || f.name, mobile: String(c.tel?.[0] || '').replace(/[^0-9+]/g, '') || f.mobile }));
+                } catch { /* ব্যবহারকারী বাতিল করেছেন */ }
+              }} className="w-full bg-white border border-da-depotBlue text-da-depotBlue py-2.5 rounded-xl font-bold text-sm shadow-sm flex items-center justify-center gap-2 active:scale-95 transition">
                 <Phone size={18}/> ফোনবুক থেকে আনুন
               </button>
 

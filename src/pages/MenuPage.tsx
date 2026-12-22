@@ -212,7 +212,7 @@ export default function MenuPage({
     setConfirmModal({
       show: true,
       title: 'দোকান ডিলিট করবেন?',
-      message: `আপনি কি সত্যিই "${name}" দোকানটি মুছে ফেলতে চান? এর ফলে এই দোকানের সব ডাটা (প্রোডাক্ট, খাতা) চিরতরে মুছে যাবে!`,
+      message: `"${name}" ব্যবসাটি রিসাইকেল বিনে যাবে — সব ডাটা থাকবে, বিন থেকে ফেরানো যাবে। মুছবেন?`,
       action: async () => {
         setConfirmModal(prev => ({ ...prev, show: false }));
         setIsSaving(true);
@@ -222,21 +222,27 @@ export default function MenuPage({
             if (profileError) throw new Error("প্রোফাইল আপডেট ব্যর্থ: " + profileError.message);
           }
 
+          // safe delete — চিরতরে নয়, রিসাইকেল বিনে যাবে।
           const { data: deletedData, error: deleteError } = await supabase
             .from('businesses')
-            .delete()
+            .update({ deleted_at: new Date().toISOString() })
             .eq('id', id)
-            .select(); 
+            .is('deleted_at', null)
+            .select();
 
-          if (deleteError) throw new Error(deleteError.message);
-          
+          if (deleteError) {
+            if (/deleted_at/i.test(String(deleteError.message || ''))) {
+              throw new Error('ব্যবসা মোছার ব্যবস্থা চালু হয়নি — আগে SQL ২০ চালান। কিছুই মোছা হয়নি।');
+            }
+            throw new Error(deleteError.message);
+          }
           if (!deletedData || deletedData.length === 0) {
-             throw new Error("ডিলিট করা সম্ভব হয়নি! ডাটাবেসে পলিসি বা রিলেশন চেক করুন।");
+             throw new Error('ডিলিট করা সম্ভব হয়নি — ব্যবসাটি আগেই মোছা থাকতে পারে, তালিকা রিফ্রেশ করে দেখুন।');
           }
           
           await refreshBusinesses();
           setIsEditShopModalOpen(false);
-          showToast('দোকান সফলভাবে ডিলিট হয়েছে!');
+          showToast('ব্যবসা রিসাইকেল বিনে গেছে — সেখান থেকে ফেরানো যাবে।');
         } catch (error: any) { 
           showToast(error.message, 'error'); 
         } finally { 

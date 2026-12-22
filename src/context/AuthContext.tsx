@@ -177,7 +177,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!error && data) staffBiz = data;
       }
 
-      const owned = (ownedBiz || []) as Business[];
+      // safe delete করা ব্যবসা তালিকায় নয় (রিসাইকেল বিন থেকে ফেরানো যাবে)।
+      const owned = ((ownedBiz || []) as Business[]).filter((b: any) => !b.deleted_at);
+      staffBiz = staffBiz.filter((b: any) => !b.deleted_at);
       const merged: Business[] = [];
       for (const b of [...owned, ...staffBiz]) {
         if (!merged.some(x => x.id === b.id)) merged.push(b);

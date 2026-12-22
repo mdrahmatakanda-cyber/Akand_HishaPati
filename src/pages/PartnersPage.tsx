@@ -12,7 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { demoPartners, demoPartnerTransactions, demoBusinessProfitNow, demoRecordPartnerTx, demoUpsertPartner, demoDeletePartner } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
-import { fetchDealerLedgerForProfit, fetchPurchasePriceMap, fetchItemsByParentIds } from '../lib/db';
+import { fetchDealerLedgerForProfit, fetchPurchasePriceMap, fetchItemsByParentIds, fetchAllPaged } from '../lib/db';
 import { uploadImageToSupabase, uploadDocumentFiles, getUpstashFileUrl } from '../lib/upload';
 import { PersonPhotoField, DocumentFilesField, BankSelect, NidScanField, FormLabel } from '../components/FormKit';
 import { PageHeader, InfoTip } from '../components/ui';
@@ -343,11 +343,12 @@ function PartnerIdCard({ partner, businessName, businessLogo, design, docRef }: 
         <span style={{ fontSize: size * 0.42 }}>{(bnBusinessName(businessName) || 'ব্য').slice(0, 1)}</span>
       </div>
     );
-  const cardClass = 'relative w-[300px] h-[478px] shrink-0 bg-white text-slate-900 rounded-[20px] overflow-hidden border border-slate-300 shadow-lg flex flex-col';
+  // লম্বা লেখায় কার্ড কাটবে না — উচ্চতা বাড়তে পারে (সর্বনিম্ন ৪৭৮)।
+  const cardClass = 'relative w-[300px] min-h-[478px] shrink-0 bg-white text-slate-900 rounded-[20px] overflow-hidden border border-slate-300 shadow-lg flex flex-col';
   const row = (label: string, value?: string | null) => (
     <p className="flex justify-between items-start gap-3 border-b border-slate-100 pb-1">
       <span className="font-bold text-slate-500 shrink-0">{label}</span>
-      <span className="font-bold text-right break-words">{value || 'দেওয়া হয়নি'}</span>
+      <span className="font-bold text-right break-words min-w-0 [overflow-wrap:anywhere]">{value || 'দেওয়া হয়নি'}</span>
     </p>
   );
   return (
@@ -648,6 +649,8 @@ export default function PartnersPage({ onBack }: Props) {
   const [nomineeImage, setNomineeImage] = useState<File | null>(null);
   const [signatureImage, setSignatureImage] = useState<File | null>(null);
   const [partnerDocs, setPartnerDocs] = useState<File[]>([]);
+  const [removedPartnerDocs, setRemovedPartnerDocs] = useState<string[]>([]);
+  const [partnerPhotoRemoved, setPartnerPhotoRemoved] = useState(false);
   const nomineeImageInputRef = useRef<HTMLInputElement>(null);
   const signatureInputRef = useRef<HTMLInputElement>(null);
   const documentRef = useRef<HTMLDivElement | null>(null);
@@ -708,11 +711,11 @@ export default function PartnersPage({ onBack }: Props) {
         // বাড়তি পাহারা হিসেবে থাকে)।
         const bizIds = [activeBusiness.id];
 
-        const partnerRes = await supabase.from('partners').select('*').in('business_id', bizIds).is('deleted_at', null);
+        const partnerRes = await fetchAllPaged((f, t) => supabase.from('partners').select('*').in('business_id', bizIds).is('deleted_at', null).order('id').range(f, t));
         if (partnerRes.error) throw partnerRes.error;
         const partnerIds = (partnerRes.data || []).map((p: any) => p.id);
         const txRes = partnerIds.length
-          ? await supabase.from('partner_transactions').select('*').in('partner_id', partnerIds).is('deleted_at', null)
+          ? await fetchAllPaged((f, t) => supabase.from('partner_transactions').select('*').in('partner_id', partnerIds).is('deleted_at', null).order('id').range(f, t))
           : { data: [] as any[], error: null };
         if (txRes.error) throw txRes.error;
 
@@ -733,10 +736,10 @@ export default function PartnersPage({ onBack }: Props) {
         // থাকলে ফিল্টার ছাড়া আবার চেষ্টা (নীরবে ০ ধরা নয়)।
         const sumModeExpenses = async () => {
           const attempts = [
-            () => supabase.from('expenses').select('amount, is_depot').in('business_id', bizIds).is('deleted_at', null),
-            () => supabase.from('expenses').select('amount, is_depot').in('business_id', bizIds),
-            () => supabase.from('expenses').select('amount').in('business_id', bizIds).is('deleted_at', null),
-            () => supabase.from('expenses').select('amount').in('business_id', bizIds),
+            () => fetchAllPaged((f, t) => supabase.from('expenses').select('id, amount, is_depot').in('business_id', bizIds).is('deleted_at', null).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('expenses').select('id, amount, is_depot').in('business_id', bizIds).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('expenses').select('id, amount').in('business_id', bizIds).is('deleted_at', null).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('expenses').select('id, amount').in('business_id', bizIds).order('id').range(f, t)),
           ];
           let lastError: any = null;
           for (const attempt of attempts) {
@@ -754,10 +757,10 @@ export default function PartnersPage({ onBack }: Props) {
         };
         const fetchModeSales = async () => {
           const attempts = [
-            () => supabase.from('sales').select('id, total_amount, discount, is_depot, deleted_at').in('business_id', bizIds).is('deleted_at', null),
-            () => supabase.from('sales').select('id, total_amount, discount, is_depot').in('business_id', bizIds),
-            () => supabase.from('sales').select('id, total_amount, discount, deleted_at').in('business_id', bizIds).is('deleted_at', null),
-            () => supabase.from('sales').select('id, total_amount, discount').in('business_id', bizIds),
+            () => fetchAllPaged((f, t) => supabase.from('sales').select('id, total_amount, discount, is_depot, deleted_at').in('business_id', bizIds).is('deleted_at', null).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('sales').select('id, total_amount, discount, is_depot').in('business_id', bizIds).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('sales').select('id, total_amount, discount, deleted_at').in('business_id', bizIds).is('deleted_at', null).order('id').range(f, t)),
+            () => fetchAllPaged((f, t) => supabase.from('sales').select('id, total_amount, discount').in('business_id', bizIds).order('id').range(f, t)),
           ];
           let lastError: any = null;
           for (const attempt of attempts) {
@@ -862,7 +865,7 @@ export default function PartnersPage({ onBack }: Props) {
     setPartnerImage(null);
     setNomineeImage(null);
     setSignatureImage(null);
-    setPartnerDocs([]);
+    setPartnerDocs([]); setRemovedPartnerDocs([]); setPartnerPhotoRemoved(false);
     setIsAddModalOpen(true);
   };
 
@@ -894,7 +897,7 @@ export default function PartnersPage({ onBack }: Props) {
     setPartnerImage(null);
     setNomineeImage(null);
     setSignatureImage(null);
-    setPartnerDocs([]);
+    setPartnerDocs([]); setRemovedPartnerDocs([]); setPartnerPhotoRemoved(false);
     setIsAddModalOpen(true);
   };
 
@@ -946,10 +949,10 @@ export default function PartnersPage({ onBack }: Props) {
       if (!isDemoMode) {
         if (!activeBusiness?.id) throw new Error('সক্রিয় ব্যবসা পাওয়া যায়নি — আবার লগইন করে চেষ্টা করুন');
 
-        let uploadedImageUrl = selectedPartner?.image_url || '';
+        let uploadedImageUrl = partnerPhotoRemoved ? '' : (selectedPartner?.image_url || '');
         let uploadedNomineePhotoUrl = selectedPartner?.nominee_photo_url || '';
         // ডকুমেন্ট একাধিক (2026-12-22): আগেরগুলোর সঙ্গে নতুনগুলো যোগ হয়।
-        const existingDocs = wasEditing && selectedPartner ? partnerDocuments(selectedPartner) : [];
+        const existingDocs = (wasEditing && selectedPartner ? partnerDocuments(selectedPartner) : []).filter(d => !removedPartnerDocs.includes(d));
         let allDocs = existingDocs;
 
         if (partnerImage) uploadedImageUrl = await uploadImageToSupabase(partnerImage, 'partners');
@@ -1093,9 +1096,9 @@ export default function PartnersPage({ onBack }: Props) {
           initial_capital: initialCapital,
           image_url: partnerImage
             ? URL.createObjectURL(partnerImage)
-            : (wasEditing && selectedPartner ? selectedPartner.image_url || '' : ''),
+            : (partnerPhotoRemoved ? '' : (wasEditing && selectedPartner ? selectedPartner.image_url || '' : '')),
           documents: [
-            ...(wasEditing && selectedPartner ? partnerDocuments(selectedPartner) : []),
+            ...(wasEditing && selectedPartner ? partnerDocuments(selectedPartner).filter(d => !removedPartnerDocs.includes(d)) : []),
             ...partnerDocs.map(f => f.type === 'application/pdf' ? 'dummy-pdf-key' : URL.createObjectURL(f)),
           ],
           document_url: (wasEditing && selectedPartner ? selectedPartner.document_url || '' : '')
@@ -1850,8 +1853,9 @@ export default function PartnersPage({ onBack }: Props) {
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
               {/* নিজের ছবি সবার উপরে প্রথমে (2026-12-22) */}
               <PersonPhotoField label="পার্টনারের ছবি" file={partnerImage}
-                existingUrl={isEditing ? selectedPartner?.image_url : null}
-                onChange={setPartnerImage} />
+                existingUrl={isEditing && !partnerPhotoRemoved ? selectedPartner?.image_url : null}
+                onChange={f => { setPartnerImage(f); if (f) setPartnerPhotoRemoved(false); }}
+                onRemoveExisting={() => setPartnerPhotoRemoved(true)} />
 
               <NidScanField onResult={r => setPartnerForm(prev => ({
                 ...prev,
@@ -2003,7 +2007,8 @@ export default function PartnersPage({ onBack }: Props) {
 
               {/* ডকুমেন্ট সবার নিচে, একাধিক ফাইল (2026-12-22) */}
               <DocumentFilesField files={partnerDocs} onChange={setPartnerDocs}
-                existingCount={isEditing && selectedPartner ? partnerDocuments(selectedPartner).length : 0} />
+                existingDocs={isEditing && selectedPartner ? partnerDocuments(selectedPartner).filter(d => !removedPartnerDocs.includes(d)) : []}
+                onRemoveExisting={d => setRemovedPartnerDocs(prev => [...prev, d])} />
             </div>
             <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2 shrink-0">
               {isEditing && selectedPartner && <button onClick={() => setIsDeleteModalOpen(true)} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>}

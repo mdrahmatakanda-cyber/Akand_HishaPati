@@ -16,13 +16,14 @@ import {
   demoCompaniesList, demoSuppliers, demoCollectOrPayDue, demoDepots, demoDepotDealers,
   demoDepotProductRows, demoCompanyStockValue, demoCompanyLedger, demoCompanyLedgerRows,
   demoCompanyPawnaNet, demoAddCompanyLedgerRows, demoRecordCompanyAction,
-  demoUpsertCompany, demoDeleteCompany, demoUpsertSupplier, demoDeleteSupplier, demoForMode,
+  demoUpsertCompany, demoDeleteCompany, demoUpsertSupplier, demoDeleteSupplier, demoForMode, demoDeleteCompanyLedgerLine,
   demoSupplierPurchases,
 } from '../../lib/demoData';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, usePagination } from '../../components/ListHelpers';
 import CompanyUploads, { emptyCompanyUploads, parseCompanyDocuments, buildCompanyDocuments, type CompanyUploadState } from '../../components/CompanyUploads';
 import { uploadImageToSupabase, uploadPdfToUpstash, getUpstashFileUrl , uploadDocumentFiles } from '../../lib/upload';
+import { deleteCompanyLedgerLine } from '../../lib/transferDelete';
 
 interface Props {
   onBack: () => void;
@@ -1865,6 +1866,7 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
                   <div
                     key={item.id}
                     onClick={() => setSelectedActivity({
+                      rawId: item.id,
                       type: getEntryLabel(item),
                       date: formatDate(item.entry_date || item.created_at || ''),
                       amount: item.amount || 0,
@@ -2152,8 +2154,21 @@ export default function DepotCompanyPage({ onBack, onNavigate }: Props) {
               <div><p className="text-[11px] font-bold text-da-textMuted mb-0.5">তারিখ</p><p className="font-bold text-sm text-da-textDark">{selectedActivity.date}</p></div>
               <div><p className="text-[11px] font-bold text-da-textMuted mb-0.5">পরিমাণ / বিবরণ</p><p className="font-bold text-sm text-da-depotBlue">৳{formatMoney(selectedActivity.amount)}</p><p className="text-xs text-da-textDark mt-1 bg-da-depotBg p-2 rounded-lg border border-da-cardBorder">{selectedActivity.details}</p></div>
             </div>
-            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg">
-              <button onClick={() => setSelectedActivity(null)} className="w-full bg-da-depotNavy text-white py-2 rounded-xl font-bold">বন্ধ করুন</button>
+            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
+              {selectedActivity.rawId && (
+                <button onClick={async () => {
+                  if (!window.confirm('এই লেজার এন্ট্রি রিসাইকেল বিনে যাবে, সংশ্লিষ্ট হিসাব (পাওনা/বাকি/স্টক) উল্টে যাবে। ডিলিট করবেন?')) return;
+                  try {
+                    if (isDemoMode) demoDeleteCompanyLedgerLine(String(selectedActivity.rawId));
+                    else await deleteCompanyLedgerLine(String(selectedActivity.rawId));
+                    showAppToast('এন্ট্রি রিসাইকেল বিনে সরানো হয়েছে', 'success');
+                    setSelectedActivity(null);
+                    if (selectedCompany) await fetchCompanyDetailsData(selectedCompany.id);
+                    fetchData();
+                  } catch (e: any) { showAppToast(e?.message || 'ডিলিট হয়নি — আবার চেষ্টা করুন।', 'error'); }
+                }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
+              )}
+              <button onClick={() => setSelectedActivity(null)} className="flex-1 bg-da-depotNavy text-white py-2 rounded-xl font-bold">বন্ধ করুন</button>
             </div>
           </div>
         </div>

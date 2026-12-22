@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   ArrowLeft, Search, Clock, 
-  X, ScanBarcode, Tag, Building2, Package, Loader2, List, Truck, ReceiptText, Plus, Edit2, Printer, Share2, Download, ShieldCheck, Percent, AlignLeft, AlertCircle
+  X, ScanBarcode, Tag, Building2, Package, Loader2, List, Truck, ReceiptText, Plus, Edit2, Printer, Share2, Download, ShieldCheck, Percent, AlignLeft, AlertCircle, Trash2
 } from 'lucide-react';
 // html5-qrcode ভারী লাইব্রেরি — শুধু type import (runtime-এ আসে না);
 // আসল লোড স্ক্যানার খোলার সময় dynamic import-এ (নিচের effect)।
@@ -11,7 +11,7 @@ import { useAppContext } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { fetchProductListData, queryWithFallbacks, fetchPartyNameMaps, purchasePartyName } from '../../lib/db';
-import { demoProducts, demoDepotStockHistory, demoForMode, demoUpsertProduct } from '../../lib/demoData';
+import { demoProducts, demoDepotStockHistory, demoForMode, demoUpsertProduct, demoDeleteProduct } from '../../lib/demoData';
 import { dealerNameFromSaleNote } from './DepotSalesKhataPage';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, usePagination } from '../../components/ListHelpers';
@@ -909,6 +909,21 @@ export default function DepotStockPage({ onBack, onNavigate }: Props) {
                 <textarea value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })} className="w-full border border-gray-300 rounded-lg p-2.5 text-sm outline-none min-h-[60px]" />
               </div>
               <div className="flex gap-2 pt-1">
+                <button onClick={async () => {
+                  if (!window.confirm(`"${editForm.name}" প্রোডাক্টটি রিসাইকেল বিনে যাবে — ফেরানো যাবে। মুছবেন?`)) return;
+                  try {
+                    if (isDemoMode) demoDeleteProduct(String(editForm.id));
+                    else {
+                      const { error } = await supabase.from('products')
+                        .update({ deleted_at: new Date().toISOString() }).eq('id', editForm.id).is('deleted_at', null);
+                      if (error) throw error;
+                    }
+                    setEditForm(null);
+                    setSelectedProductDetails(null);
+                    showToast('প্রোডাক্ট রিসাইকেল বিনে গেছে', 'success');
+                    fetchData();
+                  } catch (e: any) { showToast(friendlyErrorMessage(e, 'ডিলিট করা যায়নি।'), 'error'); }
+                }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
                 <button onClick={() => setEditForm(null)} className="flex-1 bg-gray-100 text-gray-800 py-2.5 rounded-xl font-bold">বাতিল</button>
                 <button onClick={handleSaveDepotEdit} disabled={isSaving} className="flex-1 bg-da-depotBlue text-white py-2.5 rounded-xl font-bold flex items-center justify-center gap-2">
                   {isSaving ? <Loader2 size={18} className="animate-spin" /> : 'সেভ করুন'}

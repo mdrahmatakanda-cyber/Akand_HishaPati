@@ -9,8 +9,8 @@ import { toBangla, formatMoney, toMoney, toSignedMoney, friendlyErrorMessage, lo
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments, demoRestoreDealerTransferLine, demoRestoreDepotTransfer, demoRestoreOfficerTx, demoRestoreStaffMember, demoRestoreRole, demoPermanentDelete, demoStaffMembers, demoForMode } from '../lib/demoData';
-import { restoreDealerTransferLine, restoreDepotTransfer } from '../lib/transferDelete';
+import { demoDeletedItems, demoRestoreLoan, demoRestoreLoanPayment, demoLoans, demoLoanPayments, demoRestoreDealerTransferLine, demoRestoreCompanyLedgerLine, demoRestoreDepotTransfer, demoRestoreOfficerTx, demoRestoreStaffMember, demoRestoreRole, demoPermanentDelete, demoStaffMembers, demoForMode } from '../lib/demoData';
+import { restoreDealerTransferLine, restoreCompanyLedgerLine, restoreDepotTransfer } from '../lib/transferDelete';
 import { showAppToast } from '../components/PremiumToast';
 import { PageHeader, InfoTip } from '../components/ui';
 
@@ -51,7 +51,21 @@ export const RECYCLE_TYPES: Record<
   Notification:{ label: 'নোটিফিকেশন', icon: FileText,        table: 'notifications', nameField: 'title' },
   Role:      { label: 'পদবী',          icon: Users,           table: 'custom_roles', nameField: 'name' },
   Staff:     { label: 'স্টাফ',          icon: Users,           table: 'staff_members', nameField: 'name' },
+  Business:  { label: 'ব্যবসা',         icon: Building2,       table: 'businesses',    nameField: 'name' },
+  Bank:      { label: 'ব্যাংক',         icon: Banknote,        table: 'banks',         nameField: 'name' },
+  OfficerRole:{ label: 'অফিসার পদবী',  icon: Users,           table: 'officer_roles', nameField: 'name' },
 };
+
+// ধরন মোড অনুযায়ী আলাদা: ডিপোর ধরন (ডিলার/ট্রান্সফার/বোনাস/
+// লেজার) দোকানে নয়, দোকানের ধরন (কাস্টমার/ওয়ারেন্টি/মার্কেট)
+// ডিপোতে নয়। অফিসার/কর্মচারী দুই মোডেই নিজের নামে থাকে।
+// মার্কেট ও কোম্পানি ডিপোর অংশ, দোকানে নয়।
+const DEPOT_ONLY_TYPES = new Set(['Dealer', 'Depot', 'Transfer', 'Bonus', 'DealerLedger', 'CompanyLedger', 'OfficerTx', 'Market', 'MarketShop', 'Company', 'OfficerRole']);
+const SHOP_ONLY_TYPES = new Set(['Customer', 'Warranty']);
+const typeAllowedInMode = (type: string, isDepot: boolean) =>
+  isDepot ? !SHOP_ONLY_TYPES.has(type) : !DEPOT_ONLY_TYPES.has(type);
+const typeLabelForMode = (type: string, isDepot: boolean) =>
+  type === 'Officer' && !isDepot ? 'কর্মচারী' : (RECYCLE_TYPES[type]?.label || type);
 
 type TransferCfg = {
   nameFn: (row: any) => string;
@@ -116,7 +130,7 @@ const TRANSFER_TABLES: Record<string, TransferCfg> = {
 
 export default function RecycleBinPage({ onBack }: Props) {
   const { isDemoMode } = useAppContext();
-  const { activeBusiness } = useAuth();
+  const { activeBusiness, user } = useAuth();
   const allBizIds = activeBusiness?.id ? [activeBusiness.id] : []; // fix16: শপ/ডিপো সম্পূর্ণ আলাদা — শুধু সক্রিয় ব্যবসা
   const isDepotBiz = isDemoMode
     ? (() => { try { return localStorage.getItem('appMode') === 'depot'; } catch { return false; } })()
@@ -130,6 +144,7 @@ export default function RecycleBinPage({ onBack }: Props) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState('All');
   const [isHelpOpen, setIsHelpOpen] = useState(false);
+  const [loadWarning, setLoadWarning] = useState('');
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [isRestoreModalOpen, setIsRestoreModalOpen] = useState(false);
@@ -142,7 +157,9 @@ export default function RecycleBinPage({ onBack }: Props) {
     try {
       if (isDemoMode) {
         setItems(
-          demoForMode(demoDeletedItems, isDepotBiz).map((it: any) => ({
+          demoForMode(demoDeletedItems, isDepotBiz)
+            .filter((it: any) => typeAllowedInMode(it.type, isDepotBiz))
+            .map((it: any) => ({
             ...it,
             rawDeletedAt: new Date(it.deletedAt).getTime(),
           }))
@@ -150,7 +167,9 @@ export default function RecycleBinPage({ onBack }: Props) {
       } else {
         if (!activeBusiness?.id) { setItems([]); return; }
         const bizId = activeBusiness.id;
-        const simpleTypes = Object.entries(RECYCLE_TYPES).filter(([, c]) => c.table);
+        setLoadWarning('');
+        const failedTypes: string[] = [];
+        const simpleTypes = Object.entries(RECYCLE_TYPES).filter(([type, c]) => c.table && type !== 'Business' && typeAllowedInMode(type, isDepotBiz));
 
         const results = await Promise.all([
           ...simpleTypes.map(async ([type, cfg]) => {
@@ -164,7 +183,7 @@ export default function RecycleBinPage({ onBack }: Props) {
                 .in('business_id', allBizIds.length ? allBizIds : [bizId])
                 .not('deleted_at', 'is', null);
               const { data, error } = res;
-              if (error) return [];
+              if (error) { failedTypes.push(typeLabelForMode(type, isDepotBiz)); return []; }
               return (data || []).map((row: any) => ({
                 id: row.id,
                 type,
@@ -181,9 +200,23 @@ export default function RecycleBinPage({ onBack }: Props) {
                 deletedAt: row.deleted_at,
                 rawDeletedAt: new Date(row.deleted_at).getTime(),
               }));
-            } catch { return []; }
+            } catch { failedTypes.push(typeLabelForMode(type, isDepotBiz)); return []; }
           }),
-          ...Object.entries(TRANSFER_TABLES).map(async ([tbl, cfg]) => {
+          // ব্যবসা: নিজের মোছা ব্যবসা (owner) — business_id নয়, id দিয়ে।
+          (async () => {
+            if (!user?.id) return [];
+            const { data, error } = await supabase.from('businesses').select('*')
+              .eq('owner_id', user.id).not('deleted_at', 'is', null);
+            if (error) { failedTypes.push('ব্যবসা'); return []; }
+            return (data || [])
+              .filter((row: any) => (String(row.type) === 'depot') === isDepotBiz)
+              .map((row: any) => ({
+                id: row.id, type: 'Business', sourceTable: 'businesses',
+                name: row.name || 'ব্যবসা (নাম দেওয়া হয়নি)', amount: 0,
+                deletedAt: row.deleted_at, rawDeletedAt: new Date(row.deleted_at).getTime(),
+              }));
+          })(),
+          ...(isDepotBiz ? Object.entries(TRANSFER_TABLES) : []).map(async ([tbl, cfg]) => {
             try {
               const rows = await cfg.fetchRows(bizId);
               return rows.map((row: any) => ({
@@ -198,6 +231,9 @@ export default function RecycleBinPage({ onBack }: Props) {
             } catch { return []; }
           }),
         ]);
+        if (failedTypes.length) {
+          setLoadWarning(`কিছু ধরন লোড হয়নি (${[...new Set(failedTypes)].join(', ')}) — ওই ধরনের মোছা ডাটা এই তালিকায় নেই। SQL চালানো হয়েছে কিনা দেখে আবার চেষ্টা করুন।`);
+        }
         setItems(results.flat().sort((a, b) => b.rawDeletedAt - a.rawDeletedAt));
       }
     } catch (err: any) {
@@ -533,7 +569,9 @@ export default function RecycleBinPage({ onBack }: Props) {
           // অন্য লেজার এন্ট্রি (পেমেন্ট/রিটার্ন/সমন্বয়) বন্ধ থাকে।
           await restoreDealerTransferLine(selectedItem.id);
         } else if (selectedItem.type === 'CompanyLedger') {
-          throw new Error('লেজার এন্ট্রি সরাসরি ফেরানো যাবে না — হিসাব মেলাতে সংশ্লিষ্ট প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
+          // fix22 (২১): পাওনা/পেমেন্ট/ড্যামেজ ফেরত হিসাবসহ ফেরে;
+          // মাল গ্রহণ/সরাসরি ডেলিভারি কারণসহ বন্ধ।
+          await restoreCompanyLedgerLine(selectedItem.id);
         } else if (selectedItem.type === 'Transfer') {
           if (selectedItem.sourceTable === 'depot_transfers') {
             await restoreDepotTransfer(selectedItem.id, allBizIds);
@@ -577,15 +615,38 @@ export default function RecycleBinPage({ onBack }: Props) {
 
           // যদি টাইপ 'Partner' হয়, তবে তার লেনদেনগুলোও রিস্টোর করুন
           if (selectedItem.type === 'Partner') {
+            // শুধু পার্টনারের সঙ্গে একই সময়ে মোছা লেনদেন ফিরবে —
+            // আগে আলাদা মোছা লেনদেন বিনেই থাকবে।
             const { error: childErr } = await supabase
               .from('partner_transactions')
               .update({ deleted_at: null })
-              .eq('partner_id', selectedItem.id);
+              .eq('partner_id', selectedItem.id)
+              .eq('deleted_at', selectedItem.deletedAt);
             if (childErr) throw new Error('মূল তথ্য ফিরেছে, কিন্তু পার্টনার লেনদেন ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
           }
 
           // অফিসার ফেরালে শুধু অফিসারের সাথে একই সময়ে মোছা
           // লেনদেন ফেরে — আগে আলাদাভাবে মোছা লেনদেন বিনেই থাকে।
+          if (selectedItem.type === 'Market') {
+            // মার্কেটের সঙ্গে মোছা দোকানও ফিরবে (একই সময়; পুরনো
+            // মোছায় এক মিনিটের মধ্যে মোছা দোকান)।
+            const from = new Date(new Date(selectedItem.deletedAt).getTime() - 60000).toISOString();
+            const { error: childErr } = await supabase
+              .from('market_shops')
+              .update({ deleted_at: null })
+              .eq('market_id', selectedItem.id)
+              .gte('deleted_at', from)
+              .lte('deleted_at', selectedItem.deletedAt);
+            if (childErr) throw new Error('মার্কেট ফিরেছে, কিন্তু তার দোকান ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
+          }
+          if (selectedItem.type === 'Loan') {
+            const { error: childErr } = await supabase
+              .from('loan_payments')
+              .update({ deleted_at: null })
+              .eq('loan_id', selectedItem.id)
+              .eq('deleted_at', selectedItem.deletedAt);
+            if (childErr) throw new Error('ঋণ ফিরেছে, কিন্তু কিস্তি ফেরেনি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
+          }
           if (selectedItem.type === 'Officer') {
             const { error: childErr } = await supabase
               .from('officer_transactions')
@@ -599,6 +660,7 @@ export default function RecycleBinPage({ onBack }: Props) {
       if (isDemoMode && selectedItem.type === 'Loan') demoRestoreLoan(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'LoanPayment') demoRestoreLoanPayment(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'DealerLedger') demoRestoreDealerTransferLine(selectedItem.id);
+      if (isDemoMode && selectedItem.type === 'CompanyLedger') demoRestoreCompanyLedgerLine(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'Transfer') demoRestoreDepotTransfer(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'OfficerTx') demoRestoreOfficerTx(selectedItem.id);
       if (isDemoMode && selectedItem.type === 'Staff') {
@@ -628,6 +690,9 @@ export default function RecycleBinPage({ onBack }: Props) {
     try {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
+        if (selectedItem.type === 'Business') {
+          throw new Error('ব্যবসা স্থায়ীভাবে মোছা যাবে না — ফেরাতে চাইলে পুনরুদ্ধার করুন।');
+        }
         const table = selectedItem.sourceTable || RECYCLE_TYPES[selectedItem.type]?.table;
         if (!table) throw new Error('এই ধরনের ডাটা মুছা যাচ্ছে না।');
         // যদি পার্টনার হয়, তবে তার ট্রানজেকশন আগে ডিলিট করুন
@@ -702,7 +767,8 @@ export default function RecycleBinPage({ onBack }: Props) {
     try {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
       if (!isDemoMode && activeBusiness?.id) {
-        const groups = items.reduce<Record<string, string[]>>((acc, it) => {
+        // ব্যবসা সব-মোছায় যাবে না — শুধু পুনরুদ্ধার।
+        const groups = items.filter((it) => it.type !== 'Business').reduce<Record<string, string[]>>((acc, it) => {
           const t = it.sourceTable || RECYCLE_TYPES[it.type]?.table;
           if (t) (acc[t] = acc[t] || []).push(it.id);
           return acc;
@@ -757,8 +823,8 @@ export default function RecycleBinPage({ onBack }: Props) {
           if (clearIds.has(`${d.type}:${d.id}`)) demoDeletedItems.splice(i, 1);
         }
       }
-      setItems([]);
-      showToast('রিসাইকেল বিন খালি করা হয়েছে!', 'success');
+      setItems((prev) => prev.filter((i) => i.type === 'Business'));
+      showToast('রিসাইকেল বিন খালি করা হয়েছে (ব্যবসা থাকলে তা রয়ে গেছে — শুধু ফেরানো যাবে)!', 'success');
       setIsClearAllModalOpen(false);
     } catch (err: any) {
       showToast(friendlyErrorMessage(err), 'error');
@@ -775,6 +841,9 @@ export default function RecycleBinPage({ onBack }: Props) {
       <PageHeader title="রিসাইকেল বিন" onBack={onBack} onHelp={() => setIsHelpOpen(true)} right={<button onClick={fetchDeletedItems} disabled={isLoading} className="p-1.5 bg-white/10 rounded-lg hover:bg-white/20 transition disabled:opacity-50"><RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} /></button>} />
 
       <main className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-3 pb-8">
+        {loadWarning && (
+          <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">{loadWarning}</p>
+        )}
         {/* কন্ট্রোল প্যানেল */}
         <div className="bg-white border border-gray-200 rounded-xl p-2.5 shadow-sm flex flex-col gap-2 shrink-0">
           <div className="flex items-center bg-gray-100 border border-gray-300 rounded-lg px-3 py-2">
@@ -799,9 +868,9 @@ export default function RecycleBinPage({ onBack }: Props) {
                 className="w-full bg-gray-100 border border-gray-300 rounded-lg px-3 py-2 text-sm outline-none appearance-none font-bold text-gray-700 pr-8"
               >
                 <option value="All">সব ডাটা ({toBangla(items.length)})</option>
-                {Object.entries(RECYCLE_TYPES).map(([key, cfg]) => (
+                {Object.entries(RECYCLE_TYPES).filter(([key]) => typeAllowedInMode(key, isDepotBiz)).map(([key]) => (
                   <option key={key} value={key}>
-                    {cfg.label} ({toBangla(typeCounts[key] || 0)})
+                    {typeLabelForMode(key, isDepotBiz)} ({toBangla(typeCounts[key] || 0)})
                   </option>
                 ))}
               </select>
@@ -862,7 +931,7 @@ export default function RecycleBinPage({ onBack }: Props) {
                       <div className="min-w-0">
                         <h3 className="font-bold text-sm text-gray-800 truncate">{item.name}</h3>
                         <p className="text-[11px] font-bold text-gray-500 mt-0.5 uppercase tracking-wide">
-                          {cfg?.label || item.type}
+                          {typeLabelForMode(item.type, isDepotBiz)}
                         </p>
                       </div>
                     </div>

@@ -421,6 +421,7 @@ export function salesMarginOf(sales: any[], priceMap?: PurchasePriceMap): SalesM
       continue;
     }
     let itemsSum = 0;
+    let knownItemsSum = 0;
     for (const item of items) {
       const qty = Number(item?.quantity) || 0;
       const lineTotal = item?.total !== null && item?.total !== undefined && item?.total !== ''
@@ -432,18 +433,27 @@ export function salesMarginOf(sales: any[], priceMap?: PurchasePriceMap): SalesM
         out.missingCostLines += 1;
         continue;
       }
+      knownItemsSum += lineTotal;
       out.grossSaleValue += lineTotal;
       out.costValue += pp * qty;
       out.margin += lineTotal - pp * qty;
     }
-    const totalAmount = Number(sale.total_amount || 0);
-    const impliedDiscount = totalAmount > 0 ? itemsSum - totalAmount : 0;
+    // total_amount সত্যিই ০ থাকলে (পুরো ছাড়/ফ্রি) implied ছাড় =
+    // আইটেম-মোট; ঘরটাই না থাকলে (null/undefined) ছাড় ধরা হয় না।
+    const hasTotal = sale.total_amount !== null && sale.total_amount !== undefined && sale.total_amount !== '';
+    const totalAmount = hasTotal ? Number(sale.total_amount) || 0 : itemsSum;
+    const impliedDiscount = itemsSum - totalAmount;
     const discount = Math.min(
       Math.max(Number(sale.discount) || 0, impliedDiscount, 0),
       Math.max(itemsSum, 0),
     );
-    out.discount += discount;
-    out.margin -= discount;
+    // কেনা দাম না-পাওয়া লাইন margin-এ নেই — তার ভাগের ছাড়ও
+    // margin থেকে বাদ যাবে না; ছাড় শুধু জানা লাইনের অনুপাতে বাদ।
+    const effectiveDiscount = itemsSum > 0
+      ? discount * Math.max(0, Math.min(knownItemsSum, itemsSum)) / itemsSum
+      : discount;
+    out.discount += effectiveDiscount;
+    out.margin -= effectiveDiscount;
   }
   return out;
 }

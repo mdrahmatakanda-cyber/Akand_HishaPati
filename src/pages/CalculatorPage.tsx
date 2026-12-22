@@ -40,7 +40,7 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
       else if (prevOp === '/') tempResult = num2 !== 0 ? num1 / num2 : NaN;
 
       if (isNaN(tempResult)) {
-        setDisplay('Error');
+        setDisplay('ভুল হয়েছে');
         setEquation('');
         return;
       }
@@ -86,7 +86,7 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
       setEquation('');
       setIsCalculated(true);
     } catch {
-      setDisplay('Error');
+      setDisplay('ভুল হয়েছে');
       setEquation('');
     }
   };
@@ -98,7 +98,7 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
   };
 
   const handleDelete = () => {
-    if (display.length === 1 || display === 'Error') {
+    if (display.length === 1 || display === 'ভুল হয়েছে') {
       setDisplay('0');
     } else {
       setDisplay(display.slice(0, -1));
@@ -121,7 +121,7 @@ export default function CalculatorPage({ onBack }: CalculatorProps) {
         <div className="bg-white rounded-2xl shadow-sm border border-da-cardBorder p-4 flex flex-col items-end justify-end h-40 mb-4">
           <div className="text-gray-500 text-sm h-6">{equation}</div>
           <div className="text-4xl font-black text-da-textDark mt-2 truncate w-full text-right">
-            {display === 'Error' ? 'ভুল হয়েছে' : toBangla(display)}
+            {display === 'ভুল হয়েছে' ? display : toBangla(display)}
           </div>
         </div>
 

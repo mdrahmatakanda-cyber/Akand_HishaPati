@@ -6,8 +6,8 @@ import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { showAppToast } from '../components/PremiumToast';
-import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue, demoRecordCash, demoForMode } from '../lib/demoData';
-import { fetchCompaniesWithDue, isMissingColumnError, insertDuePayment } from '../lib/db';
+import { demoDepotDealers, demoCustomers, demoSuppliers, demoCompaniesList, demoCollectOrPayDue, demoAddManualDue, demoRecordCash, demoForMode, demoOfficers } from '../lib/demoData';
+import { fetchCompaniesWithDue, isMissingColumnError, insertDuePayment, fetchAllPaged } from '../lib/db';
 import { PageHeader, InfoTip } from '../components/ui';
 
 interface Props {
@@ -47,6 +47,8 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
   const [payMethod, setPayMethod] = useState('cash');
   const [payBank, setPayBank] = useState('');
   const [isPaying, setIsPaying] = useState(false);
+  const [payOfficerId, setPayOfficerId] = useState('');
+  const [officers, setOfficers] = useState<any[]>([]);
 
   // fix16: ডিপোর বাকি ডিলার/কোম্পানি/সাপ্লায়ারের — কাস্টমার নয়;
   // দোকানের বাকি কাস্টমার/সাপ্লায়ারের। মোড লাইভে সক্রিয় ব্যবসা
@@ -85,15 +87,15 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
       } else {
         if (!activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি।');
         const [salesRes, purchasesRes, customersRes, suppliersRes, dealersRes, companiesRes] = await Promise.all([
-          supabase.from('sales').select('id, customer_id, due_amount, paid_amount, sale_date, is_depot').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0),
-          supabase.from('purchases').select('id, supplier_id, due_amount, paid_amount, purchase_date, note').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0),
+          fetchAllPaged((f, t) => supabase.from('sales').select('id, customer_id, due_amount, paid_amount, sale_date, is_depot').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('purchases').select('id, supplier_id, due_amount, paid_amount, purchase_date, note').eq('business_id', activeBusiness.id).is('deleted_at', null).gt('due_amount', 0).order('id').range(f, t)),
           // fix16: ডিপোতে কাস্টমার আনা হয় না — ডিলারই পাওনার পার্টি।
           isDepotBiz
             ? Promise.resolve({ data: [] as any[] })
-            : supabase.from('customers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0),
-          supabase.from('suppliers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0),
+            : fetchAllPaged((f, t) => supabase.from('customers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('suppliers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0).order('id').range(f, t)),
           isDepotBiz
-            ? supabase.from('dealers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0)
+            ? fetchAllPaged((f, t) => supabase.from('dealers').select('id, name, phone, due_balance, created_at, deleted_at').eq('business_id', activeBusiness.id).neq('due_balance', 0).order('id').range(f, t))
             : Promise.resolve({ data: [] as any[] }),
           // C-5: ডিপোতে কোম্পানির দায় বাকির খাতায় দেখা যায়।
           // companies.due_balance কলাম না থাকলে (SQL 06-এর আগে) helper
@@ -283,6 +285,16 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
     fetchDues();
   }, [isDemoMode, demoVersion, activeBusiness?.id]);
 
+  // ডিলার আদায়ে অফিসার বাছাই — অফিসারের পোর্টালে আদায় দেখা যাবে।
+  useEffect(() => {
+    if (!isDepotBiz) { setOfficers([]); return; }
+    if (isDemoMode) { setOfficers(demoOfficers as any[]); return; }
+    if (!activeBusiness?.id) return;
+    supabase.from('employees').select('id, name').eq('business_id', activeBusiness.id)
+      .is('deleted_at', null).order('name')
+      .then(({ data }) => setOfficers(data || []));
+  }, [isDemoMode, demoVersion, activeBusiness?.id, isDepotBiz]);
+
   const filteredList = useMemo(() => {
     return dueList.filter(item => {
       const matchSearch = item.name.toLowerCase().includes(searchQuery.toLowerCase()) || (item.phone && item.phone.includes(searchQuery));
@@ -295,9 +307,11 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
 
   const totalReceivable = filteredList.filter(item => item.type === 'receivable' && !item.isAdvance).reduce((acc, curr) => acc + curr.amount, 0);
   const totalPayable = filteredList.filter(item => item.type === 'payable' && !item.isAdvance).reduce((acc, curr) => acc + curr.amount, 0);
-  const netBalance = totalReceivable - totalPayable;
   const totalReceivableAdvance = filteredList.filter(item => item.type === 'receivable' && item.isAdvance).reduce((acc, curr) => acc + curr.amount, 0);
   const totalPayableAdvance = filteredList.filter(item => item.type === 'payable' && item.isAdvance).reduce((acc, curr) => acc + curr.amount, 0);
+  // নিট হিসাবে অগ্রিমও ধরা হয়: পাওয়ার দিকের অগ্রিম ফেরত দিতে হবে,
+  // দেওয়ার দিকের অগ্রিম ফেরত পাব — নইলে নিট অঙ্ক ভুল হতো।
+  const netBalance = (totalReceivable - totalReceivableAdvance) - (totalPayable - totalPayableAdvance);
 
   const handleAddDue = async () => {
     if (!newDueForm.name || !newDueForm.amount) return showAppToast('নাম এবং টাকার পরিমাণ আবশ্যক', 'error');
@@ -424,6 +438,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
           demoCollectOrPayDue({
             kind: payItem.partyKind, partyId: String(payItem.recordId),
             amount: payNum, isDepot: isDepotBiz,
+            officerId: payItem.partyKind === 'dealer' && payOfficerId ? payOfficerId : undefined,
           });
         }
         await fetchDues();
@@ -499,14 +514,21 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             const freshDue = toSignedMoney((dlrRow as any)?.due_balance);
             const isAdvance = freshDue < 0;
             const delta = isAdvance ? payNum : -payNum;
-            const { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([{
+            const ledPayload: Record<string, any> = {
               business_id: activeBusiness.id,
               dealer_id: payItem.recordId,
               entry_type: 'payment',
               total_amount: -delta,
+              officer_id: !isAdvance && payOfficerId ? payOfficerId : null,
               notes: `${isAdvance ? `অগ্রিম ফেরত (বাকির খাতা): ৳${payNum}` : `বাকি আদায় (বাকির খাতা): ৳${payNum}`} | মাধ্যম: ${paymentMethodLabel(payMethod, payBank)}`,
               entry_date: today
-            }]).select('id').single();
+            };
+            let { data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([ledPayload]).select('id').single();
+            if (ledErr && /officer_id/i.test(String(ledErr.message || ''))) {
+              // SQL ২০ চালানো না থাকলে অফিসারের ঘর ছাড়াই আদায় থাকে।
+              delete ledPayload.officer_id;
+              ({ data: ledData, error: ledErr } = await supabase.from('depot_dealer_ledger').insert([ledPayload]).select('id').single());
+            }
             if (ledErr) throw ledErr;
             ledgerId = (ledData as any)?.id ?? null;
             const { data: updRows, error: partyErr } = await supabase.from('dealers')
@@ -675,7 +697,7 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
         showAppToast(payItem.type === 'receivable' ? 'টাকা আদায় হয়েছে!' : 'টাকা পরিশোধ হয়েছে!', 'success');
       }
       setPayItem(null);
-      setPayAmount(''); setPayMethod('cash'); setPayBank('');
+      setPayAmount(''); setPayMethod('cash'); setPayBank(''); setPayOfficerId('');
     } catch (error: any) {
       showAppToast(friendlyErrorMessage(error), 'error');
     } finally {
@@ -754,16 +776,16 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
             <>
               <div className="flex gap-2">
                 <div className="flex-1 bg-white border border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center">
-                  <span className="text-[11px] font-bold text-red-600 text-center leading-tight">পাবো (কাস্টমার/ডিলার)</span>
+                  <span className="text-[11px] font-bold text-red-600 text-center leading-tight">পাবো ({isDepotBiz ? 'ডিলার' : 'কাস্টমার'})</span>
                   <span className="font-black text-red-600 mt-1">{formatMoney(totalReceivable)} ৳</span>
                 </div>
                 <div className="flex-1 bg-white border border-da-cardBorder rounded-lg p-2 flex flex-col items-center justify-center">
-                  <span className="text-[11px] font-bold text-green-600 text-center leading-tight">দিবো (সাপ্লায়ার/কোম্পানি)</span>
+                  <span className="text-[11px] font-bold text-green-600 text-center leading-tight">দিবো ({isDepotBiz ? 'কোম্পানি/সাপ্লায়ার' : 'সাপ্লায়ার'})</span>
                   <span className="font-black text-green-600 mt-1">{formatMoney(totalPayable)} ৳</span>
                 </div>
               </div>
               {(totalReceivableAdvance > 0 || totalPayableAdvance > 0) && (
-                <p className="text-[11px] font-bold text-gray-500 text-center">অগ্রিম (বাকির মোটে মেশানো নয়): পাওয়ার দিকে {formatMoney(totalReceivableAdvance)} ৳ • দেওয়ার দিকে {formatMoney(totalPayableAdvance)} ৳</p>
+                <p className="text-[11px] font-bold text-gray-500 text-center">অগ্রিম (নিট হিসাবে ধরা হয়েছে): পাওয়ার দিকে {formatMoney(totalReceivableAdvance)} ৳ • দেওয়ার দিকে {formatMoney(totalPayableAdvance)} ৳</p>
               )}
               <div className="text-center text-sm font-bold text-gray-700 mt-2 border-t pt-2 border-gray-100">
                 {netBalance > 0 ? (
@@ -992,6 +1014,16 @@ export default function DueKhataPage({ onBack, onNavigate }: Props) {
               {payMethod === 'bank' && (
                 <BankSelect value={payBank} onChange={setPayBank}
                   businessId={activeBusiness?.id} isDemoMode={isDemoMode} />
+              )}
+              {payItem.partyKind === 'dealer' && !payItem.isAdvance && officers.length > 0 && (
+                <div>
+                  <label className="text-xs font-bold text-gray-600 mb-1 block">কোন অফিসার আদায় করলেন (ঐচ্ছিক)</label>
+                  <select value={payOfficerId} onChange={e => setPayOfficerId(e.target.value)}
+                    className="w-full border border-gray-300 rounded-lg p-2 text-sm outline-none focus:border-da-depotBlue bg-white">
+                    <option value="">অফিসার নয় / জানা নেই</option>
+                    {officers.map((o: any) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                  </select>
+                </div>
               )}
             </div>
             <div className="p-3 border-t bg-gray-50 flex gap-2">

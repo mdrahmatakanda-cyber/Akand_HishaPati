@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Image as ImageIcon, UserPlus, Printer, Share2, ArrowUpRight, Loader2, Trash2, Edit3, RotateCcw, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Image as ImageIcon, Printer, Share2, ArrowUpRight, Loader2, Trash2, Edit3, RotateCcw, X, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { toBangla, numberToWordsBn, toMoney, toSignedMoney, clampQty, clampDiscount, paymentMethodLabel, qtyInputError, moneyInputError, localDateStr, formatDate } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
@@ -680,7 +680,7 @@ export default function TransactionDetailsPage({ onBack, type = 'purchase', tran
           <span className="text-sm text-gray-600 font-medium">
             {type === 'purchase' ? (data.partyKind === 'company' ? 'কোম্পানি:' : 'সাপ্লায়ার:') : 'কাস্টমার:'} {data.partyName}
           </span>
-          <button className="text-da-depotBlue"><UserPlus size={20} /></button>
+          
         </div>
 
         <div className="bg-gray-100 border border-gray-200 rounded-xl p-3 shadow-sm">

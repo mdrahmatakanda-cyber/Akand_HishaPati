@@ -16,11 +16,12 @@ import { fetchDealers, fetchProducts, DEALERS_CACHE_NAME, isServingStaleCache } 
 import {
   demoDepotDealers, demoDepots, demoTransfers, demoDepotProductRows,
   demoDealerLedgerRows, demoRecordDealerLedgerAction, demoCollectOrPayDue,
-  demoUpsertDealer, demoDeleteDealer, demoUpsertDepot, demoDeleteDepot,
+  demoUpsertDealer, demoDeleteDealer, demoUpsertDepot, demoDeleteDepot, demoDeleteDealerTransferLine,
 } from '../../lib/demoData';
 import { uploadImageToSupabase, getUpstashFileUrl , uploadDocumentFiles } from '../../lib/upload';
 import { showAppToast } from '../../components/PremiumToast';
 import { Pagination, EmptyState, LoadErrorState, usePagination } from '../../components/ListHelpers';
+import { deleteDealerTransferLine } from '../../lib/transferDelete';
 
 interface Props {
   onBack: () => void;
@@ -73,6 +74,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
   // ডিলার এডিট স্টেট
   const [editDealerImage, setEditDealerImage] = useState<File | null>(null);
   const [editDealerDocs, setEditDealerDocs] = useState<File[]>([]);
+  const [removedDealerDocs, setRemovedDealerDocs] = useState<string[]>([]);
   const editImageInputRef = useRef<HTMLInputElement>(null);
 
   const [editDealerData, setEditDealerData] = useState({ name: '', phone: '', phone_2: '', area: '', dealer_code: '', previous_due: '', shop_name: '', trade_license: '' });
@@ -84,6 +86,8 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
 
   // ✅ ডিলার ট্রান্সফার, রিটার্ন ও লেজার স্টেট
   const [dealerLedger, setDealerLedger] = useState<any[]>([]);
+  // fix22 (২১): লেজার লাইনে চাপ দিলে detail, ভেতরে ডিলিট।
+  const [selectedLedgerLine, setSelectedLedgerLine] = useState<any | null>(null);
   const [depotProducts, setDepotProducts] = useState<any[]>([]);
   // Wave 2 (5g) — ডিপো বিস্তারিত ভিউয়ের লেনদেন সারাংশ (depot_transfers থেকে)।
   const [depotTransfers, setDepotTransfers] = useState<any[]>([]);
@@ -575,7 +579,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
       if (!isDemoMode && !activeBusiness?.id) throw new Error('ব্যবসা লোড হয়নি — সেভ করা যাবে না।');
       let uploadedImageUrl = selectedDealer.image_url || '';
       // আগের ডকুমেন্ট থাকে, নতুনগুলো যোগ হয়।
-      let uploadedDocs: string[] = Array.isArray(selectedDealer.documents) ? [...selectedDealer.documents] : [];
+      let uploadedDocs: string[] = (Array.isArray(selectedDealer.documents) ? [...selectedDealer.documents] : []).filter((d: string) => !removedDealerDocs.includes(d));
 
       if (!isDemoMode && activeBusiness?.id) {
         if (editDealerImage) uploadedImageUrl = await uploadImageToSupabase(editDealerImage, 'dealers');
@@ -639,7 +643,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
           dealer_code: editDealerData.dealer_code,
           due_balance: toSignedMoney(editDealerData.previous_due),
           image_url: editDealerImage ? URL.createObjectURL(editDealerImage) : selectedDealer.image_url,
-          documents: [...(selectedDealer.documents || []), ...editDealerDocs.map(f => f.name)],
+          documents: [...(selectedDealer.documents || []).filter((d: string) => !removedDealerDocs.includes(d)), ...editDealerDocs.map(f => f.name)],
         });
         setDealers(demoDepotDealers.map((d: any) => ({ ...d })));
         setSelectedDealer({ ...updatedRow });
@@ -1087,7 +1091,7 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
                 <>
                   <div className="flex flex-col gap-1.5">
                     {pagedLedger.map(item => (
-                    <div key={item.id} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center">
+                    <div key={item.id} onClick={() => setSelectedLedgerLine(item)} className="bg-da-depotBg border border-da-cardBorder rounded-lg p-2 flex justify-between items-center cursor-pointer active:scale-[0.99] transition">
                       <div className="flex items-center gap-2 min-w-0">
                         <div className="w-7 h-7 rounded-full bg-white border border-da-cardBorder flex items-center justify-center shrink-0">
                           {item.entry_type === 'transfer' ? <Truck size={13} className="text-da-depotBlue"/> : item.entry_type === 'return' ? <RotateCcw size={13} className="text-red-600"/> : item.entry_type === 'adjustment' ? <Edit3 size={13} className="text-amber-600"/> : <Wallet size={13} className="text-da-green"/>}
@@ -1443,7 +1447,8 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
 
                   <div className="text-left w-full">
                     <DocumentFilesField files={editDealerDocs} onChange={setEditDealerDocs}
-                      existingCount={Array.isArray(selectedDealer.documents) ? selectedDealer.documents.length : 0} />
+                      existingDocs={(Array.isArray(selectedDealer.documents) ? selectedDealer.documents : []).filter((d: string) => !removedDealerDocs.includes(d))}
+                      onRemoveExisting={d => setRemovedDealerDocs(prev => [...prev, d])} />
                   </div>
                 </div>
               )}
@@ -1625,6 +1630,38 @@ export default function DepotDealerPage({ onBack, onNavigate }: Props) {
               <button onClick={handleSaveDealerAction} disabled={isSavingAction} className={`flex-1 ${dealerActionModal === 'transfer' ? 'bg-da-depotBlue' : 'bg-red-600'} text-white py-2 rounded-xl font-bold shadow-md flex justify-center items-center`}>
                 {isSavingAction ? <Loader2 size={16} className="animate-spin"/> : 'সেভ করুন'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* fix22 (২১): লেজার লাইনের detail — ভেতরে ডিলিট (ব্যালান্স/স্টক উল্টে, রিসাইকেল বিনে) */}
+      {selectedLedgerLine && (
+        <div className="fixed inset-0 bg-black/60 z-[110] flex items-center justify-center p-4 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl w-full max-w-xs overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="p-4">
+              <h3 className="font-bold text-base text-da-textDark mb-1">
+                {selectedLedgerLine.entry_type === 'transfer' ? 'মাল ট্রান্সফার / বিক্রি' : selectedLedgerLine.entry_type === 'return' ? 'মাল রিটার্ন' : selectedLedgerLine.entry_type === 'adjustment' ? 'পূর্বের বাকি সমন্বয়' : 'পেমেন্ট জমা'}
+              </h3>
+              <p className="text-xs text-da-textMuted">{formatDate(selectedLedgerLine.entry_date)}{selectedLedgerLine.notes ? ` • ${selectedLedgerLine.notes}` : ''}</p>
+              <p className="font-black text-lg text-da-textDark mt-2">৳{formatMoney(selectedLedgerLine.total_amount || 0)}</p>
+              {Number(selectedLedgerLine.paid_amount) > 0 && <p className="text-xs font-bold text-da-green">জমা: ৳{formatMoney(selectedLedgerLine.paid_amount)}</p>}
+              {Number(selectedLedgerLine.quantity) > 0 && <p className="text-xs font-bold text-da-textMuted">পরিমাণ: {toBangla(selectedLedgerLine.quantity)}টি{selectedLedgerLine.is_damaged ? ' (ড্যামেজ)' : ''}</p>}
+              <p className="text-[11px] text-da-textMuted mt-2">মুছলে এই এন্ট্রির বাকি/স্টকের হিসাব উল্টে রিসাইকেল বিনে যাবে — সেখান থেকে ফেরানো যাবে। বিক্রি/সরাসরি ডেলিভারির এন্ট্রি এখান থেকে মোছা যাবে না, কারণসহ জানানো হবে।</p>
+            </div>
+            <div className="p-3 border-t border-da-cardBorder bg-da-depotBg flex gap-2">
+              <button onClick={async () => {
+                if (!window.confirm('এই লেজার এন্ট্রি রিসাইকেল বিনে যাবে, বাকি/স্টকের হিসাব উল্টে যাবে। ডিলিট করবেন?')) return;
+                try {
+                  if (isDemoMode) demoDeleteDealerTransferLine(String(selectedLedgerLine.id));
+                  else await deleteDealerTransferLine(String(selectedLedgerLine.id));
+                  showToast('এন্ট্রি রিসাইকেল বিনে সরানো হয়েছে');
+                  setSelectedLedgerLine(null);
+                  if (selectedDealer) await fetchDealerDetailsData(selectedDealer.id);
+                  fetchData();
+                } catch (e: any) { showToast(e?.message || 'ডিলিট হয়নি — আবার চেষ্টা করুন।', 'error'); }
+              }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14}/> ডিলিট</button>
+              <button onClick={() => setSelectedLedgerLine(null)} className="flex-1 bg-white border border-da-cardBorder text-da-textMuted py-2 rounded-xl font-bold">বন্ধ করুন</button>
             </div>
           </div>
         </div>

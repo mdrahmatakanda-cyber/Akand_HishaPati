@@ -227,8 +227,8 @@ export default function MarketPage({ onBack }: Props) {
   // মুছা: soft-delete (deleted_at); কলাম এখনো না থাকলে (SQL চলেনি)
   // স্থায়ী মুছা — টেস্ট এন্ট্রি আটকে থাকবে না, বার্তায় স্পষ্ট বলা হয়।
   // মার্কেট মুছলে তার দোকানগুলোও একইভাবে সরে যায় (নিশ্চিতকরণে বলা থাকে)।
-  const softDeleteRow = async (table: string, id: string): Promise<boolean> => {
-    const { data, error } = await supabase.from(table).update({ deleted_at: new Date().toISOString() }).eq('id', id).select('id');
+  const softDeleteRow = async (table: string, id: string, at?: string): Promise<boolean> => {
+    const { data, error } = await supabase.from(table).update({ deleted_at: at || new Date().toISOString() }).eq('id', id).select('id');
     if (!error) {
       if (!data || data.length === 0) throw new Error('রেকর্ডটি মোছা যায়নি — হয় আগেই মোছা, নয় অনুমতি নেই। পেজ রিফ্রেশ করে দেখুন।');
       return true;
@@ -261,8 +261,9 @@ export default function MarketPage({ onBack }: Props) {
           setShops(prev => prev.filter(x => x.marketId !== target.id));
           setMarkets(prev => prev.filter(m => m.id !== target.id));
         } else {
-          for (const shop of childShops) soft = (await softDeleteRow('market_shops', shop.id)) && soft;
-          soft = (await softDeleteRow('markets', target.id)) && soft;
+          const now = new Date().toISOString();
+          for (const shop of childShops) soft = (await softDeleteRow('market_shops', shop.id, now)) && soft;
+          soft = (await softDeleteRow('markets', target.id, now)) && soft;
           setShops(prev => prev.filter(x => x.marketId !== target.id));
           setMarkets(prev => prev.filter(m => m.id !== target.id));
           if (filterMarket === target.id) setFilterMarket('all');

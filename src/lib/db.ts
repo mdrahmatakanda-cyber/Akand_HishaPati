@@ -24,6 +24,25 @@
 // Do NOT run/apply SQL from this file — reads only.
 
 import { supabase } from './supabase';
+
+/**
+ * ১০০০ সারির নীরব কাটা এড়াতে range দিয়ে সব সারি আনা (fix22)।
+ * makeQuery(from, to) প্রতিবার নতুন query বানিয়ে .range(from, to)
+ * বসিয়ে দেবে; স্থির ক্রমের জন্য .order('id') দেওয়া উচিত।
+ * ফেরত { data, error } — আগের একক query-র মতোই ব্যবহার করা যায়।
+ */
+export async function fetchAllPaged<T = any>(
+  makeQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: any }>,
+): Promise<{ data: T[]; error: any }> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await makeQuery(from, from + 999);
+    if (error) return { data: rows, error };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { data: rows, error: null };
+}
 import {
   demoProducts,
   demoCategories,
@@ -260,7 +279,7 @@ async function fetchWithCache<T>(
     // মেয়াদোত্তীর্ণ (TTL পেরিয়ে যাওয়া) ক্যাশ আর পরিবেশন করা হয় না।
     if (cached && isCacheEntryFresh(cached.savedAt)) {
       staleKeys.add(key);
-      console.warn(`[db] ${cacheName}: fetch failed — showing cached data saved at ${new Date(cached.savedAt).toLocaleString('bn-BD')}`);
+      console.warn(`[db] ${cacheName}: তথ্য আনা যায়নি — ${new Date(cached.savedAt).toLocaleString('bn-BD')} সময়ে সংরক্ষিত আগের তথ্য দেখানো হচ্ছে`);
       return cached.data;
     }
     throw err;
@@ -521,7 +540,7 @@ export async function fetchPurchasePriceMap(
       });
       best.forEach(({ price }, pid) => map.set(pid, price));
     } catch (e: any) {
-      console.error('Purchase price fallback from purchase items failed:', e);
+      console.error('ক্রয়ের দলিল থেকে কেনা দাম খোঁজা যায়নি:', e);
       // নীরব নয় — caller এই কারণ সতর্কবার্তায় দেখাবে।
       map.fallbackError = String(e?.message || e || 'অজানা কারণ');
     }
@@ -1174,7 +1193,7 @@ export async function fetchPartyNameMaps(businessIds: string[]): Promise<PartyNa
   // যাবে), কিন্তু error নীরবে গেলা হবে না — warning ফেরত যাবে,
   // caller সতর্কতা দেখাবে (fix round 8)।
   if (supRes.error || compRes.error) {
-    console.warn('[db] fetchPartyNameMaps: পার্টির নাম লোড হয়নি', supRes.error || compRes.error);
+    console.warn('[db] পার্টির নাম লোড হয়নি', supRes.error || compRes.error);
     maps.warning = 'পার্টির নাম লোড হয়নি — কিছু জায়গায় সাধারণ/অজানা নাম দেখাতে পারে। আবার চেষ্টা করুন।';
   }
   (supRes.data || []).forEach((r: any) => { if (r?.id && r?.name) maps.suppliers.set(String(r.id), String(r.name)); });

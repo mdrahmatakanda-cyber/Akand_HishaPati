@@ -6,7 +6,7 @@ import {
   ChevronRight, Phone, Loader2, Lock, ShieldCheck, Mail, Ban, RotateCcw, Trash2, X
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
-import { toBangla, friendlyErrorMessage, roleLabelBn } from '../lib/utils';
+import { toBangla, friendlyErrorMessage, roleLabelBn, localDateStr } from '../lib/utils';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -34,6 +34,7 @@ const featureCategories = [
   { title: 'মার্কেটিং', items: ['এসএমএস', 'নোটিফিকেশন'] },
   { title: 'রিপোর্ট', items: ['দোকান রিপোর্ট', 'ডিপো রিপোর্ট'] },
   { title: 'ক্যাশবক্স', items: ['ক্যাশ ব্যালেন্স', 'ক্যাশ এন্ট্রি'] },
+  { title: 'ঋণ', items: ['ঋণ তালিকা', 'কিস্তি'] },
   { title: 'পার্টনার', items: ['পার্টনার তালিকা', 'লাভের হিসাব'] },
   { title: 'রিসাইকেল বিন', items: ['মোছা ডাটা ফেরত', 'চিরতরে মোছা'] },
   { title: 'প্রিন্টার', items: ['প্রিন্টার সেটিংস'] },
@@ -130,7 +131,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
           supabase.from('employees').select('id, name, phone, target_amount, commission_rate').eq('business_id', activeBusiness.id).is('deleted_at', null),
         ]);
         setLinkPartners(partnerRes.error ? [] : (partnerRes.data || []));
-        setLinkOfficers(officerRes.error ? [] : (officerRes.data || []));
+        setLinkOfficers(!isDepotBiz || officerRes.error ? [] : (officerRes.data || []));
         applyRoleData(roleRows, 'OWNER');
         setActiveRoleTab('OWNER');
 
@@ -261,10 +262,10 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
       const amount = Math.round(Number(newUser.target_amount) || 0);
       if (roleUpper !== 'OFFICER' || !newUser.officer_id || amount <= 0) return;
       if (isDemoMode) {
-        demoSetOfficerTarget({ officerId: newUser.officer_id, month: new Date().toISOString().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
+        demoSetOfficerTarget({ officerId: newUser.officer_id, month: localDateStr().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
         return;
       }
-      const month = `${new Date().toISOString().slice(0, 7)}-01`;
+      const month = `${localDateStr().slice(0, 7)}-01`;
       const { error } = await supabase.from('officer_monthly_targets').upsert(
         [{ business_id: activeBusiness?.id, officer_id: newUser.officer_id, month, target_amount: amount }],
         { onConflict: 'business_id,officer_id,month' });
@@ -496,6 +497,40 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
     }
   };
 
+  // অপেক্ষমাণ ইউজার মোছা: প্রোফাইল (শুধু pending হলে) + মিলে যাওয়া
+  // স্টাফ এন্ট্রি safe delete। অনুমোদিত কাউকে এখান থেকে মোছা যাবে না।
+  const handleDeletePendingUser = async (target: any) => {
+    if (target.id === user?.id) return showToast('নিজেকে মোছা যাবে না', 'error');
+    if (!pendingUsers.some(p => p.id === target.id)) return showToast('এই ইউজার আপনার ব্যবসার পরিধিতে নেই', 'error');
+    if (!window.confirm(`"${target.name || target.email || 'অপেক্ষমাণ ইউজার'}"-এর অপেক্ষমাণ আবেদন মুছে ফেলবেন?`)) return;
+    setIsApproving(true);
+    try {
+      if (isDemoMode) {
+        setPendingUsers(pendingUsers.filter(p => p.id !== target.id));
+        showToast('অপেক্ষমাণ আবেদন মোছা হয়েছে (ডেমো)', 'success');
+        return;
+      }
+      const matchedStaff = users.find(u =>
+        (u.user_id && u.user_id === target.id) ||
+        (target.email && normEmail(u.email) === normEmail(target.email)));
+      const { data: deleted, error } = await supabase.from('profiles')
+        .delete().eq('id', target.id).eq('status', 'pending').select('id');
+      if (error) throw error;
+      if (!deleted || deleted.length === 0) throw new Error('মোছা হয়নি — ইউজারটি হয়তো আগেই অনুমোদিত/বদলে গেছে। তালিকা আবার লোড করে দেখুন।');
+      if (matchedStaff) {
+        await supabase.from('staff_members')
+          .update({ deleted_at: new Date().toISOString() }).eq('id', matchedStaff.id).is('deleted_at', null);
+      }
+      await auditReal({ businessId: activeBusiness?.id, action: 'pending_user_deleted', entityType: 'profile', entityId: target.id, details: { actor_role: 'OWNER', email: target.email || '' } });
+      showToast('অপেক্ষমাণ আবেদন মোছা হয়েছে।', 'success');
+      await fetchData();
+    } catch (e: any) {
+      showToast(e.message, 'error');
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
   // স্টাফ বন্ধ/চালু: staff_members.status বদলালে ব্যবসার যোগসূত্র কাটে/জোড়ে।
   const handleToggleStaffBlock = async (staff: any) => {
     if (String(staff.role || '').toUpperCase() === 'OWNER') return showToast('মালিককে বন্ধ করা যায় না', 'error');
@@ -553,21 +588,30 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
   const handleSaveOfficerTarget = async (staff: any) => {
     const amount = Math.round(Number(targetDraft) || 0);
     if (!staff.officer_id) return showToast('এই লগইনের সঙ্গে অফিসার যুক্ত নেই', 'error');
-    if (amount <= 0) return showToast('টার্গেটের পরিমাণ দিন', 'error');
+    if (amount < 0) return showToast('টার্গেট ঋণাত্মক হতে পারে না — মুছতে ০ দিন', 'error');
     setIsSaving(true);
     try {
       if (isDemoMode) {
-        demoSetOfficerTarget({ officerId: staff.officer_id, month: new Date().toISOString().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
+        demoSetOfficerTarget({ officerId: staff.officer_id, month: localDateStr().slice(0, 7), amount, actorName: 'মালিক (ডেমো)' });
       } else {
-        const month = `${new Date().toISOString().slice(0, 7)}-01`;
-        const { error } = await supabase.from('officer_monthly_targets').upsert(
-          [{ business_id: activeBusiness?.id, officer_id: staff.officer_id, month, target_amount: amount }],
-          { onConflict: 'business_id,officer_id,month' });
-        if (error) throw new Error(isMissingAccessTable(error) ? SQL17_HINT : error.message);
-        await supabase.from('employees').update({ target_amount: amount }).eq('id', staff.officer_id);
-        await auditReal({ businessId: activeBusiness?.id, action: 'officer_target_set', entityType: 'officer', entityId: staff.officer_id, details: { actor_role: 'OWNER', month, amount } });
+        const month = `${localDateStr().slice(0, 7)}-01`;
+        if (amount === 0) {
+          // ০ = এই মাসের টার্গেট মোছা।
+          const { error } = await supabase.from('officer_monthly_targets').delete()
+            .eq('business_id', activeBusiness?.id).eq('officer_id', staff.officer_id).eq('month', month);
+          if (error) throw new Error(isMissingAccessTable(error) ? SQL17_HINT : error.message);
+          await supabase.from('employees').update({ target_amount: 0 }).eq('id', staff.officer_id);
+          await auditReal({ businessId: activeBusiness?.id, action: 'officer_target_deleted', entityType: 'officer', entityId: staff.officer_id, details: { actor_role: 'OWNER', month } });
+        } else {
+          const { error } = await supabase.from('officer_monthly_targets').upsert(
+            [{ business_id: activeBusiness?.id, officer_id: staff.officer_id, month, target_amount: amount }],
+            { onConflict: 'business_id,officer_id,month' });
+          if (error) throw new Error(isMissingAccessTable(error) ? SQL17_HINT : error.message);
+          await supabase.from('employees').update({ target_amount: amount }).eq('id', staff.officer_id);
+          await auditReal({ businessId: activeBusiness?.id, action: 'officer_target_set', entityType: 'officer', entityId: staff.officer_id, details: { actor_role: 'OWNER', month, amount } });
+        }
       }
-      showToast('এই মাসের টার্গেট সেট হয়েছে।', 'success');
+      showToast(amount === 0 ? 'এই মাসের টার্গেট মোছা হয়েছে।' : 'এই মাসের টার্গেট সেট হয়েছে।', 'success');
     } catch (e: any) {
       showToast(e.message, 'error');
     } finally { setIsSaving(false); }
@@ -865,6 +909,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                               <div className="flex gap-2">
                                 <button onClick={() => handleApproveUser(p)} disabled={isApproving} className="flex-1 bg-green-600 text-white px-3 py-2 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition disabled:opacity-50">অনুমোদন করুন</button>
                                 <button onClick={() => handleRejectUser(p)} disabled={isApproving} className="flex-1 bg-white border border-red-300 text-red-600 px-3 py-2 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition disabled:opacity-50">প্রত্যাখ্যান</button>
+                                <button onClick={() => handleDeletePendingUser(p)} disabled={isApproving} className="bg-red-50 border border-red-200 text-red-600 px-3 py-2 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition disabled:opacity-50">ডিলিট</button>
                               </div>
                             </div>
                           );
@@ -879,7 +924,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                   <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm flex items-center justify-between gap-2">
                     <div>
                       <h3 className="font-bold text-sm text-gray-800">অনুমোদন ও ইতিহাস</h3>
-                      <p className="text-[11px] text-gray-500">অফিসারের পেন্ডিং অর্ডার, পার্টনারের বিনিয়োগ আবেদন, লগইন ও অনুমোদনের ইতিহাস</p>
+                      <p className="text-[11px] text-gray-500">{isDepotBiz ? 'অফিসারের পেন্ডিং অর্ডার, পার্টনারের বিনিয়োগ আবেদন, লগইন ও অনুমোদনের ইতিহাস' : 'পার্টনারের বিনিয়োগ আবেদন, লগইন ও অনুমোদনের ইতিহাস'}</p>
                     </div>
                     <button onClick={() => onNavigate('approvals')} className="bg-da-depotBlue text-white px-3 py-1.5 rounded-lg font-bold text-xs shadow-sm active:scale-95 transition shrink-0">খুলুন</button>
                   </div>
@@ -1047,7 +1092,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                   <label className="text-xs font-bold text-gray-700 mb-1 block">পদবী সিলেক্ট করুন <span className="text-red-500">*</span></label>
                   <select value={newUser.role} onChange={e => setNewUser({...newUser, role: e.target.value})} className="w-full bg-white border border-gray-300 rounded-lg p-2.5 text-sm outline-none focus:border-da-depotBlue">
                     <option value="PARTNER">পার্টনার (শুধু নিজের হিসাব দেখবেন)</option>
-                    <option value="OFFICER">অফিসার (অর্ডার পেন্ডিং থাকবে)</option>
+                    {isDepotBiz && <option value="OFFICER">অফিসার (অর্ডার পেন্ডিং থাকবে)</option>}
                     <option value="MANAGER">ম্যানেজার</option>
                     {assignableRoles
                       .filter(r => !['PARTNER', 'OFFICER', 'MANAGER'].includes(String(r.name).toUpperCase()))
@@ -1162,7 +1207,13 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                                 <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${checked ? 'left-5' : 'left-0.5'}`}></div>
                               </button>
                             </div>
-                            {cat.items.map(item => (
+                            {(cat.title === 'যোগাযোগ'
+                              ? [isDepotBiz ? 'ডিলার' : 'কাস্টমার', 'সাপ্লায়ার', isDepotBiz ? 'অফিসার' : 'কর্মচারী']
+                              : cat.title === 'রিপোর্ট'
+                                ? [isDepotBiz ? 'ডিপো রিপোর্ট' : 'দোকান রিপোর্ট']
+                                : cat.title === 'অনুমোদন'
+                                  ? [isDepotBiz ? 'অফিসারের পেন্ডিং অর্ডার ও ইতিহাস' : 'বিনিয়োগ আবেদন ও ইতিহাস']
+                                  : cat.items).map(item => (
                               <label key={item} className={`flex items-center gap-2 ${disabled ? '' : 'cursor-pointer'}`} onClick={() => !disabled && handleToggle(cat.title)}>
                                 <div className={`w-5 h-5 rounded flex items-center justify-center text-white shadow-sm border transition shrink-0 ${checked ? 'bg-green-500 border-green-500' : 'bg-white border-gray-400'}`}>
                                   {checked && <Check size={14} strokeWidth={3} />}
@@ -1183,7 +1234,7 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                             <div className={`w-5 h-5 border-2 rounded flex items-center justify-center transition shrink-0 ${roleSettings[item] ? 'bg-da-depotBlue border-da-depotBlue' : 'border-gray-400 bg-white'}`}>
                               {roleSettings[item] && <Check size={14} strokeWidth={3} className="text-white" />}
                             </div>
-                            <span className="text-xs font-bold text-gray-700">{item}</span>
+                            <span className="text-xs font-bold text-gray-700">{item === 'Shop Reset' ? (isDepotBiz ? 'ডিপো রিসেট' : 'দোকান রিসেট') : item === 'শপ এডিট' ? (isDepotBiz ? 'ডিপো এডিট' : 'দোকান এডিট') : item}</span>
                           </label>
                         ))}
                       </div>

@@ -204,6 +204,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
   };
 
   const handleRemove = (id: number) => {
+    if (!window.confirm('এই প্রিন্টার সরানো হবে। নিশ্চিত তো?')) return false;
     setPrinters(printers.filter(p => p.id !== id));
     showToast('প্রিন্টার ডিসকানেক্ট করা হয়েছে!', 'success');
   };
@@ -298,7 +299,7 @@ export default function PrinterPage({ onBack, onNavigate }: Props) {
               </div>
             </div>
             <div className="p-3 bg-white border-t flex gap-2 shrink-0">
-              <button onClick={() => { handleRemove(editingPrinter.id); setEditingPrinterId(null); }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
+              <button onClick={() => { if (handleRemove(editingPrinter.id) !== false) setEditingPrinterId(null); }} className="flex items-center justify-center gap-1 border border-red-200 text-red-600 bg-red-50 px-3 py-2.5 rounded-xl font-bold active:scale-95 transition"><Trash2 size={14} /> ডিলিট</button>
               <button onClick={() => setEditingPrinterId(null)} className="flex-1 bg-gray-100 text-gray-700 py-2.5 rounded-xl font-bold shadow-sm text-sm">বন্ধ করুন</button>
             </div>
           </div>

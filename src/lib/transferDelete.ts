@@ -17,7 +17,7 @@ import { toMoney, toSignedMoney, toBangla } from './utils';
 
 export const ADVANCE_NOTE = 'ট্রান্সফারে বেশি নগদ — অগ্রিম জমা';
 
-export type DealerLedgerKind = 'transfer' | 'advance' | 'sale' | 'direct' | 'other';
+export type DealerLedgerKind = 'transfer' | 'advance' | 'payment' | 'return' | 'adjustment' | 'sale' | 'direct' | 'other';
 
 export function classifyDealerLedgerRow(row: any): DealerLedgerKind {
   const notes = String(row?.notes || '');
@@ -31,6 +31,11 @@ export function classifyDealerLedgerRow(row: any): DealerLedgerKind {
     return 'transfer';
   }
   if (row?.entry_type === 'payment' && notes === ADVANCE_NOTE) return 'advance';
+  // fix22 (২১): সাধারণ জমা/ফেরত/সমন্বয় লাইনও detail থেকে মোছা যায় —
+  // বাকি (ও ভালো ফেরতে স্টক) উল্টে।
+  if (row?.entry_type === 'payment') return 'payment';
+  if (row?.entry_type === 'return') return 'return';
+  if (row?.entry_type === 'adjustment') return 'adjustment';
   return 'other';
 }
 
@@ -48,12 +53,24 @@ function throwIfMissingDeletedAt(err: any) {
 
 // লাইনের due অবদান: transfer = মোট − নগদ; advance = −অগ্রিম।
 const dueContribution = (kind: DealerLedgerKind, row: any) =>
-  kind === 'advance' ? -toMoney(row.total_amount) : toMoney(row.total_amount) - toMoney(row.paid_amount);
+  kind === 'advance' ? -toMoney(row.total_amount)
+  : kind === 'payment' || kind === 'return' ? -toSignedMoney(row.total_amount)
+  : kind === 'adjustment' ? toSignedMoney(row.total_amount)
+  : toMoney(row.total_amount) - toMoney(row.paid_amount);
+
+// স্টকে ডিলিটের দিকের বদল: ট্রান্সফার মুছলে স্টক ফেরে (+),
+// ভালো ফেরত মুছলে স্টকে ওঠা মাল নামে (−)। ড্যামেজ ফেরতে স্টক ওঠেনি।
+const stockDeltaOnDelete = (kind: DealerLedgerKind, row: any) => {
+  const qty = Math.max(0, Number(row.quantity || 0));
+  if (kind === 'transfer') return qty;
+  if (kind === 'return' && !row.is_damaged) return -qty;
+  return 0;
+};
 
 async function applyDealerLine(row: any, kind: DealerLedgerKind, direction: 'delete' | 'restore') {
   const qty = Math.max(0, Number(row.quantity || 0));
   const productId = row.product_id ? String(row.product_id) : null;
-  if (kind === 'transfer' && qty > 0 && !productId) {
+  if ((kind === 'transfer' || (kind === 'return' && !row.is_damaged)) && qty > 0 && !productId) {
     throw new Error('এই এন্ট্রিতে পণ্যের যোগসূত্র নেই — কোন পণ্যের স্টক ফেরত যাবে তা নিশ্চিত নয় বলে বন্ধ রাখা হলো।');
   }
   if (!row.dealer_id) throw new Error('এই এন্ট্রির ডিলার খুঁজে পাওয়া যাচ্ছে না — হিসাব মেলানো ছাড়া বন্ধ রাখা হলো।');
@@ -82,14 +99,15 @@ async function applyDealerLine(row: any, kind: DealerLedgerKind, direction: 'del
   if (!dealer) throw new Error('ডিলার আর পাওয়া যাচ্ছে না — হিসাব মেলানো ছাড়া বন্ধ রাখা হলো।');
 
   let stockPrev: number | null = null;
-  if (kind === 'transfer' && productId && qty > 0) {
+  const stockDelta = stockDeltaOnDelete(kind, row) * (direction === 'delete' ? 1 : -1);
+  if (stockDelta !== 0 && productId && qty > 0) {
     const { data: prod, error: prodErr } = await supabase.from('products')
       .select('id, name, depot_stock_quantity').eq('id', productId).maybeSingle();
     if (prodErr) throw prodErr;
     if (!prod) throw new Error('এই এন্ট্রির পণ্য আর পাওয়া যাচ্ছে না — স্টক মেলানো ছাড়া বন্ধ রাখা হলো।');
     stockPrev = Number((prod as any).depot_stock_quantity || 0);
-    if (direction === 'restore' && stockPrev - qty < 0) {
-      throw new Error(`${(prod as any).name || 'পণ্য'}: স্টকে আছে ${toBangla(stockPrev)}টি — পুনরুদ্ধার করলে স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
+    if (stockPrev + stockDelta < 0) {
+      throw new Error(`${(prod as any).name || 'পণ্য'}: স্টকে আছে ${toBangla(stockPrev)}টি — ${direction === 'delete' ? 'এই এন্ট্রি মুছলে' : 'পুনরুদ্ধার করলে'} স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
     }
   }
 
@@ -117,7 +135,7 @@ async function applyDealerLine(row: any, kind: DealerLedgerKind, direction: 'del
     claimed = true;
 
     if (stockPrev !== null && productId) {
-      const stockNext = direction === 'delete' ? stockPrev + qty : stockPrev - qty;
+      const stockNext = stockPrev + stockDelta;
       const { data: upd, error: stockErr } = await supabase.from('products')
         .update({ depot_stock_quantity: stockNext })
         .eq('id', productId).eq('depot_stock_quantity', stockPrev).select('id');
@@ -154,7 +172,7 @@ async function fetchDealerLine(id: string) {
   const kind = classifyDealerLedgerRow(row);
   if (kind === 'sale') throw new Error('এটি ডিপো বিক্রির লেজার এন্ট্রি — বিক্রির খাতা থেকে মূল বিক্রি মুছলেই হিসাব উল্টাবে, এখান থেকে আলাদা মোছা যাবে না।');
   if (kind === 'direct') throw new Error('এটি কোম্পানি থেকে সরাসরি ডেলিভারির এন্ট্রি — কোম্পানির লেজারেও এর হিসাব আছে, শুধু এই লাইন মুছলে হিসাব মিলত না বলে বন্ধ রাখা হলো।');
-  if (kind === 'other') throw new Error('এটি ট্রান্সফার এন্ট্রি নয় — লেজার এন্ট্রি সরাসরি ফেরানো/মোছা যাবে না, হিসাব মেলাতে সংশ্লিষ্ট প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
+  if (kind === 'other') throw new Error('এই ধরনের লেজার এন্ট্রি সরাসরি মোছা/ফেরানো যাবে না — হিসাব মেলাতে সংশ্লিষ্ট প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
   return { row, kind };
 }
 
@@ -378,3 +396,118 @@ export async function fetchTransferHistory(
 
   return entries.sort((a, b) => b.rawDate - a.rawDate).slice(0, 50);
 }
+
+/* ================= কোম্পানি লেজার লাইন (fix22, ২১) ================= */
+// পাওনা খাত (কমিশন/ভাড়া/বেতন ইত্যাদি) ledger থেকে derived —
+// লাইন মুছলেই হিসাব মেলে। পেমেন্টে companies.due_balance
+// কমেছিল, মুছলে ফেরে। ড্যামেজ ফেরতে স্টক কমেছিল, মুছলে ফেরে।
+// মাল গ্রহণ/সরাসরি ডেলিভারিতে স্টক+ডিলার+কোম্পানি তিন দিকের
+// হিসাব — অনিশ্চিত বলে কারণসহ বন্ধ।
+const COMPANY_PAWNA_CATEGORIES = new Set([
+  'ton_commission', 'fixed_commission', 'rent', 'depot_rent',
+  'loading', 'manager_salary', 'commission',
+]);
+
+export function companyLedgerCategory(row: any): string {
+  if (row?.category) return String(row.category);
+  if (row?.entry_type === 'commission') return 'ton_commission';
+  return String(row?.entry_type || '');
+}
+
+async function applyCompanyLine(id: string, direction: 'delete' | 'restore') {
+  const { data: row, error } = await supabase.from('depot_company_ledger')
+    .select('*').eq('id', id).maybeSingle();
+  if (error) { throwIfMissingDeletedAt(error); throw error; }
+  if (!row) throw new Error('এন্ট্রিটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+  if (direction === 'delete' && row.deleted_at) throw new Error('এন্ট্রিটি আগেই রিসাইকেল বিনে আছে।');
+  if (direction === 'restore' && !row.deleted_at) throw new Error('এন্ট্রিটি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+
+  const cat = companyLedgerCategory(row);
+  const amount = toMoney(row.amount);
+  const qty = Math.max(0, Number(row.quantity || 0));
+
+  if (cat === 'goods_receipt' || cat === 'direct_delivery' || cat === 'transfer') {
+    throw new Error('মাল গ্রহণ/সরাসরি ডেলিভারির এন্ট্রিতে স্টক, ডিলার ও কোম্পানি — তিন দিকের হিসাব জড়িত। শুধু এই লাইন মুছলে হিসাব মিলত না বলে বন্ধ রাখা হলো; সংশ্লিষ্ট প্রোফাইল থেকে সমন্বয় এন্ট্রি দিন।');
+  }
+  const isPawna = COMPANY_PAWNA_CATEGORIES.has(cat);
+  if (!isPawna && cat !== 'payment' && cat !== 'damage_return') {
+    throw new Error('এই ধরনের কোম্পানি লেজার এন্ট্রি সরাসরি মোছা/ফেরানো যাবে না — হিসাব মেলাতে কোম্পানির প্রোফাইল থেকে নতুন এন্ট্রি দিন।');
+  }
+  if (cat === 'damage_return' && qty > 0 && !row.product_id) {
+    throw new Error('এই এন্ট্রিতে পণ্যের যোগসূত্র নেই — কোন পণ্যের স্টক ফেরত যাবে তা নিশ্চিত নয় বলে বন্ধ রাখা হলো।');
+  }
+
+  // পেমেন্ট: due_balance উল্টানো; ড্যামেজ ফেরত: স্টক উল্টানো।
+  let companyPrevDue: number | null = null;
+  if (cat === 'payment' && row.company_id) {
+    const { data: comp, error: compErr } = await supabase.from('companies')
+      .select('id, due_balance').eq('id', row.company_id).maybeSingle();
+    if (compErr) throw compErr;
+    if (!comp) throw new Error('কোম্পানি আর পাওয়া যাচ্ছে না — হিসাব মেলানো ছাড়া বন্ধ রাখা হলো।');
+    companyPrevDue = toSignedMoney((comp as any).due_balance);
+  }
+  let stockPrev: number | null = null;
+  const stockDelta = cat === 'damage_return' ? qty * (direction === 'delete' ? 1 : -1) : 0;
+  if (stockDelta !== 0 && row.product_id) {
+    const { data: prod, error: prodErr } = await supabase.from('products')
+      .select('id, name, depot_stock_quantity').eq('id', row.product_id).maybeSingle();
+    if (prodErr) throw prodErr;
+    if (!prod) throw new Error('এই এন্ট্রির পণ্য আর পাওয়া যাচ্ছে না — স্টক মেলানো ছাড়া বন্ধ রাখা হলো।');
+    stockPrev = Number((prod as any).depot_stock_quantity || 0);
+    if (stockPrev + stockDelta < 0) {
+      throw new Error(`${(prod as any).name || 'পণ্য'}: স্টকে আছে ${toBangla(stockPrev)}টি — পুনরুদ্ধার করলে স্টক ঋণাত্মক হয়ে যেত, বন্ধ রাখা হলো।`);
+    }
+  }
+
+  const now = new Date().toISOString();
+  let claimed = false;
+  let dueApplied = false;
+  let stockApplied = false;
+  try {
+    const claimQ = supabase.from('depot_company_ledger')
+      .update({ deleted_at: direction === 'delete' ? now : null }).eq('id', id);
+    const { data: claimRows, error: claimErr } = direction === 'delete'
+      ? await claimQ.is('deleted_at', null).select('id')
+      : await claimQ.not('deleted_at', 'is', null).select('id');
+    if (claimErr) { throwIfMissingDeletedAt(claimErr); throw claimErr; }
+    if (!claimRows?.length) {
+      throw new Error(direction === 'delete'
+        ? 'এন্ট্রিটি আগেই মোছা হয়েছে — তালিকা রিফ্রেশ করে দেখুন।'
+        : 'এন্ট্রিটি আগেই পুনরুদ্ধার হয়েছে — তালিকা রিফ্রেশ করে দেখুন।');
+    }
+    claimed = true;
+
+    if (companyPrevDue !== null && row.company_id) {
+      const dueNext = direction === 'delete' ? companyPrevDue + amount : companyPrevDue - amount;
+      const { data: upd, error: dueErr } = await supabase.from('companies')
+        .update({ due_balance: dueNext }).eq('id', row.company_id)
+        .eq('due_balance', companyPrevDue).select('id');
+      if (dueErr) throw dueErr;
+      if (!upd?.length) throw new Error('কোম্পানির বাকি এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+      dueApplied = true;
+    }
+    if (stockPrev !== null && row.product_id) {
+      const { data: upd, error: stockErr } = await supabase.from('products')
+        .update({ depot_stock_quantity: stockPrev + stockDelta })
+        .eq('id', row.product_id).eq('depot_stock_quantity', stockPrev).select('id');
+      if (stockErr) throw stockErr;
+      if (!upd?.length) throw new Error('পণ্যের স্টক এর মধ্যে বদলে গেছে — আবার চেষ্টা করুন।');
+      stockApplied = true;
+    }
+  } catch (err: any) {
+    if (stockApplied && stockPrev !== null && row.product_id) {
+      await supabase.from('products').update({ depot_stock_quantity: stockPrev }).eq('id', row.product_id);
+    }
+    if (dueApplied && companyPrevDue !== null && row.company_id) {
+      await supabase.from('companies').update({ due_balance: companyPrevDue }).eq('id', row.company_id);
+    }
+    if (claimed) {
+      await supabase.from('depot_company_ledger')
+        .update({ deleted_at: direction === 'delete' ? null : row.deleted_at }).eq('id', id);
+    }
+    throw err;
+  }
+}
+
+export const deleteCompanyLedgerLine = (id: string) => applyCompanyLine(id, 'delete');
+export const restoreCompanyLedgerLine = (id: string) => applyCompanyLine(id, 'restore');

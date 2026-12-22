@@ -174,9 +174,9 @@ export default function PurchaseKhataPage({ onBack, onNavigate }: PurchaseKhataP
       <main className="flex-1 overflow-y-auto flex flex-col pb-6 scrollbar-hide">
         <div className="bg-da-depotBlue text-white p-3 pb-4 rounded-2xl shadow-md mx-2 mt-2">
           <div className="flex justify-between items-center mb-1">
-            <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronLeft size={20} /></button>
+            <button aria-label="আগের পরিধি" onClick={() => { const order = ['day', 'month', 'year', 'all']; const i = order.indexOf(activeFilter); setActiveFilter(order[(i <= 0 ? order.length : i) - 1]); }} className="p-1 hover:bg-white/20 rounded-full transition"><ChevronLeft size={20} /></button>
             <span className="text-xs font-medium text-blue-100">{periodRangeLabel(activeFilter)}</span>
-            <button className="p-1 hover:bg-white/20 rounded-full transition"><ChevronRight size={20} /></button>
+            <button aria-label="পরের পরিধি" onClick={() => { const order = ['day', 'month', 'year', 'all']; const i = order.indexOf(activeFilter); setActiveFilter(order[(i + 1) % order.length]); }} className="p-1 hover:bg-white/20 rounded-full transition"><ChevronRight size={20} /></button>
           </div>
           <div className="text-center mt-2">
             <p className="text-sm font-bold text-blue-100">মোট কেনা</p>

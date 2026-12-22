@@ -240,6 +240,15 @@ const ROLE_SCREEN_MAP: Record<string, ScreenKey[]> = {
 };
 
 // স্টাফের রোল/পারমিশন পড়া না গেলে সীমিত অবস্থা: শুধু সাধারণ স্ক্রিন।
+const KNOWN_SCREENS: ScreenKey[] = [
+  'dashboard', 'purchase', 'sale', 'purchase_khata', 'sale_khata', 'due_khata',
+  'expense_khata', 'purchase_details', 'sale_details', 'expense_history',
+  'contacts', 'product_list', 'stock', 'reports', 'depot', 'officer', 'market',
+  'company', 'cashbox', 'partners', 'marketing', 'app_access', 'expired',
+  'warranty', 'printer', 'recycle_bin', 'inbox', 'help', 'menu', 'calculator',
+  'bonus', 'depot_sales_khata', 'depot_purchase_khata', 'loans',
+  'partner_portal', 'officer_portal', 'approvals',
+];
 const LIMITED_DENIED: ScreenKey[] = Object.entries(ROLE_SCREEN_MAP)
   .filter(([category]) => category !== 'সাধারণ')
   .flatMap(([, screens]) => screens);
@@ -376,8 +385,9 @@ function AppContent() {
   };
 
   const [currentScreen, setCurrentScreen] = useState<ScreenKey>(() => {
-    const saved = localStorage.getItem('currentScreen');
-    return (saved as ScreenKey) || 'dashboard';
+    // অজানা/পুরনো সেভ করা স্ক্রিনে ফাঁকা পেজ নয় — ড্যাশবোর্ড।
+    const saved = localStorage.getItem('currentScreen') as ScreenKey | null;
+    return saved && KNOWN_SCREENS.includes(saved) ? saved : 'dashboard';
   });
 
   useEffect(() => {
@@ -389,7 +399,9 @@ function AppContent() {
   useEffect(() => {
     if (isPartnerUser) setCurrentScreen('partner_portal');
     else if (isOfficerUser) setCurrentScreen('officer_portal');
-    else if (isDemoMode && (currentScreen === 'partner_portal' || currentScreen === 'officer_portal')) {
+    else if ((currentScreen === 'partner_portal' || currentScreen === 'officer_portal')
+      && (isDemoMode || isOwnerOfActiveBusiness || !roleLoading)) {
+      // মালিক/ম্যানেজার ঢুকলে আগের সেভ করা portal স্ক্রিনে আটকে থাকা নয়।
       setCurrentScreen('dashboard');
     }
     if (isDemoMode && demoIdentity !== 'owner') {
@@ -399,7 +411,7 @@ function AppContent() {
       setCurrentMode(activeBusiness.type === 'depot' ? 'depot' : 'shop');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [demoIdentity, isPartnerUser, isOfficerUser, isDemoMode, activeBusiness?.type]);
+  }, [demoIdentity, isPartnerUser, isOfficerUser, isDemoMode, activeBusiness?.type, isOwnerOfActiveBusiness, roleLoading]);
 
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
   const [showExitModal, setShowExitModal] = useState<boolean>(false);
@@ -859,7 +871,10 @@ function AppContent() {
     if (currentScreen === 'printer') return <PrinterPage onBack={goBack} onNavigate={navigateTo} />;
     if (currentScreen === 'recycle_bin') return <RecycleBinPage onBack={goBack} />;
 
-    return null;
+    // অজানা স্ক্রিনে ফাঁকা পেজ নয় — ড্যাশবোর্ড।
+    return currentMode === 'depot'
+      ? <DepotDashboardPage onNavigate={navigateTo} onToggleMode={handleToggleMode} />
+      : <DashboardPage onNavigate={navigateTo} currentMode={currentMode} modeConfig={modeConfig} onToggleMode={handleToggleMode} />;
   };
 
   // অফলাইন ব্যানার: সব স্ক্রিনের ওপরে একটাই ব্যানার (আগে শুধু ড্যাশবোর্ডে

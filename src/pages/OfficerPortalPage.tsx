@@ -103,17 +103,22 @@ export default function OfficerPortalPage({ onBack }: { onBack?: () => void }) {
       }));
     if (!partyId) return showAppToast('ডিলার সিলেক্ট করুন', 'error');
     if (items.length === 0) return showAppToast('অন্তত একটি পণ্য পরিমাণ ও দরসহ দিন', 'error');
+    const paidNum = Math.round(Number(paid) || 0);
+    const itemsTotal = items.reduce((a, i) => a + i.quantity * i.rate, 0);
+    if (paidNum < 0 || paidNum > itemsTotal) {
+      return showAppToast('জমার পরিমাণ ০ থেকে মোটের মধ্যে হতে হবে', 'error');
+    }
     setSaving(true);
     try {
       if (isDemoMode) {
         demoSubmitOfficerOrder({
           staffId: staff.id, partyId,
           partyName: dealers.find(d => String(d.id) === String(partyId))?.name || '',
-          items, paid: Math.round(Number(paid) || 0), paymentMethod, note,
+          items, paid: paidNum, paymentMethod, note,
         });
       } else {
         const { error: err } = await supabase.rpc('app_submit_officer_order', {
-          p_party_id: partyId, p_items: items, p_paid: Math.round(Number(paid) || 0),
+          p_party_id: partyId, p_items: items, p_paid: paidNum,
           p_discount: 0, p_delivery: 0, p_payment_method: paymentMethod, p_note: note,
         });
         if (err) throw new Error(isMissingAccessTable(err) ? SQL17_HINT : friendlyErrorMessage(err, 'অর্ডার পাঠানো যায়নি'));

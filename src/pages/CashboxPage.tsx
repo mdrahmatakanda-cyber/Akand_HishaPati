@@ -8,11 +8,13 @@ import { BankSelect } from '../components/FormKit';
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoCashboxRows, demoRecordCash, demoDeleteCash } from '../lib/demoData';
+import { demoCashboxRows, demoRecordCash, demoDeleteCash, demoDeleteExpenseLine, demoDeletePartnerTxLine, demoDeleteLoanCashLine, demoDeleteDealerTransferLine } from '../lib/demoData';
 import { showAppToast } from '../components/PremiumToast';
 import TransactionDetailsPage from './TransactionDetailsPage';
 import { ReceiptModal, type ReceiptData } from './ReceiptModal';
 import { PageHeader, ConfirmDialog } from '../components/ui';
+import { fetchAllPaged } from '../lib/db';
+import { deleteDealerTransferLine } from '../lib/transferDelete';
 
 interface Props {
   onBack: () => void;
@@ -79,26 +81,27 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
 
       // দোকান পরিধিতে পুরনো null is_depot সারিও দোকানেরই।
       const scope = (q: any) => isDepot ? q.eq('is_depot', true) : q.or('is_depot.is.null,is_depot.eq.false');
+      // ১০০০ সারির নীরব কাটা নয় — range দিয়ে সব সারি আনা হয়।
       const queries: any[] = [
-        scope(supabase.from('cashbox_transactions').select('*').eq('business_id', bizId)).is('deleted_at', null),
-        scope(supabase.from('sales').select('id, receipt_no, paid_amount, sale_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0),
-        scope(supabase.from('purchases').select('id, challan_no, paid_amount, purchase_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0),
-        scope(supabase.from('expenses').select('id, expense_type, reason, for_whom, amount, date, note').eq('business_id', bizId)).is('deleted_at', null),
+        fetchAllPaged((f, t) => scope(supabase.from('cashbox_transactions').select('*').eq('business_id', bizId)).is('deleted_at', null).order('id').range(f, t)),
+        fetchAllPaged((f, t) => scope(supabase.from('sales').select('id, receipt_no, paid_amount, sale_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0).order('id').range(f, t)),
+        fetchAllPaged((f, t) => scope(supabase.from('purchases').select('id, challan_no, paid_amount, purchase_date, note').eq('business_id', bizId)).is('deleted_at', null).gt('paid_amount', 0).order('id').range(f, t)),
+        fetchAllPaged((f, t) => scope(supabase.from('expenses').select('id, expense_type, reason, for_whom, amount, date, note').eq('business_id', bizId)).is('deleted_at', null).order('id').range(f, t)),
         // বাকি আদায়/পরিশোধের রেকর্ড (SQL 10) — আদায়ের তারিখে ওঠে।
-        scope(supabase.from('due_payments').select('id, party_kind, party_name, direction, amount, allocations, payment_date, note').eq('business_id', bizId)).is('deleted_at', null),
+        fetchAllPaged((f, t) => scope(supabase.from('due_payments').select('id, party_kind, party_name, direction, amount, allocations, payment_date, note').eq('business_id', bizId)).is('deleted_at', null).order('id').range(f, t)),
       ];
 
       if (isDepot) {
         // হযরতের সিদ্ধান্ত: কোম্পানি পেমেন্ট ক্যাশবক্সে লেখা/দেখানো হবে না।
         queries.push((async () => {
           // safe delete করা ট্রান্সফার লাইনের নগদ ক্যাশবক্সে থাকে না।
-          let res: any = await supabase.from('depot_dealer_ledger')
+          let res: any = await fetchAllPaged((f, t) => supabase.from('depot_dealer_ledger')
             .select('id, entry_type, total_amount, paid_amount, entry_date, notes')
-            .eq('business_id', bizId).is('deleted_at', null);
+            .eq('business_id', bizId).is('deleted_at', null).order('id').range(f, t));
           if (res.error && /deleted_at/.test(String(res.error.message || ''))) {
-            res = await supabase.from('depot_dealer_ledger')
+            res = await fetchAllPaged((f, t) => supabase.from('depot_dealer_ledger')
               .select('id, entry_type, total_amount, paid_amount, entry_date, notes')
-              .eq('business_id', bizId);
+              .eq('business_id', bizId).order('id').range(f, t));
           }
           return res;
         })());
@@ -228,6 +231,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
           const d = new Date(dl.entry_date);
           list.push({
             id: `dl_${dl.id}`,
+            rawId: dl.id,
             source: 'dealer',
             type: signedAmt > 0 ? 'ডিলার জমা' : 'ডিলারকে অগ্রিম ফেরত',
             title: signedAmt > 0 ? 'ডিলার থেকে নগদ প্রাপ্তি' : 'ডিলারকে অগ্রিম ফেরত',
@@ -246,23 +250,23 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       // ক্যাশ আউট), transaction_date অনুযায়ী। পার্টনার এই ব্যবসার
       // (partners.business_id) হলেই এই ক্যাশবক্সে — দোকান/ডিপোতে
       // দ্বিগুণ গোনা নয়। কোম্পানি পেমেন্ট আগের মতোই ক্যাশবক্সে নয়।
-      const { data: partnerRows, error: partnerErr } = await supabase
-        .from('partners').select('*').eq('business_id', bizId).is('deleted_at', null);
+      const { data: partnerRows, error: partnerErr } = await fetchAllPaged((f, t) => supabase
+        .from('partners').select('*').eq('business_id', bizId).is('deleted_at', null).order('id').range(f, t));
       if (partnerErr) throw partnerErr;
       const partnerNameById = new Map((partnerRows || []).filter((r: any) => (r.is_depot !== false) === isDepot).map((r: any) => [String(r.id), r.name || 'পার্টনার']));
       if (partnerNameById.size > 0) {
-        let { data: partnerTxs, error: partnerTxErr }: { data: any[] | null; error: any } = await supabase
+        let { data: partnerTxs, error: partnerTxErr }: { data: any[] | null; error: any } = await fetchAllPaged((f, t) => supabase
           .from('partner_transactions')
           .select('id, partner_id, amount, transaction_date, note, payment_method, bank_name')
           .in('partner_id', [...partnerNameById.keys()])
-          .is('deleted_at', null);
+          .is('deleted_at', null).order('id').range(f, t));
         if (partnerTxErr && /bank_name/i.test(String(partnerTxErr.message || ''))) {
           // SQL ১৮ চালানো না থাকলে ব্যাংকের ঘর ছাড়াই পড়া হয়।
-          ({ data: partnerTxs, error: partnerTxErr } = await supabase
+          ({ data: partnerTxs, error: partnerTxErr } = await fetchAllPaged((f, t) => supabase
             .from('partner_transactions')
             .select('id, partner_id, amount, transaction_date, note, payment_method')
             .in('partner_id', [...partnerNameById.keys()])
-            .is('deleted_at', null));
+            .is('deleted_at', null).order('id').range(f, t)));
         }
         if (partnerTxErr) throw partnerTxErr;
         (partnerTxs || []).forEach((pt: any) => {
@@ -293,8 +297,8 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
       // টেবিল না থাকলে (SQL ১১ চলেনি) ক্যাশবক্স ভাঙে না।
       try {
         const [loanRes, loanPayRes] = await Promise.all([
-          supabase.from('loans').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null),
-          supabase.from('loan_payments').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null),
+          fetchAllPaged((f, t) => supabase.from('loans').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null).order('id').range(f, t)),
+          fetchAllPaged((f, t) => supabase.from('loan_payments').select('*').in('business_id', allBizIds.length ? allBizIds : [bizId]).is('deleted_at', null).order('id').range(f, t)),
         ]);
         if (!loanRes.error && !loanPayRes.error) {
           const loanById = new Map((loanRes.data || []).map((l: any) => [String(l.id), l]));
@@ -413,39 +417,63 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
     }
   };
 
-  const handleDeleteManual = async (id: string) => {
+  // fix22 (২২): detail থেকে ডিলিট — manual ছাড়াও খরচ/পার্টনার/
+  // ঋণ/ডিলার লেজার লাইন মূল রেকর্ডসহ safe delete (রিসাইকেল বিন)।
+  // বাকি আদায়ের লাইন এখান থেকে নয়: allocations ও পক্ষের ব্যালান্স
+  // উল্টাতে হয় — বাকির খাতা থেকে মুছতে হয়, detail-এ বলা থাকে।
+  const handleDeleteManual = async (tx: CashTx) => {
     if (isDeleting) return; // দ্বিগুণ ক্লিকে দ্বিতীয়বার নয়
     setIsDeleting(true);
+    const now = new Date().toISOString();
+    const softDelete = async (table: string, rowId: string) => {
+      const { data: delRows, error } = await supabase.from(table)
+        .update({ deleted_at: now }).eq('id', rowId).is('deleted_at', null).select('id');
+      if (error) throw error;
+      if (!delRows || delRows.length === 0) throw new Error('এন্ট্রিটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+    };
     try {
+      if (!transactions.some(t => t.id === tx.id)) throw new Error('এন্ট্রিটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
       if (isDemoMode) {
-        if (!transactions.some(t => t.id === id)) throw new Error('এন্ট্রিটি আর পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
-        demoDeleteCash(isDepot, id);
+        if (tx.source === 'manual') demoDeleteCash(isDepot, tx.id);
+        else if (tx.source === 'expense') demoDeleteExpenseLine(String(tx.rawId || ''));
+        else if (tx.source === 'partner') demoDeletePartnerTxLine(String(tx.rawId || ''));
+        else if (tx.source === 'loan') demoDeleteLoanCashLine(tx.id);
+        else if (tx.source === 'dealer') demoDeleteDealerTransferLine(String(tx.rawId || ''));
+        else throw new Error('এই এন্ট্রি এখান থেকে মোছা যাবে না।');
+      } else if (tx.source === 'manual') {
+        await softDelete('cashbox_transactions', tx.id);
+      } else if (tx.source === 'expense') {
+        await softDelete('expenses', String(tx.rawId || ''));
+      } else if (tx.source === 'partner') {
+        await softDelete('partner_transactions', String(tx.rawId || ''));
+      } else if (tx.source === 'dealer') {
+        await deleteDealerTransferLine(String(tx.rawId || ''));
+      } else if (tx.source === 'loan') {
+        if (tx.id.startsWith('loanpay_')) {
+          await softDelete('loan_payments', tx.id.replace('loanpay_', ''));
+        } else {
+          const loanId = tx.id.replace('loan_', '');
+          await softDelete('loans', loanId);
+          // কিস্তিও একই সময়ে বিনে (ঋণের পেজের একই নিয়ম)।
+          const { error: childErr } = await supabase.from('loan_payments')
+            .update({ deleted_at: now }).eq('loan_id', loanId).is('deleted_at', null);
+          if (childErr) throw new Error('ঋণ বিনে গেছে, কিন্তু কিস্তি যায়নি: ' + friendlyErrorMessage(childErr, 'আবার চেষ্টা করুন।'));
+        }
       } else {
-        const { data: delRows, error } = await supabase.from('cashbox_transactions')
-          .update({ deleted_at: new Date().toISOString() })
-          .eq('id', id).is('deleted_at', null).select('id');
-        if (error) throw error;
-        if (!delRows || delRows.length === 0) throw new Error('এন্ট্রিটি আগেই মুছে গেছে বা পাওয়া যাচ্ছে না — তালিকা রিফ্রেশ করে দেখুন।');
+        throw new Error('এই এন্ট্রি এখান থেকে মোছা যাবে না।');
       }
-      setTransactions(prev => prev.filter(t => t.id !== id));
-      showAppToast('এন্ট্রি ডিলিট করা হয়েছে!', 'success');
+      showAppToast('এন্ট্রি রিসাইকেল বিনে সরানো হয়েছে!', 'success');
       setSelectedManualTx(null);
       setDeleteConfirmTx(null);
+      await fetchCashboxData();
     } catch (err: any) {
-      showAppToast(friendlyErrorMessage(err, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
+      showAppToast(err?.message && /বন্ধ|যাবে না|পাওয়া যাচ্ছে না|আগেই/.test(String(err.message)) ? err.message : friendlyErrorMessage(err, 'ডিলিট করা যায়নি — আবার চেষ্টা করুন।'), 'error');
     } finally {
       setIsDeleting(false);
     }
   };
 
-  const handleTxClick = (tx: CashTx) => {
-    if (isDemoMode && (tx.source === 'sale' || tx.source === 'purchase')) {
-      setSelectedManualTx(tx);
-    } else if (tx.source === 'sale') {
-      setSelectedTx({ id: tx.rawId || tx.id.replace('sale_', ''), type: 'sale' });
-    } else if (tx.source === 'purchase') {
-      setSelectedTx({ id: tx.rawId || tx.id.replace('pur_', ''), type: 'purchase' });
-    } else if (tx.source === 'expense') {
+  const openExpenseReceipt = (tx: CashTx) => {
       const rData: ReceiptData = {
         type: 'expense',
         invoiceNo: `EXP-${String(tx.rawId || tx.id).slice(-5).toUpperCase()}`,
@@ -488,7 +516,17 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         note: tx.note || ''
       };
       setSelectedExpenseReceipt(rData);
+  };
+
+  const handleTxClick = (tx: CashTx) => {
+    if (isDemoMode && (tx.source === 'sale' || tx.source === 'purchase')) {
+      setSelectedManualTx(tx);
+    } else if (tx.source === 'sale') {
+      setSelectedTx({ id: tx.rawId || tx.id.replace('sale_', ''), type: 'sale' });
+    } else if (tx.source === 'purchase') {
+      setSelectedTx({ id: tx.rawId || tx.id.replace('pur_', ''), type: 'purchase' });
     } else {
+      // খরচসহ বাকি সব detail modal-এ — ভেতরে ডিলিট (fix22, ২২)।
       setSelectedManualTx(tx);
     }
   };
@@ -514,7 +552,7 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         <ConfirmDialog
           message={`"${deleteConfirmTx.title}" (${formatMoney(deleteConfirmTx.amount)} ৳) এন্ট্রিটি ডিলিট করবেন? ক্যাশ ব্যালেন্স থেকে এটি বাদ যাবে।`}
           onCancel={() => { if (!isDeleting) setDeleteConfirmTx(null); }}
-          onConfirm={() => { void handleDeleteManual(deleteConfirmTx.id); }}
+          onConfirm={() => { void handleDeleteManual(deleteConfirmTx); }}
         />
       )}
 
@@ -750,13 +788,24 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
                 )}
               </div>
             </div>
+            {selectedManualTx.source === 'due' && (
+              <p className="px-4 pb-2 text-[11px] font-bold text-da-textMuted">বাকি আদায়/পরিশোধের এন্ট্রি এখান থেকে মোছা যাবে না — বাকির খাতা থেকে মুছলে পক্ষের ব্যালান্সসহ হিসাব উল্টাবে।</p>
+            )}
             <div className="p-3 border-t bg-gray-50 flex gap-2">
-              {selectedManualTx.source === 'manual' && (
+              {['manual', 'expense', 'partner', 'loan', 'dealer'].includes(selectedManualTx.source) && (
                 <button
                   onClick={() => setDeleteConfirmTx(selectedManualTx)}
                   className="bg-red-50 text-red-600 border border-red-200 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition"
                 >
                   <Trash2 size={14} /> ডিলিট
+                </button>
+              )}
+              {selectedManualTx.source === 'expense' && (
+                <button
+                  onClick={() => openExpenseReceipt(selectedManualTx)}
+                  className="bg-white text-da-depotBlue border border-da-cardBorder px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1 active:scale-95 transition"
+                >
+                  <FileText size={14} /> রিসিট
                 </button>
               )}
               <button

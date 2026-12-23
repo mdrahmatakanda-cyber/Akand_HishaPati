@@ -10,7 +10,7 @@ import { toBangla, friendlyErrorMessage, roleLabelBn, localDateStr, normalizeWaN
 import { useAppContext } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, demoForMode, demoPartners, demoOfficers, demoSetStaffPermission, demoSetStaffAccessStatus, demoSetOfficerTarget, demoOfficerTargetFor } from '../lib/demoData';
+import { demoStaffMembers, demoRoles, demoDeleteStaffMember, demoDeleteRole, demoForMode, demoPartners, demoOfficers, demoSetStaffPermission, demoSetStaffAccessStatus, demoSetOfficerTarget, demoOfficerTargetFor, demoRolePermissions, demoSetRolePermission } from '../lib/demoData';
 import { permissionDefsFor, hasPermission, auditReal, isMissingAccessTable, SQL17_HINT, getDemoIdentity } from '../lib/access';
 import { showAppToast } from '../components/PremiumToast';
 import { MIN_PASSWORD_LENGTH } from './AuthPage';
@@ -114,6 +114,8 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
 
   const [users, setUsers] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
+  const [rolePerms, setRolePerms] = useState<Record<string, Record<string, boolean>>>({});
+  const [rolePermTab, setRolePermTab] = useState<'OWNER' | 'MANAGER' | 'OFFICER' | 'PARTNER'>('OFFICER');
   const [loadError, setLoadError] = useState('');
 
   // অনুমোদনের অপেক্ষায় থাকা ইউজার — শুধু নিজের ব্যবসার পরিধিতে (C-9)
@@ -238,6 +240,38 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
   }, [isDemoMode, activeBusiness?.id, businesses.length, ownedBusinessIds.join(','), user?.id, applyRoleData]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+
+  // ভূমিকা অনুযায়ী অনুমতি (SQL ২২) — মালিক বদলাতে পারবেন।
+  useEffect(() => {
+    if (isDemoMode) { setRolePerms({ ...demoRolePermissions }); return; }
+    if (!activeBusiness?.id) return;
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase.rpc('app_get_role_permissions', { p_business_id: activeBusiness.id });
+      if (!cancelled && !error && data) setRolePerms(data);
+    })();
+    return () => { cancelled = true; };
+  }, [isDemoMode, activeBusiness?.id]);
+
+  const handleToggleRolePermission = async (role: string, key: string, value: boolean) => {
+    setIsSaving(true);
+    try {
+      if (isDemoMode) {
+        demoSetRolePermission({ role, key, value, actorName: 'মালিক (ডেমো)' });
+        setRolePerms({ ...demoRolePermissions });
+      } else {
+        const { error } = await supabase.rpc('app_set_role_permission', {
+          p_business_id: activeBusiness?.id, p_role: role, p_key: key, p_value: value,
+        });
+        if (error) throw new Error(isMissingAccessTable(error)
+          ? 'ভূমিকার অনুমতির টেবিল এখনো তৈরি হয়নি — Supabase SQL Editor-এ SQL ২২ চালিয়ে আবার চেষ্টা করুন।'
+          : friendlyErrorMessage(error, 'অনুমতি সেভ হয়নি'));
+        setRolePerms(prev => ({ ...prev, [role]: { ...(prev[role] || {}), [key]: value } }));
+      }
+      showToast(value ? 'ভূমিকার অনুমতি চালু হয়েছে।' : 'ভূমিকার অনুমতি বন্ধ হয়েছে — ওই ভূমিকার সবাই আর ওই কাজ করতে পারবেন না (ব্যক্তিগত অনুমতি আলাদা করে চালু থাকলে তিনি পারবেন)।', 'success');
+    } catch (e: any) { showToast(e.message, 'error'); }
+    finally { setIsSaving(false); }
+  };
 
   const handleRoleTabChange = (roleName: string) => {
     setActiveRoleTab(roleName);
@@ -1115,6 +1149,45 @@ export default function AppAccessPage({ onBack, onNavigate }: Props) {
                       ))}
                     </div>
                   )}
+                </div>
+
+                {/* চার ভূমিকা আলাদা — প্রতিটা কাজের অনুমতি মালিক বদলাতে পারবেন */}
+                <div className="bg-white border border-gray-200 rounded-xl p-3 shadow-sm">
+                  <h3 className="font-bold text-sm text-gray-800 flex items-center gap-1.5"><ShieldCheck size={16} className="text-da-depotBlue" /> ভূমিকা অনুযায়ী অনুমতি</h3>
+                  <InfoTip text="মালিক, অফিস ম্যানেজার, অফিসার ও পার্টনার — চার ভূমিকা আলাদা। প্রতিটা কাজের অনুমতি এখান থেকে চালু/বন্ধ করা যাবে; বন্ধ করলে ওই ভূমিকার সবাই আর ওই কাজ করতে পারবেন না, সার্ভারেও আটকাবে। কারো ব্যক্তিগত অনুমতি আলাদা করে সেট করা থাকলে সেটাই আগে চলবে। মালিকের সব অনুমতি সবসময় চালু।" />
+                  <div className="flex gap-1.5 mt-2 flex-wrap">
+                    {([['OWNER', 'মালিক'], ['MANAGER', 'অফিস ম্যানেজার'], ['OFFICER', 'অফিসার'], ['PARTNER', 'পার্টনার']] as const).map(([r, label]) => (
+                      <button key={r} onClick={() => setRolePermTab(r)}
+                        className={`px-2.5 py-1 rounded-full text-xs font-bold border active:scale-95 transition ${rolePermTab === r ? 'bg-da-depotBlue text-white border-da-depotBlue' : 'bg-da-depotBg text-gray-700 border-gray-200'}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2">
+                    {permissionDefsFor(rolePermTab).map(def => {
+                      const on = rolePermTab === 'OWNER'
+                        ? true
+                        : (rolePerms[rolePermTab] && def.key in rolePerms[rolePermTab]
+                          ? rolePerms[rolePermTab][def.key] === true
+                          : true);
+                      return (
+                        <div key={def.key} className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 last:border-b-0">
+                          <span className="text-xs font-bold text-gray-700">{def.label}</span>
+                          <button
+                            onClick={() => rolePermTab !== 'OWNER' && handleToggleRolePermission(rolePermTab, def.key, !on)}
+                            disabled={isSaving || rolePermTab === 'OWNER'}
+                            aria-label={def.label}
+                            className={`w-10 h-5 rounded-full relative transition-colors shrink-0 disabled:opacity-60 ${on ? 'bg-da-depotBlue' : 'bg-gray-300'}`}
+                          >
+                            <div className={`w-4 h-4 bg-white rounded-full absolute top-0.5 transition-all shadow-sm ${on ? 'left-5' : 'left-0.5'}`}></div>
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {rolePermTab === 'OWNER' && (
+                      <p className="text-[11px] text-gray-500 mt-1.5">মালিকের সব অনুমতি সবসময় চালু থাকে — বদলানো যায় না।</p>
+                    )}
+                  </div>
                 </div>
 
                 <div className="bg-white border border-gray-300 rounded-xl px-3 py-2 flex items-center gap-2 shadow-sm focus-within:border-da-depotBlue">

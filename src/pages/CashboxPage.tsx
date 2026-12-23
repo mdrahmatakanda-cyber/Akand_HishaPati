@@ -223,6 +223,9 @@ export default function CashboxPage({ onBack, isDepot = false }: Props) {
         // শুধু ডিলার ট্রান্সফারের নগদ ও পেমেন্ট এখানে গোনা হয়।
         const isDepotSaleRow = dl.entry_type === 'transfer' && /^বিক্রি[\s(]/.test(String(dl.notes || ''));
         if (isDepotSaleRow) return;
+        // অফিসার আদায় অনুমোদনে due_payments-এও ওঠে (ক্যাশবক্স সেখান
+        // থেকে গোনে) — একই আদায়ের লেজার payment আবার গুনলে দ্বিগুণ।
+        if (dl.entry_type === 'payment' && /^অফিসার আদায় অনুমোদিত/.test(String(dl.notes || ''))) return;
         // payment ধনাত্মক = ডিলার জমা (ক্যাশ ইন), ঋণাত্মক = ডিলারের
         // অগ্রিম ফেরত (ক্যাশ আউট) — DueKhataPage অগ্রিম ফেরতে ঋণাত্মক
         // payment লেখে। transfer-এর নগদ সবসময় ক্যাশ ইন।

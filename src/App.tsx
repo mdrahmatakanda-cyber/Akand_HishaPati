@@ -167,6 +167,7 @@ function DemoBanner() {
           <option value="partner-shop">দোকান পার্টনার</option>
           <option value="partner-both">দুই মোডের পার্টনার</option>
           <option value="officer">অফিসার</option>
+          <option value="officer2">অফিসার ২</option>
           <option value="manager">ম্যানেজার</option>
         </select>
       </label>

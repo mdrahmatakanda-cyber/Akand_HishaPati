@@ -1,6 +1,7 @@
 // src/lib/demoData.ts
 import { useSyncExternalStore } from 'react';
 import { salesMarginOf, dealerLedgerMarginOf, dealerDispatchValueOf, profitOf } from './utils';
+import { PERMISSION_DEFS } from './access';
 
 // fix16: ডেমো মোডের বর্তমান পাশ (দোকান/ডিপো) — App.tsx localStorage
 // 'appMode'-এ রাখে; 'general'/অজানা মান দোকান ধরা হয়।
@@ -163,7 +164,7 @@ export const demoOfficers = [
   { 
     id: 'o2', is_depot: true, name: "সজীব আহমেদ", phone: "01911000002", area: "দক্ষিণ বাজার", 
     target_amount: 80000, commission_rate: 4, commission_type: 'Fixed',
-    status: 'Inactive', role: 'Default Officer', van_stock_value: 38000, cash_in_hand: 8500, 
+    status: 'Active', role: 'Default Officer', van_stock_value: 38000, cash_in_hand: 8500, 
     image_url: '', documents: [] 
   },
 ];
@@ -2501,12 +2502,23 @@ export function demoRenameMasterData(kind: 'category' | 'company', oldName: stri
 // SQL ১৭-এর রিয়েল কাঠামোরই ডেমো রূপ: staff_members-এ PARTNER/OFFICER
 // রোল + partner_id/officer_id যোগসূত্র + ব্যক্তিগত permissions;
 // বিনিয়োগ আবেদন ও অফিসার অর্ডার পেন্ডিং থাকে — অনুমোদনেই হিসাবে ওঠে।
-const demoPerm = (staff: AnyRow | undefined, key: string): boolean => {
+/** ভূমিকাভিত্তিক অনুমতি (মালিক রোল ধরে সেট করেন) — শুরুতে খালি,
+ *  অর্থাৎ সব রোলের ডিফল্টই কার্যকর। key: রোল (OWNER/MANAGER/…)। */
+export const demoRolePermissions: Record<string, Record<string, boolean>> = {};
+
+/** অনুমতি যাচাই — ক্রম: ব্যক্তিগত > ভূমিকা (demoRolePermissions) >
+ *  ডিফল্ট (access.ts PERMISSION_DEFS-এ ওই রোলের তালিকায় key থাকলে
+ *  চালু)। OWNER সবসময় true। access.ts demoData import করে না,
+ *  তাই circular নয় — তালিকা একটাই জায়গায় (access.ts) থাকে। */
+export const demoPerm = (staff: AnyRow | undefined, key: string): boolean => {
   if (!staff) return false;
-  if (String(staff.role || '').toUpperCase() === 'OWNER') return true;
+  const role = String(staff.role || '').trim().toUpperCase();
+  if (role === 'OWNER') return true;
   const p = staff.permissions;
   if (p && typeof p === 'object' && key in p) return p[key] === true;
-  return true; // ডিফল্ট চালু (access.ts-এর একই নিয়ম)
+  const rp = demoRolePermissions[role];
+  if (rp && key in rp) return rp[key] === true;
+  return (PERMISSION_DEFS[role] || []).some((d) => d.key === key);
 };
 const demoStaffActive = (staff: AnyRow | undefined): boolean =>
   Boolean(staff) && !staff!.deleted_at &&
@@ -2519,6 +2531,7 @@ function ensureDemoAccessStaff(): void {
     { id: 's-partner-both-depot', is_depot: true, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p1', officer_id: null, phone: '01711223344', email: 'partner-both@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-depot', permissions: {} },
     { id: 's-partner-both-shop', is_depot: false, name: 'আব্দুর রহিম', role: 'PARTNER', partner_id: 'p2', officer_id: null, phone: '01711223344', email: 'partner-both@demo.com', status: 'Active', join_date: '2026-01-01', business_id: 'demo-shop', permissions: {} },
     { id: 's-officer', is_depot: true, name: 'রফিকুল ইসলাম', role: 'OFFICER', partner_id: null, officer_id: 'o1', phone: '01911000001', email: 'officer@demo.com', status: 'Active', join_date: '2026-05-15', business_id: 'demo-depot', permissions: {} },
+    { id: 's-officer2', is_depot: true, name: 'সজীব আহমেদ', role: 'OFFICER', partner_id: null, officer_id: 'o2', phone: '01911000002', email: 'officer2@demo.com', status: 'Active', join_date: '2026-05-15', business_id: 'demo-depot', permissions: {} },
   ];
   rows.forEach((r) => {
     if (!demoStaffMembers.some((s: any) => String(s.id) === String(r.id))) {
@@ -2549,6 +2562,7 @@ export function demoIdentityStaff(identity: string): AnyRow | undefined {
     return demoStaffById(mode === 'shop' ? 's-partner-both-shop' : 's-partner-both-depot');
   }
   if (identity === 'officer') return demoStaffById('s-officer');
+  if (identity === 'officer2') return demoStaffById('s-officer2');
   if (identity === 'manager') return demoStaffMembers.find((s: any) => String(s.id) === 's4') as AnyRow;
   return demoStaffMembers.find((s: any) => String(s.id) === 's3') as AnyRow;
 }
@@ -2652,6 +2666,69 @@ export const demoOfficerCollections: AnyRow[] = [
   { id: 'demo-col-1', officer_id: 'o1', party_name: 'ভাই ভাই এগ্রো', amount: 35000, payment_date: dayStrOf(atDaysAgo(0)), note: 'বিক্রি DA-1001-এর জমা', rawDate: atDaysAgo(0, 12) },
   { id: 'demo-col-2', officer_id: 'o1', party_name: 'মোল্লা পোল্ট্রি', amount: 20000, payment_date: dayStrOf(atDaysAgo(3)), note: 'বিক্রি DA-0995-এর জমা', rawDate: atDaysAgo(3, 12) },
 ];
+// অফিসারের আদায় আবেদন — পেন্ডিং; অনুমোদনেই ডিলারের বাকি কমে ও
+// demoOfficerCollections-এ approved row ওঠে।
+export const demoOfficerCollectionRequests: AnyRow[] = [
+  {
+    id: 'demo-colreq-1', is_depot: true, business_id: 'demo-depot',
+    officer_id: 'o1', officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer',
+    dealer_id: 'd2', dealer_name: 'মোল্লা পোল্ট্রি', party_id: 'd2', party_name: 'মোল্লা পোল্ট্রি',
+    amount: 5000, payment_method: 'cash', note: 'ডিলারের কাছ থেকে নগদ আদায়',
+    payment_date: dayStrOf(Date.now()), requested_date: dayStrOf(Date.now()), collection_date: dayStrOf(Date.now()),
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  },
+];
+// অফিসারের রিটার্ন/ড্যামেজ — পেন্ডিং; অনুমোদনে ভালো মাল (return)
+// স্টকে ফেরে, ড্যামেজ ফেরে না; দুই ক্ষেত্রেই ডিলারের বাকি কমে।
+export const demoOfficerReturns: AnyRow[] = [
+  {
+    id: 'demo-return-1', is_depot: true, business_id: 'demo-depot',
+    officer_id: 'o1', officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer',
+    dealer_id: 'd1', dealer_name: 'ভাই ভাই এগ্রো', party_id: 'd1', party_name: 'ভাই ভাই এগ্রো',
+    kind: 'return',
+    items: [{ product_id: '102', name: 'ক্যালসিয়াম পাউডার', quantity: 2, rate: 330, total: 660 }],
+    total_amount: 660, total: 660, note: 'ডিলার ভালো মাল ফেরত দিয়েছেন',
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  },
+];
+// মাল বুকিং — এক পণ্যে এক অফিসারেরই active বুকিং; মেয়াদ ৩ দিন,
+// মেয়াদ শেষে expired। অনুমোদিত অর্ডারে নিজের বুকিং consumed হয়।
+export const demoOfficerBookings: AnyRow[] = [
+  {
+    id: 'demo-booking-1', is_depot: true, business_id: 'demo-depot',
+    officer_id: 'o1', officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer',
+    product_id: '103', product_name: 'লেয়ার ফিড', quantity: 20,
+    dealer_id: 'd1', dealer_name: 'ভাই ভাই এগ্রো',
+    status: 'active', cancel_reason: '', cancelled_by_name: '',
+    booked_at: new Date().toISOString(), created_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+    rawDate: Date.now(),
+  },
+];
+// অফিসারের দিন শুরু — প্রতিদিন অফিসারপ্রতি একটাই log।
+export const demoOfficerDayLogs: AnyRow[] = [
+  {
+    id: 'demo-daylog-1', is_depot: true, business_id: 'demo-depot',
+    officer_id: 'o1', officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer',
+    date: dayStrOf(Date.now()), log_date: dayStrOf(Date.now()), day: dayStrOf(Date.now()),
+    start_date: dayStrOf(Date.now()), started_at: new Date(atDaysAgo(0, 9)).toISOString(),
+    ended_at: null, status: 'active',
+    created_at: new Date(atDaysAgo(0, 9)).toISOString(), rawDate: atDaysAgo(0, 9),
+  },
+];
+// অফিসারের পাঠানো অবস্থান।
+export const demoOfficerLocations: AnyRow[] = [
+  {
+    id: 'demo-loc-1', is_depot: true, business_id: 'demo-depot',
+    officer_id: 'o1', officer_name: 'রফিকুল ইসলাম', staff_member_id: 's-officer',
+    latitude: 23.8103, longitude: 90.4125, address: 'ঢাকা',
+    dealer_id: 'd1', dealer_name: 'ভাই ভাই এগ্রো', note: 'ডিলারের দোকানে',
+    date: dayStrOf(Date.now()), recorded_at: new Date().toISOString(),
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  },
+];
 export const demoOfficerTargets: AnyRow[] = [
   { id: 'demo-target-1', officer_id: 'o1', month: `${dayStrOf(Date.now()).slice(0, 7)}-01`, target_amount: 100000 },
   { id: 'demo-target-2', officer_id: 'o2', month: `${dayStrOf(Date.now()).slice(0, 7)}-01`, target_amount: 80000 },
@@ -2692,6 +2769,16 @@ export function demoSubmitOfficerOrder(input: {
   if (!input.partyId) throw new Error('ডিলার সিলেক্ট করুন।');
   if (Number(input.discount || 0) < 0) throw new Error('ছাড় ঋণাত্মক হতে পারে না।');
   if (Number(input.delivery || 0) < 0) throw new Error('ডেলিভারি চার্জ ঋণাত্মক হতে পারে না।');
+  // অন্য অফিসারের active বুকিং থাকা পণ্যে অর্ডার কাটা যাবে না।
+  demoExpireOfficerBookings();
+  for (const item of items) {
+    const other = demoOfficerBookings.find((b) => b.status === 'active'
+      && String(b.product_id) === String(item.product_id)
+      && String(b.officer_id) !== String(staff!.officer_id));
+    if (other) {
+      throw new Error(`${item.name || other.product_name || 'এই পণ্য'} ${other.officer_name || 'অন্য অফিসার'}-এর নামে বুকিং আছে — এই পণ্যে অর্ডার কাটা যাবে না।`);
+    }
+  }
   const subtotal = items.reduce((a, i) => a + i.total, 0);
   const total = Math.max(0, subtotal - money(input.discount) + money(input.delivery));
   const paid = money(input.paid);
@@ -2751,6 +2838,16 @@ export function demoDecideOfficerOrder(input: {
       });
     }
     row.status = 'approved';
+    // নিজের ওই পণ্যগুলোর active বুকিং consumed (মেয়াদ শেষগুলো আগে expired)।
+    demoExpireOfficerBookings();
+    const orderedIds = new Set((row.items || []).map((i: AnyRow) => String(i.product_id)));
+    demoOfficerBookings.forEach((b) => {
+      if (b.status === 'active' && String(b.officer_id) === String(row.officer_id) && orderedIds.has(String(b.product_id))) {
+        b.status = 'consumed';
+        b.consumed_at = new Date().toISOString();
+        b.consumed_order_id = row.id;
+      }
+    });
   } else {
     row.status = 'rejected';
     row.decision_reason = String(input.reason).trim();
@@ -2761,6 +2858,289 @@ export function demoDecideOfficerOrder(input: {
   demoAudit({ isDepot: true, actorName: input.actorName, actorRole: role, action: input.approve ? 'officer_order_approved' : 'officer_order_rejected', entityType: 'officer_order', entityId: row.id, details: { total: row.total_amount, reason: row.decision_reason || '' } });
   notifyDemoStore();
   return row;
+}
+
+// ---- অফিসারের বুকিং/আদায়/রিটার্ন/দিন/অবস্থান (SQL ২২-এর ডেমো রূপ) ----
+function requireDemoOfficer(staffId: string, permKey: string, permMsg: string): AnyRow {
+  const staff = demoStaffById(staffId);
+  if (!demoStaffActive(staff)) throw new Error('আপনার অ্যাকাউন্ট বন্ধ আছে — এই কাজ করা যাবে না। মালিকের সঙ্গে যোগাযোগ করুন।');
+  if (String(staff!.role).toUpperCase() !== 'OFFICER' || !staff!.officer_id) throw new Error('শুধু অফিসারই এই কাজ করতে পারবেন।');
+  if (!demoPerm(staff, permKey)) throw new Error(permMsg);
+  return staff!;
+}
+function requireDemoDecider(input: { actorRole: string; actorStaffId?: string }, permKey: string, permMsg: string): string {
+  const role = String(input.actorRole || '').toUpperCase();
+  if (role === 'MANAGER') {
+    const staff = input.actorStaffId ? demoStaffById(input.actorStaffId) : undefined;
+    if (!demoStaffActive(staff) || !demoPerm(staff, permKey)) throw new Error(permMsg);
+  } else if (role !== 'OWNER') {
+    throw new Error(permMsg);
+  }
+  return role;
+}
+/** মেয়াদ শেষ active বুকিং expired করে দেয়। */
+export function demoExpireOfficerBookings(now: number = Date.now()): void {
+  demoOfficerBookings.forEach((b) => {
+    if (b.status === 'active' && b.expires_at && new Date(b.expires_at).getTime() <= now) {
+      b.status = 'expired';
+      b.expired_at = new Date(now).toISOString();
+    }
+  });
+}
+export function demoBookProduct(input: {
+  staffId: string; productId: string | number; productName?: string;
+  quantity: number; dealerId?: string; dealerName?: string;
+}): AnyRow {
+  const staff = requireDemoOfficer(input.staffId, 'officer_booking', 'মাল বুকিংয়ের অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const quantity = Math.round(Number(input.quantity) || 0);
+  if (!input.productId) throw new Error('পণ্য সিলেক্ট করুন।');
+  if (quantity <= 0) throw new Error('বুকিংয়ের পরিমাণ দিন।');
+  const productName = input.productName || demoProductById(input.productId)?.name || '';
+  demoExpireOfficerBookings();
+  const other = demoOfficerBookings.find((b) => b.status === 'active'
+    && String(b.product_id) === String(input.productId)
+    && String(b.officer_id) !== String(staff.officer_id));
+  if (other) {
+    throw new Error(`${productName || other.product_name || 'এই পণ্য'} ${other.officer_name || 'অন্য অফিসার'}-এর নামে বুকিং আছে — মেয়াদ শেষ বা বাতিল না হলে বুকিং করা যাবে না।`);
+  }
+  const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString();
+  const own = demoOfficerBookings.find((b) => b.status === 'active'
+    && String(b.product_id) === String(input.productId)
+    && String(b.officer_id) === String(staff.officer_id));
+  if (own) {
+    own.quantity = quantity;
+    if (productName) own.product_name = productName;
+    own.dealer_id = input.dealerId || null;
+    own.dealer_name = input.dealerName || '';
+    own.expires_at = expiresAt;
+    own.updated_at = new Date().toISOString();
+    demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: 'officer_booking_updated', entityType: 'officer_booking', entityId: own.id, details: { product: own.product_name, quantity } });
+    notifyDemoStore();
+    return own;
+  }
+  const row: AnyRow = {
+    id: nextId('booking'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff.officer_id), officer_name: staff.name, staff_member_id: staff.id,
+    product_id: String(input.productId), product_name: productName, quantity,
+    dealer_id: input.dealerId || null, dealer_name: input.dealerName || '',
+    status: 'active', cancel_reason: '', cancelled_by_name: '',
+    booked_at: new Date().toISOString(), created_at: new Date().toISOString(),
+    expires_at: expiresAt, rawDate: Date.now(),
+  };
+  demoOfficerBookings.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: 'officer_booking_created', entityType: 'officer_booking', entityId: row.id, details: { product: productName, quantity, dealer: row.dealer_name } });
+  notifyDemoStore();
+  return row;
+}
+export function demoCancelBooking(input: {
+  id: string; reason?: string; actorName: string; actorRole: string; actorStaffId?: string;
+}): AnyRow {
+  demoExpireOfficerBookings();
+  const row = demoOfficerBookings.find((b) => String(b.id) === String(input.id));
+  if (!row) throw new Error('বুকিংটি পাওয়া যাচ্ছে না।');
+  if (row.status !== 'active') throw new Error('বুকিংটি আর সক্রিয় নেই।');
+  const role = String(input.actorRole || '').toUpperCase();
+  if (role === 'MANAGER') {
+    const staff = input.actorStaffId ? demoStaffById(input.actorStaffId) : undefined;
+    if (!demoStaffActive(staff) || !demoPerm(staff, 'manager_cancel_booking')) {
+      throw new Error('বুকিং বাতিলের অনুমতি আপনার নেই/বন্ধ আছে।');
+    }
+  } else if (role === 'OFFICER') {
+    const staff = input.actorStaffId ? demoStaffById(input.actorStaffId) : undefined;
+    const own = Boolean(staff) && (String(staff!.officer_id || '') === String(row.officer_id)
+      || String(staff!.id) === String(row.staff_member_id));
+    if (!demoStaffActive(staff) || !own) throw new Error('শুধু নিজের বুকিংই বাতিল করতে পারবেন।');
+  } else if (role !== 'OWNER') {
+    throw new Error('বুকিং শুধু মালিক, অনুমতিপ্রাপ্ত ম্যানেজার বা বুকিংকারী অফিসারই বাতিল করতে পারবেন।');
+  }
+  row.status = 'cancelled';
+  row.cancel_reason = String(input.reason || '').trim();
+  row.decision_reason = row.cancel_reason;
+  row.cancelled_by_name = input.actorName;
+  row.cancelled_by_role = role;
+  row.cancelled_at = new Date().toISOString();
+  demoAudit({ isDepot: true, actorName: input.actorName, actorRole: role, action: 'officer_booking_cancelled', entityType: 'officer_booking', entityId: row.id, details: { product: row.product_name, officer: row.officer_name, reason: row.cancel_reason } });
+  notifyDemoStore();
+  return row;
+}
+export function demoSubmitOfficerCollection(input: {
+  staffId: string; dealerId: string; dealerName: string; amount: number;
+  paymentMethod?: string; note?: string; date?: string;
+}): AnyRow {
+  const staff = requireDemoOfficer(input.staffId, 'officer_create_collection', 'আদায় লেখার অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const amount = money(input.amount);
+  if (!input.dealerId) throw new Error('ডিলার সিলেক্ট করুন।');
+  if (amount <= 0) throw new Error('আদায়ের পরিমাণ দিন।');
+  const date = input.date || dayStrOf(Date.now());
+  const row: AnyRow = {
+    id: nextId('colreq'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff.officer_id), officer_name: staff.name, staff_member_id: staff.id,
+    dealer_id: input.dealerId, dealer_name: input.dealerName,
+    party_id: input.dealerId, party_name: input.dealerName,
+    amount, payment_method: input.paymentMethod || 'cash', note: input.note || '',
+    payment_date: date, requested_date: date, collection_date: date,
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoOfficerCollectionRequests.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: 'officer_collection_submitted', entityType: 'officer_collection_request', entityId: row.id, details: { amount, dealer: input.dealerName } });
+  notifyDemoStore();
+  return row;
+}
+export function demoDecideOfficerCollection(input: {
+  id: string; approve: boolean; reason?: string;
+  actorName: string; actorRole: string; actorStaffId?: string;
+}): AnyRow {
+  const role = requireDemoDecider(input, 'manager_approve_collections', 'আদায় শুধু মালিক বা অনুমতিপ্রাপ্ত ম্যানেজারই অনুমোদন/বাতিল করতে পারবেন।');
+  const row = demoOfficerCollectionRequests.find((r) => String(r.id) === String(input.id));
+  if (!row) throw new Error('আদায়ের আবেদনটি পাওয়া যাচ্ছে না।');
+  if (row.status !== 'pending') throw new Error('আদায়ের আবেদনটি আগেই সিদ্ধান্ত হয়েছে।');
+  if (!input.approve && !String(input.reason || '').trim()) throw new Error('বাতিলের কারণ লিখুন।');
+  if (input.approve) {
+    adjustDealerDue(String(row.dealer_id), -money(row.amount));
+    demoOfficerCollections.unshift({
+      id: nextId('col'), officer_id: String(row.officer_id), officer_name: row.officer_name,
+      dealer_id: row.dealer_id, party_name: row.dealer_name,
+      amount: money(row.amount), payment_date: row.payment_date || dayStrOf(Date.now()),
+      note: row.note || 'অফিসারের আদায় অনুমোদিত', status: 'approved',
+      collection_request_id: row.id, rawDate: Date.now(),
+    });
+    row.status = 'approved';
+  } else {
+    row.status = 'rejected';
+    row.decision_reason = String(input.reason).trim();
+  }
+  row.decided_by_name = input.actorName;
+  row.decided_by_role = role;
+  row.decided_at = new Date().toISOString();
+  demoAudit({ isDepot: true, actorName: input.actorName, actorRole: role, action: input.approve ? 'officer_collection_approved' : 'officer_collection_rejected', entityType: 'officer_collection_request', entityId: row.id, details: { amount: row.amount, dealer: row.dealer_name, reason: row.decision_reason || '' } });
+  notifyDemoStore();
+  return row;
+}
+export function demoSubmitOfficerReturn(input: {
+  staffId: string; dealerId: string; dealerName: string;
+  kind: string;
+  items: { product_id?: string | number; productId?: string | number; id?: string | number; name?: string; product_name?: string; quantity: number; rate?: number; price?: number }[];
+  note?: string;
+}): AnyRow {
+  const kind = String(input.kind || '').trim().toLowerCase();
+  if (kind !== 'return' && kind !== 'damage') throw new Error('রিটার্ন না ড্যামেজ — ধরন সিলেক্ট করুন।');
+  const staff = requireDemoOfficer(
+    input.staffId,
+    kind === 'damage' ? 'officer_damage' : 'officer_create_return',
+    kind === 'damage'
+      ? 'ড্যামেজ মাল লেখার অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।'
+      : 'রিটার্ন লেখার অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।',
+  );
+  if (!input.dealerId) throw new Error('ডিলার সিলেক্ট করুন।');
+  const items = (input.items || [])
+    .map((i) => {
+      const productId = i.product_id ?? i.productId ?? i.id ?? '';
+      const product = productId !== '' ? demoProductById(productId) : undefined;
+      const quantity = Math.round(Number(i.quantity) || 0);
+      const rate = money(i.rate ?? i.price ?? product?.salePrice ?? 0);
+      return {
+        product_id: String(productId), name: i.name || i.product_name || product?.name || '',
+        quantity, rate, total: quantity * rate,
+      };
+    })
+    .filter((i) => i.quantity > 0);
+  if (items.length === 0) throw new Error('অন্তত একটি পণ্য দিন।');
+  const total = items.reduce((a, i) => a + i.total, 0);
+  const row: AnyRow = {
+    id: nextId(kind === 'damage' ? 'damage' : 'return'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff.officer_id), officer_name: staff.name, staff_member_id: staff.id,
+    dealer_id: input.dealerId, dealer_name: input.dealerName,
+    party_id: input.dealerId, party_name: input.dealerName,
+    kind, items, total_amount: total, total, note: input.note || '',
+    status: 'pending', decision_reason: '', decided_by_name: '',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoOfficerReturns.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: kind === 'damage' ? 'officer_damage_submitted' : 'officer_return_submitted', entityType: 'officer_return', entityId: row.id, details: { kind, total, dealer: input.dealerName } });
+  notifyDemoStore();
+  return row;
+}
+export function demoDecideOfficerReturn(input: {
+  id: string; approve: boolean; reason?: string;
+  actorName: string; actorRole: string; actorStaffId?: string;
+}): AnyRow {
+  const role = requireDemoDecider(input, 'manager_approve_returns', 'রিটার্ন/ড্যামেজ শুধু মালিক বা অনুমতিপ্রাপ্ত ম্যানেজারই অনুমোদন/বাতিল করতে পারবেন।');
+  const row = demoOfficerReturns.find((r) => String(r.id) === String(input.id));
+  if (!row) throw new Error('রিটার্ন/ড্যামেজের আবেদনটি পাওয়া যাচ্ছে না।');
+  if (row.status !== 'pending') throw new Error('আবেদনটি আগেই সিদ্ধান্ত হয়েছে।');
+  if (!input.approve && !String(input.reason || '').trim()) throw new Error('বাতিলের কারণ লিখুন।');
+  if (input.approve) {
+    // ভালো মাল স্টকে ফেরে (demoProducts-এর stock ঘর); ড্যামেজ ফেরে না।
+    if (row.kind === 'return') {
+      (row.items || []).forEach((i: AnyRow) => adjustStockAllowNegative(i.product_id, Math.round(Number(i.quantity) || 0)));
+    }
+    adjustDealerDue(String(row.dealer_id), -money(row.total_amount ?? row.total));
+    row.status = 'approved';
+  } else {
+    row.status = 'rejected';
+    row.decision_reason = String(input.reason).trim();
+  }
+  row.decided_by_name = input.actorName;
+  row.decided_by_role = role;
+  row.decided_at = new Date().toISOString();
+  demoAudit({ isDepot: true, actorName: input.actorName, actorRole: role, action: input.approve ? 'officer_return_approved' : 'officer_return_rejected', entityType: 'officer_return', entityId: row.id, details: { kind: row.kind, total: row.total_amount, dealer: row.dealer_name, reason: row.decision_reason || '' } });
+  notifyDemoStore();
+  return row;
+}
+export function demoOfficerStartDay(input: { staffId: string }): AnyRow {
+  const staff = requireDemoOfficer(input.staffId, 'officer_day_start', 'দিন শুরুর অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const today = dayStrOf(Date.now());
+  const existing = demoOfficerDayLogs.find((l) => String(l.officer_id) === String(staff.officer_id)
+    && String(l.log_date || l.date || l.day) === today);
+  if (existing) { notifyDemoStore(); return existing; }
+  const row: AnyRow = {
+    id: nextId('daylog'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff.officer_id), officer_name: staff.name, staff_member_id: staff.id,
+    date: today, log_date: today, day: today, start_date: today,
+    started_at: new Date().toISOString(), ended_at: null, status: 'active',
+    created_at: new Date().toISOString(), rawDate: Date.now(),
+  };
+  demoOfficerDayLogs.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: 'officer_day_started', entityType: 'officer_day_log', entityId: row.id, details: { date: today } });
+  notifyDemoStore();
+  return row;
+}
+export function demoOfficerPostLocation(input: {
+  staffId: string; latitude: number; longitude: number;
+  address?: string; dealerId?: string; dealerName?: string; note?: string;
+}): AnyRow {
+  const staff = requireDemoOfficer(input.staffId, 'officer_location', 'অবস্থান পাঠানোর অনুমতি বন্ধ আছে — মালিকের সঙ্গে যোগাযোগ করুন।');
+  const latitude = Number(input.latitude);
+  const longitude = Number(input.longitude);
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90
+    || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new Error('সঠিক অবস্থান পাওয়া যায়নি — আবার চেষ্টা করুন।');
+  }
+  const row: AnyRow = {
+    id: nextId('loc'), is_depot: true, business_id: 'demo-depot',
+    officer_id: String(staff.officer_id), officer_name: staff.name, staff_member_id: staff.id,
+    latitude, longitude, address: input.address || '',
+    dealer_id: input.dealerId || null, dealer_name: input.dealerName || '',
+    note: input.note || '', date: dayStrOf(Date.now()),
+    recorded_at: new Date().toISOString(), created_at: new Date().toISOString(),
+    rawDate: Date.now(),
+  };
+  demoOfficerLocations.unshift(row);
+  demoAudit({ isDepot: true, actorName: staff.name, actorRole: 'OFFICER', action: 'officer_location_posted', entityType: 'officer_location', entityId: row.id, details: { latitude, longitude, dealer: row.dealer_name } });
+  notifyDemoStore();
+  return row;
+}
+/** ভূমিকাভিত্তিক অনুমতি সেট (মালিক) — ইতিহাসসহ। */
+export function demoSetRolePermission(input: {
+  role: string; key: string; value: boolean; actorName: string;
+}): AnyRow {
+  const role = String(input.role || '').trim().toUpperCase();
+  if (!role || !input.key) throw new Error('ভূমিকা ও অনুমতি সিলেক্ট করুন।');
+  demoRolePermissions[role] = { ...(demoRolePermissions[role] || {}), [input.key]: input.value };
+  demoAudit({ isDepot: demoIsDepotMode(), actorName: input.actorName, actorRole: 'OWNER', action: input.value ? 'role_permission_granted' : 'role_permission_revoked', entityType: 'role', entityId: role, details: { role, key: input.key, value: input.value } });
+  notifyDemoStore();
+  return { role, key: input.key, value: input.value, permissions: demoRolePermissions[role] };
 }
 
 // অনুমতি/অ্যাকাউন্ট বন্ধ-চালু (মালিক) — ইতিহাসসহ।
